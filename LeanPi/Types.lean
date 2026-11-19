@@ -1,7 +1,11 @@
 import Lean.Data.Json
+import Std.Time.DateTime.Timestamp
 
 namespace LeanPi
 open Lean
+
+def nowMs : IO Nat := do
+  return (← Std.Time.Timestamp.now).toMillisecondsSinceUnixEpoch.val.toNat
 
 structure TextContent where
   text : String
@@ -242,9 +246,47 @@ inductive AgentEvent where
   | toolCallEnd (contentIndex : Nat) (toolCall : ToolCall) (partialMessage : AssistantMessage)
   | done (message : AssistantMessage)
   | error (message : AssistantMessage)
+  | agentStart
+  | agentEnd (messages : Array Message)
+  | turnStart
+  | turnEnd (message : AssistantMessage) (toolResults : Array ToolResultMessage)
+  | messageStart (message : Message)
+  | messageEnd (message : Message)
+  | toolExecutionStart (call : ToolCall)
+  | toolExecutionUpdate (call : ToolCall) (delta : String)
+  | toolExecutionEnd (call : ToolCall) (result : ToolResultMessage)
+
+structure ToolDeclaration where
+  name : String
+  description : String
+  parameters : Json
+  deriving FromJson, ToJson, BEq
+
+structure ModelRequest where
+  model : String
+  systemPrompt : String
+  messages : Array Message
+  tools : Array ToolDeclaration := #[]
 
 structure Provider where
   stream : (prompt : String) → (emit : AgentEvent → IO Unit) →
     (cancelled : BaseIO Bool) → IO Unit
+  streamContext : Option (ModelRequest → (AgentEvent → IO Unit) → BaseIO Bool → IO Unit) := none
+
+def ContentBlock.texts (blocks : Array ContentBlock) : String :=
+  String.intercalate "\n" (blocks.toList.filterMap fun
+    | .text block => some block.text
+    | _ => none)
+
+def TextOrBlocks.textValue : TextOrBlocks → String
+  | .text value => value
+  | .blocks value => ContentBlock.texts value
+
+def TextOrBlocks.toBlocks : TextOrBlocks → Array ContentBlock
+  | .text value => #[.text { text := value }]
+  | .blocks value => value
+
+def ToolCall.wireId (call : ToolCall) : String :=
+  (call.id.splitOn "|").head!
 
 end LeanPi

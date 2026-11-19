@@ -1,0 +1,133 @@
+import LeanPi.Prompt
+import LeanPi.Session
+import LeanPi.Providers.OpenAICodex
+import LeanPi.Providers.Anthropic
+import LeanPi.Providers.OpenAIChat
+import LeanPi.Terminal
+
+namespace LeanPi.AgentPrint
+open Lean System
+
+private structure Args where
+  continued : Bool := false
+  resume : Bool := false
+  persist : Bool := true
+  session : Option FilePath := none
+  model : Option String := none
+  provider : Option String := none
+  text : List String := []
+
+private def validate (opts : Args) : Except String Args :=
+  if !opts.persist && (opts.continued || opts.resume || opts.session.isSome) then
+    .error "--no-session cannot be combined with session selection"
+  else if opts.text.isEmpty then .error "Specify a prompt for -p"
+  else .ok { opts with text := opts.text.reverse }
+
+private def arguments : List String → Args → Except String Args
+  | [], opts => validate opts
+  | "-p" :: rest, opts | "--print" :: rest, opts => arguments rest opts
+  | "-c" :: rest, opts | "--continue" :: rest, opts =>
+      arguments rest { opts with continued := true }
+  | "-r" :: rest, opts | "--resume" :: rest, opts =>
+      arguments rest { opts with resume := true }
+  | "--no-session" :: rest, opts => arguments rest { opts with persist := false }
+  | "--session" :: path :: rest, opts => arguments rest { opts with session := some ⟨path⟩ }
+  | "--model" :: model :: rest, opts => arguments rest { opts with model := some model }
+  | "--provider" :: provider :: rest, opts => arguments rest { opts with provider := some provider }
+  | "--" :: rest, opts => validate { opts with text := rest.reverse ++ opts.text }
+  | arg :: rest, opts => if arg.startsWith "-" then .error s!"Unknown or incomplete option {arg}"
+    else arguments rest { opts with text := arg :: opts.text }
+
+private def loadSession (opts : Args) (agentDir cwd : FilePath) : IO Session.State := do
+  if let some path := opts.session then return ← Session.load path
+  let dir := Session.directory agentDir cwd
+  if opts.resume && (← (← IO.getStdin).isTty) then
+    let recent ← Session.recentPaths dir
+    unless recent.isEmpty do
+      let stderr ← IO.getStderr
+      for i in [:recent.size] do
+        stderr.putStrLn s!"{i + 1}. {recent[i]!.fileName.getD ""}"
+      stderr.putStr "Session number (Enter to cancel): "
+      stderr.flush
+      let input := (← (← IO.getStdin).getLine).trimAscii.toString
+      if input.isEmpty then throw (IO.userError "No session selected")
+      let some index := input.toNat? | throw (IO.userError "Invalid session number")
+      if index == 0 || index > recent.size then throw (IO.userError "Invalid session number")
+      return ← Session.load recent[index - 1]!
+  if opts.continued || opts.resume then
+    if let some session ← Session.latest dir cwd then return session
+  Session.create cwd (if opts.persist then some dir else none)
+
+private def providers : List (String × (String × Provider)) :=
+  [("openai-codex", ("gpt-6.1-sol", OpenAICodex.provider)),
+    ("anthropic", (Anthropic.defaultModel, Anthropic.provider)),
+    ("openai", (OpenAIChat.defaultModel, OpenAIChat.provider))]
+
+private def execute (opts : Args) : IO UInt32 := do
+  let dir ← Settings.agentDir
+  let cwd ← IO.Process.getCurrentDir
+  let saved ← loadSession opts dir cwd
+  let cwd := ⟨(saved.header.getObjValAs? String "cwd").toOption.getD cwd.toString⟩
+  let settings ← Settings.load dir cwd
+  let stored := Session.selectedModel saved
+  let modelParts := (opts.model.getD "").splitOn "/"
+  let explicitProvider := match modelParts with
+    | name :: _ :: _ => if (providers.lookup name).isSome then some name else none
+    | _ => none
+  let providerName := (opts.provider.or (explicitProvider.or ((stored.map Prod.fst).or settings.defaultProvider))).getD "openai-codex"
+  let some (defaultModel, provider) := providers.lookup providerName |
+    throw (IO.userError s!"Unknown provider \"{providerName}\"")
+  let explicitModel := if explicitProvider.isSome then some (String.intercalate "/" (modelParts.drop 1)) else opts.model
+  let modelId := (explicitModel.or (((stored.filter (·.1 == providerName)).map Prod.snd).or
+    (if settings.defaultProvider.all (· == providerName) then settings.defaultModel else none))).getD defaultModel
+  if modelId.isEmpty then throw (IO.userError "Specify a non-empty model ID")
+  let mut saved := saved
+  unless stored == some (providerName, modelId) do
+    saved ← Session.append saved (Json.mkObj [("type", toJson "model_change"),
+      ("provider", toJson providerName), ("modelId", toJson modelId)])
+  let history ← IO.ofExcept (Session.messages saved)
+  let parts ← Prompt.sections dir cwd settings.tools
+  if let some message ← Prompt.update history parts settings.tools then
+    saved ← Session.appendMessage saved (.system message)
+  let session ← IO.mkRef saved
+  let queue ← Agent.Queues.create
+  let onKey (key : Terminal.Key) : IO Unit := do
+    if key == .escape || key == .control 3 then queue.abort
+  Terminal.withKeys onKey do
+    let stdout ← IO.getStdout
+    let stderr ← IO.getStderr
+    let wrote ← IO.mkRef false
+    let result ← Agent.run {
+      provider
+      providerName
+      cwd
+      request := { model := modelId, systemPrompt := Prompt.render parts, messages := history, tools := settings.tools }
+      steeringMode := settings.steeringMode
+      followUpMode := settings.followUpMode
+      cancelled := Terminal.interrupted } queue (String.intercalate " " opts.text) fun event => do
+        match event with
+        | .textDelta _ delta _ =>
+          stdout.putStr delta
+          stdout.flush
+          wrote.set true
+        | .messageEnd message =>
+          session.set (← Session.appendMessage (← session.get) message)
+        | .error message =>
+          stderr.putStrLn (message.errorMessage.getD "Model request failed")
+        | _ => pure ()
+    if ← wrote.get then stdout.putStrLn ""
+    return match result.stopReason with
+      | .aborted => 130
+      | .error | .deferred => 1
+      | _ => 0
+
+def run (args : List String) : IO UInt32 := do
+  match arguments args {} with
+  | .error error =>
+    (← IO.getStderr).putStrLn error
+    return 2
+  | .ok opts => try execute opts catch error =>
+    (← IO.getStderr).putStrLn error.toString
+    return 1
+
+end LeanPi.AgentPrint

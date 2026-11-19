@@ -69,6 +69,67 @@ private def requestBody (prompt : String) : Json := Json.mkObj [
   ("parallel_tool_calls", toJson true),
   ("reasoning", Json.mkObj [("effort", toJson "none")])]
 
+private def wireText (kind text : String) : Json :=
+  Json.mkObj [("type", toJson kind), ("text", toJson text)]
+
+private def inputBlock : ContentBlock → Option Json
+  | .text block => some (wireText "input_text" block.text)
+  | .image block => some (Json.mkObj [
+      ("type", toJson "input_image"), ("detail", toJson "auto"),
+      ("image_url", toJson s!"data:{block.mimeType};base64,{block.data}")])
+  | _ => none
+
+private def userInput (content : TextOrBlocks) : Json :=
+  Json.mkObj [("role", toJson "user"), ("content", toJson (content.toBlocks.filterMap inputBlock))]
+
+private def assistantInput (message : AssistantMessage) (model : String) : Array Json := Id.run do
+  if [StopReason.error, .aborted, .deferred].contains message.stopReason then return #[]
+  let sameModel := message.provider == "openai-codex" && message.model == model
+  return message.content.filterMap fun
+    | .text block =>
+      let signature := (block.textSignature.bind fun sig => (Json.parse sig).toOption).getD .null
+      let metadata := if sameModel then
+        (["id", "phase"].filterMap fun key => (str? signature key).map fun value => (key, toJson value))
+        else []
+      some (Json.mkObj ([("type", toJson "message"), ("role", toJson "assistant"), ("status", toJson "completed"),
+        ("content", toJson #[(wireText "output_text" block.text).setObjVal! "annotations" (.arr #[])])] ++ metadata))
+    | .thinking block => if sameModel then block.thinkingSignature.bind fun sig =>
+        (Json.parse sig).toOption.filter (fun item => str item "type" == "reasoning")
+      else none
+    | .toolCall call =>
+      let itemId := (call.id.splitOn "|")[1]?
+      let extra := if sameModel then
+          (itemId.filter (·.startsWith "fc_")).toList.map (fun id => ("id", toJson id))
+        else []
+      some (Json.mkObj ([("type", toJson "function_call"), ("call_id", toJson call.wireId),
+        ("name", toJson call.name), ("arguments", toJson call.arguments.compress)] ++ extra))
+    | _ => none
+
+private def contextBody (request : ModelRequest) : Json := Id.run do
+  let mut input := #[]
+  for message in request.messages do
+    match message with
+    | .user msg => input := input.push (userInput msg.content)
+    | .assistant msg => input := input ++ assistantInput msg request.model
+    | .toolResult msg =>
+      let output := if msg.content.any (fun | .image _ => true | _ => false) then
+          toJson (msg.content.filterMap inputBlock)
+        else toJson (ContentBlock.texts msg.content)
+      input := input.push (Json.mkObj [("type", toJson "function_call_output"),
+        ("call_id", toJson ((msg.toolCallId.splitOn "|").head!)), ("output", output)])
+    | .custom msg => input := input.push (userInput msg.content)
+    | .branchSummary msg => input := input.push (userInput (.text msg.summary))
+    | .compactionSummary msg => input := input.push (userInput (.text msg.summary))
+    | .bashExecution msg =>
+      unless msg.excludeFromContext == some true do
+        input := input.push (userInput (.text s!"$ {msg.command}\n{msg.output}"))
+    | _ => pure ()
+  let body := (requestBody "").setObjVal! "model" (toJson request.model)
+  let body := (body.setObjVal! "instructions" (toJson request.systemPrompt)).setObjVal! "input" (.arr input)
+  if request.tools.isEmpty then return body
+  return body.setObjVal! "tools" (toJson (request.tools.map fun tool =>
+    ((toJson tool).setObjVal! "type" (toJson "function")).setObjVal! "strict" (toJson false)))
+
 private def requestHeaders (bearer account : String) : Array (String × String) := #[
   ("Authorization", "Bearer " ++ bearer), ("chatgpt-account-id", account),
   ("OpenAI-Beta", "responses=experimental"), ("accept", "text/event-stream"),
@@ -308,10 +369,7 @@ def step (state : StreamState) (event : Sse.Event) : StreamState × Array AgentE
     return updateTool state index slot (input.getD "") input.isSome true
   | _ => return (state, #[])
 
-private def nowMs : IO Nat := do
-  return (← Std.Time.Timestamp.now).toMillisecondsSinceUnixEpoch.val.toNat
-
-private def connect (prompt : String) : IO Curl.Request := do
+private def connect (body : Json) : IO Curl.Request := do
   let now ← nowMs
   let mockPort ← IO.getEnv "LEANPI_TEST_PORT"
   let (url, provider) ← match mockPort with
@@ -333,7 +391,7 @@ private def connect (prompt : String) : IO Curl.Request := do
   if mockPort.isSome && !(bearer.startsWith "leanpi-test." && bearer.endsWith ".invalid" &&
       account == "leanpi-test") then
     throw (IO.userError "Mock mode requires a synthetic credential")
-  Curl.openRequest "POST" url (requestHeaders bearer account) (requestBody prompt).compress.toUTF8
+  Curl.openRequest "POST" url (requestHeaders bearer account) body.compress.toUTF8
 
 private def publish (emit : AgentEvent → IO Unit) (state : IO.Ref StreamState)
     (result : StreamState × Array AgentEvent) : IO Unit := do
@@ -376,12 +434,17 @@ private def receive (req : Curl.Request) (cancelled : BaseIO Bool)
       if (← state.get).message.stopReason == .pending then
         publish emit state (fail (← state.get) "Codex stream ended before a terminal response")
 
+private def streamBody (modelId : String) (body : Json) (emit : AgentEvent → IO Unit)
+    (cancelled : BaseIO Bool) : IO Unit := do
+  let start := initial (← nowMs)
+  let state ← IO.mkRef { start with message.model := modelId }
+  let req ← try connect body catch e =>
+    return ← publish emit state (fail (← state.get) e.toString)
+  try receive req cancelled emit state
+  finally Curl.close req
+
 def provider : Provider where
-  stream prompt emit cancelled := do
-    let state ← IO.mkRef (initial (← nowMs))
-    let req ← try connect prompt catch e =>
-      return ← publish emit state (fail (← state.get) e.toString)
-    try receive req cancelled emit state
-    finally Curl.close req
+  stream prompt := streamBody model (requestBody prompt)
+  streamContext := some fun request => streamBody request.model (contextBody request)
 
 end LeanPi.OpenAICodex

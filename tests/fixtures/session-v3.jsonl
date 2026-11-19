@@ -1,0 +1,7 @@
+{"type":"session","version":3,"id":"af83c7ba-ada1-4b9f-acab-eb94f40993aa","timestamp":"2024-12-03T14:00:00.000Z","cwd":"/project"}
+{"type":"message","id":"a0b1c2d3","parentId":null,"timestamp":"2024-12-03T14:00:00.000Z","message":{"role":"system","content":"","sections":{"preamble":"Fixture instructions","cwd":"<cwd>\n/project\n</cwd>"},"toolsAdded":[{"name":"read","description":"Read a file","parameters":{"type":"object"}}],"timestamp":1733234400000}}
+{"type":"model_change","id":"a0b1c2d4","parentId":"a0b1c2d3","timestamp":"2024-12-03T14:00:00.000Z","provider":"openai-codex","modelId":"gpt-6.1-sol"}
+{"type":"message","id":"a1b2c3d4","parentId":"a0b1c2d4","timestamp":"2024-12-03T14:00:01.000Z","message":{"role":"user","content":"Hello","timestamp":1733234401000}}
+{"type":"message","id":"b2c3d4e5","parentId":"a1b2c3d4","timestamp":"2024-12-03T14:00:02.000Z","message":{"role":"assistant","content":[{"type":"text","text":"Old branch"}],"api":"openai-codex-responses","provider":"openai-codex","model":"gpt-6.1-sol","usage":{"input":2,"output":4,"cacheRead":0,"cacheWrite":0,"totalTokens":6,"cost":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"total":0}},"stopReason":"stop","timestamp":1733234402000}}
+{"type":"custom","id":"a9b1c2d3","parentId":"a1b2c3d4","timestamp":"2024-12-03T14:00:04.000Z","customType":"fixture","data":{"count":42}}
+{"type":"context_edit","id":"a9b1c2d4","parentId":"a9b1c2d3","timestamp":"2024-12-03T14:00:05.000Z","targetId":"a1b2c3d4","replacement":"New branch"}
