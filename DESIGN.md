@@ -12,6 +12,8 @@ Goal: a Lean 4.36.0 TUI coding agent equivalent to Pi (@earendil-works/pi-coding
 7. Extensions: Lean modules compiled in.
 8. Autonomous; local commits only; no push or PR without asking.
 
+Building on macOS requires libyaml for skill and prompt template frontmatter (`brew install libyaml`).
+
 ## Safety rules
 - Never print or hand to workers the contents of ~/.pi/agent/auth.json.
 - Tests use a temporary agent dir (PI_CODING_AGENT_DIR or equivalent); never write to ~/.pi/agent.
