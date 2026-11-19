@@ -250,6 +250,7 @@ inductive AgentEvent where
   | agentEnd (messages : Array Message)
   | turnStart
   | turnEnd (message : AssistantMessage) (toolResults : Array ToolResultMessage)
+  | messageStart (message : Message)
   | messageEnd (message : Message)
   | toolExecutionStart (call : ToolCall)
   | toolExecutionUpdate (call : ToolCall) (delta : String)

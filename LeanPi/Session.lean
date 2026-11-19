@@ -3,7 +3,7 @@ import Std.Time.Format
 import Std.Data.HashMap
 
 namespace LeanPi.Session
-open Lean System
+open Lean System Std.Time
 
 private def get (value : Json) (key : String) : Json :=
   (value.getObjVal? key).toOption.getD .null
@@ -11,9 +11,11 @@ private def get (value : Json) (key : String) : Json :=
 private def str (value : Json) (key : String) : String :=
   (value.getObjValAs? String key).toOption.getD ""
 
+private def timestampFormat : GenericFormat .any := datespec("uuuu-MM-dd'T'HH:mm:ss.SSSXXX")
+
 private def isoTime : IO String := do
   let date := Std.Time.DateTime.ofTimestampWithZone (← Std.Time.Timestamp.now) .UTC
-  return date.toISO8601String
+  return timestampFormat.format date
 
 private def hex (bytes : ByteArray) : String :=
   let digits := "0123456789abcdef".toList.toArray
@@ -38,6 +40,7 @@ structure State where
   header : Json
   entries : Array Json := #[]
   private byId : Std.HashMap String Json := {}
+  private needsNewline : Bool := false
   leaf : Option String := none
 
 private def insert (session : State) (entry : Json) : Except String State := do
@@ -72,10 +75,14 @@ def parse (data : String) (path : Option FilePath := none) : Except String State
   let _ ← header.getObjValAs? String "id"
   let _ ← header.getObjValAs? String "timestamp"
   let _ ← header.getObjValAs? String "cwd"
-  rest.foldlM (fun session line => Json.parse line >>= insert session) { path, header }
+  rest.foldlM (fun session line => Json.parse line >>= insert session)
+    { path, header, needsNewline := !data.endsWith "\n" }
 
 def load (path : FilePath) : IO State := do
-  IO.ofExcept (parse (← IO.FS.readFile path) (some path))
+  let handle ← IO.FS.Handle.mk path .read
+  handle.lock (exclusive := false)
+  try IO.ofExcept (parse (← handle.readToEnd) (some path))
+  finally handle.unlock
 
 def serialize (session : State) : String :=
   String.join ((session.entries.toList.map (fun e => e.compress ++ "\n")).cons (session.header.compress ++ "\n"))
@@ -111,9 +118,13 @@ def append (session : State) (payload : Json) : IO State := do
   let session ← IO.ofExcept (insert session entry)
   if let some path := session.path then
     let handle ← IO.FS.Handle.mk path .append
-    handle.putStrLn entry.compress
-    handle.flush
-  return session
+    handle.lock
+    try
+      let separator := if session.needsNewline then "\n" else ""
+      handle.putStr (separator ++ entry.compress ++ "\n")
+      handle.flush
+    finally handle.unlock
+  return { session with needsNewline := false }
 
 def appendMessage (session : State) (message : Message) : IO State :=
   append session (Json.mkObj [("type", toJson "message"), ("message", toJson message)])
@@ -146,8 +157,9 @@ def messages (session : State) : Except String (Array Message) := do
     else map
   let mut result := #[]
   for entry in entries do
-    let timestamp := ((Std.Time.DateTime.fromISO8601String (str entry "timestamp")).toOption.map
-      (fun date => date.toTimestamp.toMillisecondsSinceUnixEpoch.val.toNat)).getD 0
+    let date := str entry "timestamp"
+    let parsed := (timestampFormat.parse date).toOption.or (DateTime.fromISO8601String date).toOption
+    let timestamp := (parsed.map (fun date => date.toTimestamp.toMillisecondsSinceUnixEpoch.val.toNat)).getD 0
     let replacement := edits[str entry "id"]?
     if replacement == some .null then continue
     match str entry "type" with

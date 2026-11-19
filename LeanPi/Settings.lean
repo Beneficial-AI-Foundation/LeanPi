@@ -1,5 +1,4 @@
 import LeanPi.Agent
-import LeanPi.Auth
 
 namespace LeanPi.Settings
 open Lean System

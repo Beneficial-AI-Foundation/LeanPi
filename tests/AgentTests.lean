@@ -38,17 +38,27 @@ private def testAgent (cwd : FilePath) : IO Unit := do
         content := if toolCalls.isEmpty then Tools.text "all done" else toolCalls.map .toolCall
         api := "fixture", provider := "fixture", model := "fixture", timestamp := ← nowMs
         stopReason := if toolCalls.isEmpty then .stop else .toolUse }) }
+  let interrupted : Array Message := #[
+    .user { content := .text "prior turn", timestamp := 1 },
+    .assistant {
+      api := "fixture"
+      provider := "fixture"
+      model := "fixture"
+      timestamp := 2
+      content := #[.toolCall { read with id := "prior-read" }]
+      stopReason := .toolUse }]
   let result ← Agent.run {
     provider, cwd
     request := {
       model := "fixture"
       systemPrompt := "fixture"
-      messages := #[]
+      messages := interrupted
       tools := Tools.defaultNames.filterMap Tools.declaration } } queues "start" (fun event => do
         if let .toolExecutionUpdate _ delta := event then streamed.modify (· ++ delta))
   check "agent ends after follow-up" (ContentBlock.texts result.content == "all done")
   let inputs ← inputs.get
-
+  check "resume supplies missing prior tool results" (inputs[0]?.map (·.extract 0 2) == some #["prior turn", "No result provided"])
+  let inputs := inputs.map (fun turn => turn.extract 2 turn.size)
   check "steering follows complete tool batch, follow-up waits for stop" (inputs == #[
     #["start"],
     #["start", "before\n", "Successfully replaced 1 block(s) in demo.txt.", "first steering"],
@@ -64,6 +74,30 @@ private def testTools (cwd : FilePath) : IO Unit := do
   let read := call "read" [("path", toJson "sub/note.txt"), ("offset", toJson (2 : Nat)), ("limit", toJson (1 : Nat))]
   let (data, _) ← Tools.run cwd read (pure false) (fun _ => pure ())
   check "read range notice" (ContentBlock.texts data == "two\n\n[2 more lines in file. Use offset=3 to continue.]")
+  let wide := String.ofList (List.replicate (Tools.maxBytes + 1) 'x')
+  IO.FS.writeFile (cwd / "wide.txt") (wide ++ "\nlast")
+  let (limited, _) ← Tools.run cwd (call "read" [("path", toJson "wide.txt")]) (pure false) (fun _ => pure ())
+  check "read rejects first overlong line with continuation advice"
+    ((ContentBlock.texts limited).startsWith "[Line 1 is 50.0KB, exceeds 50.0KB limit.")
+  IO.FS.writeFile (cwd / "many.txt") (String.join (List.replicate 2001 "line\n"))
+  let (limited, _) ← Tools.run cwd (call "read" [("path", toJson "many.txt")]) (pure false) (fun _ => pure ())
+  check "read truncates at 2000 lines"
+    ((ContentBlock.texts limited).endsWith "[Showing lines 1-2000 of 2002. Use offset=2001 to continue.]")
+  let tail := call "bash" [("command", toJson "cat wide.txt")]
+  let (output, failed) ← Tools.run cwd tail (pure false) (fun _ => pure ())
+  let output := ContentBlock.texts output
+  check "bash drops an incomplete first line at the byte cap"
+    (!failed && output.startsWith "last\n\n[Showing lines 2-2 of 2 (50.0KB limit). Full output: ")
+  if let some path := (output.splitOn "Full output: ")[1]? then
+    let path := FilePath.mk (path.dropEnd 1).toString
+    check "bash retains full temp output" ((← IO.FS.readFile path) == wide ++ "\nlast")
+    IO.FS.removeFile path
+  let mixed := cwd / "mixed.txt"
+  IO.FS.writeFile mixed "first\r\nsecond\nthird\r\n"
+  let edit := call "edit" [("path", toJson "mixed.txt"), ("edits", toJson #[Json.mkObj [
+    ("oldText", toJson "second"), ("newText", toJson "two\nand a half")]])]
+  let _ ← Tools.run cwd edit (pure false) (fun _ => pure ())
+  check "edit preserves mixed line endings" ((← IO.FS.readFile mixed) == "first\r\ntwo\nand a half\nthird\r\n")
   let bash := call "bash" [("command", toJson "printf ready; sleep 3"), ("timeout", toJson (0.2 : Float))]
   let began ← IO.monoMsNow
   let gotOutputAt ← IO.mkRef 0
@@ -75,7 +109,7 @@ private def testTools (cwd : FilePath) : IO Unit := do
   let cancelled ← IO.mkRef false
   let (output, failed) ← Tools.run cwd abort cancelled.get (fun _ => cancelled.set true)
   check "bash abort text" (failed && ContentBlock.texts output == "ready\n\nCommand aborted")
-  IO.println "Tool write, read range, live bash output, timeout, and abort passed"
+  IO.println "Tool write, read ranges and caps, mixed-EOL edit, live bash output, truncation, timeout, and abort passed"
 
 private def testSession : IO Unit := do
   let fixture ← Session.load "tests/fixtures/session-v3.jsonl"
@@ -88,6 +122,12 @@ private def testSession : IO Unit := do
   check "branch excludes other subtree" (messages.size == 3 && blockTexts messages == #["Hello"])
   let appended ← Session.appendMessage { old with path := none } (.user { content := .text "next", timestamp := 123 })
   check "append uses selected branch parent" ((appended.entries.back!.getObjValAs? String "parentId").toOption == some "b2c3d4e5")
+  IO.FS.withTempDir fun dir => do
+    let path := dir / "no-newline.jsonl"
+    IO.FS.writeFile path (Session.serialize fixture).trimAsciiEnd.toString
+    let loaded ← Session.load path
+    let _ ← Session.appendMessage loaded (.user { content := .text "appended", timestamp := 123 })
+    check "append repairs a missing final line terminator" ((← Session.load path).entries.size == fixture.entries.size + 1)
   IO.println "Pi v3 session fixture round trip, context edit, model, and branch passed"
 
 def main : List String → IO Unit

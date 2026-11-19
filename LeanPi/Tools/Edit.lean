@@ -43,6 +43,20 @@ private structure Match where
   replacement : String
   deriving Inhabited
 
+private def lineEnding (bytes : ByteArray) (offset : Nat) : String := Id.run do
+  let mut lastLf := none
+  for i in [:bytes.size] do
+    if bytes[i]! == 10 then
+      lastLf := some i
+      if i >= offset then break
+  let some lf := lastLf | return if bytes.data.contains 13 then "\r" else "\n"
+  return if lf > 0 && bytes[lf - 1]! == 13 then "\r\n" else "\n"
+
+private def splice (result part : ByteArray) : ByteArray :=
+  if !result.isEmpty && !part.isEmpty && result[result.size - 1]! == 13 && part[0]! == 10 then
+    result.push 10 ++ part
+  else result ++ part
+
 private def replacements (original path : String) (input : Array Replacement) : IO String := do
   let bom := String.singleton (Char.ofNat 0xfeff)
   let (bom, original) := if original.startsWith bom then (bom, (original.drop 1).toString) else ("", original)
@@ -83,11 +97,10 @@ private def replacements (original path : String) (input : Array Replacement) : 
   for m in locations do
     let start := atOffset m.start
     let stop := atOffset (m.start + m.size)
-    let matched := String.fromUTF8Lossy (raw.extract start stop)
-    let eol := if matched.contains "\r\n" || (!matched.contains '\n' && !offsets.isEmpty) then "\r\n" else "\n"
-    result := result ++ raw.extract pos start ++ (m.replacement.replace "\n" eol).toUTF8
+    let eol := if original.contains '\r' then lineEnding raw start else "\n"
+    result := splice (splice result (raw.extract pos start)) (m.replacement.replace "\n" eol).toUTF8
     pos := stop
-  result := result ++ raw.extract pos raw.size
+  result := splice result (raw.extract pos raw.size)
   if result.data == (bom ++ original).toUTF8.data then
     throw (IO.userError (if input.size == 1 then
       s!"No changes made to {path}. The replacement produced identical content. This might indicate an issue with special characters or the text not existing as expected."

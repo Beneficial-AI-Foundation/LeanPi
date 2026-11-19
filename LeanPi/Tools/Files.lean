@@ -46,8 +46,10 @@ def read (cwd : FilePath) (call : ToolCall) (cancelled : BaseIO Bool) : IO (Arra
   let start := (max 0 (offsetValue - 1)).toUInt64.toNat
   let absolute ← resolvePath cwd path
   checkAbort cancelled
-  if (← withReadError absolute absolute.metadata).type == .dir then
-    throw (IO.userError "EISDIR: illegal operation on a directory, read")
+  match (← withReadError absolute absolute.metadata).type with
+  | .dir => throw (IO.userError "EISDIR: illegal operation on a directory, read")
+  | .file => pure ()
+  | _ => throw (IO.userError s!"Cannot read non-regular file: {path}")
   let handle ← IO.FS.Handle.mk absolute .read
   let sample ← handle.read 14
   if let some mimeType := mimeType sample then
@@ -56,43 +58,52 @@ def read (cwd : FilePath) (call : ToolCall) (cancelled : BaseIO Bool) : IO (Arra
     checkAbort cancelled
     return (text s!"Read image file [{mimeType}]").push (.image { data := base64 bytes, mimeType })
   handle.rewind
+  let rangeStart := max 0 (offsetValue - 1)
+  let positiveStop := (limit.map JsonNumber.toFloat).filter (· >= 0) |>.map fun n =>
+    (rangeStart + n).toUInt64.toNat
   let mut total := 0
   let mut count := 0
   let mut size := 0
   let mut lines := #[]
   let mut truncated := ""
   let mut firstLineBytes := 0
-  let mut endedWithNewline := true
+  let mut line := ByteArray.empty
+  let mut lineBytes := 0
   repeat
     checkAbort cancelled
-    let line ← handle.getLine
-    if line.isEmpty && !endedWithNewline then break
-    endedWithNewline := line.endsWith "\n"
-    if total >= start then
-      let withinLimit : Bool := match limit with
-        | none => true
-        | some value => value.toFloat < 0 || count.toFloat < value.toFloat.floor
-      if withinLimit then
-        count := count + 1
-        if truncated.isEmpty then
-          let line := if endedWithNewline then (line.dropEnd 1).toString else line
-          let nextSize := size + line.utf8ByteSize + (if lines.isEmpty then 0 else 1)
-          if lines.size == maxLines then
-            if !line.isEmpty || endedWithNewline then truncated := "lines"
-          else if nextSize > maxBytes then
-            truncated := "bytes"
-            if lines.isEmpty then firstLineBytes := line.utf8ByteSize
-          else
-            size := nextSize
-            lines := lines.push line
-    total := total + 1
-    if line.isEmpty then break
+    let chunk ← handle.read 16384
+    let eof := chunk.isEmpty
+    let chunk := if eof then ByteArray.empty.push 10 else chunk
+    for byte in chunk do
+      let selected := total >= start && positiveStop.all (total < ·)
+      if byte == 10 then
+        if selected then
+          count := count + 1
+          if truncated.isEmpty then
+            let value := String.fromUTF8Lossy line
+            let length := if lineBytes == line.size then value.utf8ByteSize else lineBytes
+            let newSize := size + length + (if lines.isEmpty then 0 else 1)
+            if (lines.size > maxLines || (lines.size == maxLines && !(eof && lineBytes == 0))) then
+              truncated := "lines"
+            else if newSize > maxBytes then
+              truncated := "bytes"
+              if lines.isEmpty then firstLineBytes := length
+            else
+              size := newSize
+              lines := lines.push value
+        total := total + 1
+        line := ByteArray.empty
+        lineBytes := 0
+      else if selected && truncated.isEmpty then
+        lineBytes := lineBytes + 1
+        if lineBytes <= maxBytes then line := line.push byte
+    if eof then break
   if start >= total then
     throw (IO.userError s!"Offset {(offset.map (fun v => (toJson v).compress)).getD "1"} is beyond end of file ({total} lines total)")
   -- A negative JavaScript slice end indexes from the end of the file.
   if let some value := limit then
     if value.toFloat < 0 then
-      let target := offsetValue - 1 + value.toFloat
+      let target := rangeStart + value.toFloat
       let stop := if target < 0 then total - (-target).toUInt64.toNat else target.toUInt64.toNat
       count := min count (stop - start)
       if count <= lines.size then

@@ -50,11 +50,49 @@ structure Config where
   followUpMode : QueueMode := .oneAtATime
   cancelled : BaseIO Bool := pure false
 
+private def toolCalls (message : AssistantMessage) : Array ToolCall :=
+  message.content.filterMap fun
+    | .toolCall call => some call
+    | _ => none
+
+private def closePending (messages : Array Message) : IO (Array Message) := do
+  let mut history := #[]
+  let mut pending := #[]
+  let mut held := #[]
+  for message in messages do
+    match message with
+    | .toolResult result =>
+      if pending.any (·.id == result.toolCallId) then
+        pending := pending.filter (·.id != result.toolCallId)
+        history := history.push message
+      continue
+    | .system _ =>
+      if !pending.isEmpty then
+        held := held.push message
+        continue
+    | _ => pure ()
+    for call in pending do
+      history := history.push (.toolResult {
+        toolCallId := call.id
+        toolName := call.name
+        content := Tools.text "No result provided"
+        timestamp := ← nowMs
+        isError := true })
+    pending := #[]
+    history := history ++ held
+    held := #[]
+    if let .assistant msg := message then
+      if [StopReason.error, .aborted, .deferred].contains msg.stopReason then continue
+      pending := toolCalls msg
+    history := history.push message
+  return history ++ held
+
 private def reply (config : Config) (request : ModelRequest) (emit : AgentEvent → IO Unit)
     (cancelled : BaseIO Bool) : IO AssistantMessage := do
   let final ← IO.mkRef (none : Option AssistantMessage)
   let onEvent (event : AgentEvent) : IO Unit := do
     match event with
+    | .start message => emit (.messageStart (.assistant message))
     | .done message | .error message => final.set (some message)
     | _ => pure ()
     emit event
@@ -80,7 +118,7 @@ private def execute (config : Config) (call : ToolCall) (reason : StopReason)
   emit (.toolExecutionStart call)
   let (content, isError) ← try
     if reason == .length then
-      throw (IO.userError "Tool call could not be executed because the assistant response was truncated.")
+      throw (IO.userError s!"Tool call \"{call.name}\" was not executed: the response hit the output token limit, so its arguments may be truncated. Re-issue the tool call with complete arguments.")
     Tools.checkAbort cancelled
     unless config.request.tools.any (·.name == call.name) && call.«namespace».isNone do
       throw (IO.userError s!"Tool {call.name} not found")
@@ -115,19 +153,21 @@ def run (config : Config) (queues : Queues) (prompt : String)
     repeat
       emit .turnStart
       for message in pending do
+        emit (.messageStart message)
         emit (.messageEnd message)
         added := added.push message
-      let message ← reply config {config.request with messages := config.request.messages ++ added} emit cancelled
+      let messages ← closePending (config.request.messages ++ added)
+      let message ← reply config { config.request with messages } emit cancelled
       emit (.messageEnd (.assistant message))
       added := added.push (.assistant message)
       let mut results := #[]
       unless [StopReason.error, .aborted, .deferred].contains message.stopReason do
-        for block in message.content do
-          if let .toolCall call := block then
-            let result ← execute config call message.stopReason emit cancelled
-            emit (.messageEnd (.toolResult result))
-            added := added.push (.toolResult result)
-            results := results.push result
+        for call in toolCalls message do
+          let result ← execute config call message.stopReason emit cancelled
+          emit (.messageStart (.toolResult result))
+          emit (.messageEnd (.toolResult result))
+          added := added.push (.toolResult result)
+          results := results.push result
       emit (.turnEnd message results)
       if [StopReason.error, .aborted, .deferred].contains message.stopReason then
         emit (.agentEnd added)

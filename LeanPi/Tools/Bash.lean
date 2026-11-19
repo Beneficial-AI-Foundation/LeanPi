@@ -9,16 +9,19 @@ private def killGroup {cfg : IO.Process.StdioConfig} (child : IO.Process.Child c
 
 private def clipTail (bytes : ByteArray) (totalLines lastLineBytes : Nat)
     (path : System.FilePath) : String := Id.run do
-  let mut start := 0
-  while start < bytes.size && (bytes[start]! &&& 192) == 128 do
-    start := start + 1
-  let body := String.fromUTF8Lossy (bytes.extract start bytes.size)
+  let endByte := bytes.size - (if bytes[bytes.size - 1]! == 10 then 1 else 0)
+  let budgetStart := endByte - maxBytes
+  let mut start := budgetStart
   if lastLineBytes > maxBytes then
-    let last := (body.dropEnd (if body.endsWith "\n" then 1 else 0)).toString
+    while start < endByte && (bytes[start]! &&& 192) == 128 do
+      start := start + 1
+    let last := String.fromUTF8Lossy (bytes.extract start endByte)
     return s!"{last}\n\n[Showing last {formatSize last.utf8ByteSize} of line {totalLines} (line is {formatSize lastLineBytes}). Full output: {path}]"
-  let all := body.splitOn "\n"
-  let all := if body.endsWith "\n" then all.dropLast else all
-  let all := if totalLines > all.length && bytes.size > maxBytes then all.drop 1 else all
+  if start > 0 && bytes[start - 1]! != 10 then
+    while start < endByte && bytes[start]! != 10 do
+      start := start + 1
+    start := start + 1
+  let all := (String.fromUTF8Lossy (bytes.extract start endByte)).splitOn "\n"
   let clipped := all.drop (all.length - maxLines)
   let first := totalLines - clipped.length + 1
   let reason := if clipped.length == maxLines then "" else " (50.0KB limit)"
@@ -74,7 +77,7 @@ def bash (cwd : System.FilePath) (call : ToolCall) (cancelled : BaseIO Bool)
             else
               currentLineBytes := currentLineBytes + 1
           tail := tail ++ chunk
-          tail := tail.extract (tail.size - maxBytes - 1) tail.size
+          tail := tail.extract (tail.size - maxBytes - 2) tail.size
           update (String.fromUTF8Lossy chunk)
         else
           let code ← match ← exited.get with
