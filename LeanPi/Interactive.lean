@@ -1,4 +1,5 @@
 import LeanPi.Terminal
+import LeanPi.OAuth
 import LeanPi.Tui.Input
 import LeanPi.Tui.Completion
 import Std.Sync.Mutex
@@ -95,6 +96,7 @@ private structure State where
   lastCtrlC : Option Nat := none
   lastEscape : Option Nat := none
   quit : Bool := false
+  login : Bool := false
 
 private def push (queue : Std.Mutex (Array Pending)) (event : Pending) : BaseIO Unit :=
   queue.atomically (modify (·.push event))
@@ -214,7 +216,8 @@ private def switchThinking (agent : Agent) (state : State) (level : String) : IO
 private def command (agent : Agent) (work : Work) (stdout : IO.FS.Stream) (state : State) (text : String) : IO State := do
   let cmd : String := (text.takeWhile (fun c : Char => !c.isWhitespace)).toString
   let args : String := (text.drop cmd.length).trimAscii.toString
-  if state.running && #[ "/new", "/resume", "/tree", "/model", "/name", "/fork", "/thinking", "/compact" ].contains cmd then
+  if state.running && #["/new", "/resume", "/tree", "/model", "/name", "/fork", "/thinking",
+      "/compact", "/login", "/logout"].contains cmd then
     return { state with status := "Wait for the current request or press Escape to abort" }
   match cmd with
   | "/quit" => return { state with quit := true }
@@ -252,6 +255,14 @@ private def command (agent : Agent) (work : Work) (stdout : IO.FS.Stream) (state
     start work (compact args)
     return { state with running := true, compacting := true, status := "Compacting · Esc to abort", scroll := 0 }
   | "/copy" => copyReply agent stdout state
+  | "/login" | "/logout" =>
+    if !args.isEmpty && args != OAuth.providerId then
+      return { state with status := s!"Usage {cmd} {OAuth.providerId}" }
+    if cmd == "/login" then return { state with login := true }
+    try
+      OAuth.logout
+      return { state with status := "Signed out of OpenAI Codex" }
+    catch e => return { state with status := e.toString }
   | "/reload" =>
     let config ← loadConfig
     return { state with config, status := if config.warning.isEmpty then "Configuration reloaded" else config.warning }
@@ -423,7 +434,7 @@ private def render (state : State) : Renderer.Frame :=
   }
 
 private def runScreen (agent : Agent) (initial : State) (work : Work)
-    (stdout : IO.FS.Stream) (enableKeyboard : Bool → IO Unit) : IO UInt32 := do
+    (stdout : IO.FS.Stream) (enableKeyboard : Bool → IO Unit) : IO (UInt32 × State) := do
   let mut state := initial
   let mut input : Input.State := .normal
   let mut previous := none
@@ -432,8 +443,8 @@ private def runScreen (agent : Agent) (initial : State) (work : Work)
   let mut kitty := false
   let mut xterm := false
   let mut dirty := true
-  while !state.quit do
-    if ← Terminal.interrupted then return 130
+  while !state.quit && !state.login do
+    if ← Terminal.interrupted then return (130, state)
     let now ← IO.monoMsNow
     let force := now - lastSize >= 250
     if force then lastSize := now
@@ -475,8 +486,8 @@ private def runScreen (agent : Agent) (initial : State) (work : Work)
         state ← try handleKey agent work stdout state key catch e =>
           pure { state with status := e.toString, overlay := none }
         dirty := true
-        if state.quit then break
-  return 0
+        if state.quit || state.login then break
+  return (0, state)
 
 def run (agent : Agent) (resume : Bool := false) (prompt : String := "") : IO UInt32 := do
   let config ← loadConfig
@@ -485,7 +496,7 @@ def run (agent : Agent) (resume : Bool := false) (prompt : String := "") : IO UI
   let transcript := Transcript.ofMessages (← agent.messages)
   let work : Work := { queue := ← Std.Mutex.new #[], cancelled := ← Std.Mutex.new false, task := ← IO.mkRef none }
   try
-    Input.withScreen fun stdout keyboard => do
+    let mut result ← Input.withScreen fun stdout keyboard => do
       let state : State := { config, cwd, info, transcript, status := config.warning }
       let state ← if resume then pure (showMenu { state with editor := state.editor.insert prompt } .resume
           "Resume session" (← agent.sessions))
@@ -493,6 +504,13 @@ def run (agent : Agent) (resume : Bool := false) (prompt : String := "") : IO UI
           start work (agent.submit prompt)
           pure { state with running := true }
       runScreen agent state work stdout keyboard
+    while result.2.login do
+      let status ← try
+        OAuth.login
+        pure "Signed in to OpenAI Codex"
+      catch e => pure e.toString
+      result ← Input.withScreen (runScreen agent { result.2 with login := false, status } work)
+    return result.1
   finally
     work.cancelled.atomically (set true)
     try agent.abort catch _ => pure ()

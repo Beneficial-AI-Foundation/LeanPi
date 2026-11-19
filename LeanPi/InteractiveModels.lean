@@ -73,10 +73,10 @@ def loadModels (dir : FilePath) : IO (Array Model) := do
   return models.filter (·.transport.isSome)
 
 def Model.available (model : Model) : IO Bool := do
-  if (← IO.getEnv "LEANPI_TEST_PORT").isSome then
-    if model.api != "openai-codex-responses" then return true
-    return (← Auth.read "leanpi-test").isSome
-  let saved ← try Auth.read model.provider catch _ => pure none
+  let mock := (← IO.getEnv "LEANPI_TEST_PORT").isSome
+  if mock && model.api != "openai-codex-responses" then return true
+  let provider ← if mock && (← OAuth.testPort).isNone then pure "leanpi-test" else pure model.provider
+  let saved ← try Auth.read provider catch _ => pure none
   if model.api == "openai-codex-responses" then
     return match saved with
       | some (.oauth _) | some (.apiKey (some _)) => true
