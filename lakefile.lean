@@ -12,11 +12,40 @@ target shim.o pkg : System.FilePath := do
   let inc := (← getLeanIncludeDir).toString
   buildO o src #["-I", inc, "-I", sdk ++ "/usr/include", "-fPIC"] #[] "clang"
 
+target tui.o pkg : System.FilePath := do
+  let src ← inputTextFile <| pkg.dir / "c" / "tui.c"
+  let o := pkg.buildDir / "c" / "tui.o"
+  let inc := (← getLeanIncludeDir).toString
+  buildO o src #["-I", inc, "-fPIC"] #[] "clang"
+
 extern_lib libleanpishim pkg := do
   let o ← shim.o.fetch
-  buildStaticLib (pkg.staticLibDir / nameToStaticLib "leanpishim") #[o]
+  let tui ← tui.o.fetch
+  buildStaticLib (pkg.staticLibDir / nameToStaticLib "leanpishim") #[o, tui]
+
+private def curlLinkArgs : Array String :=
+  #["-L/Library/Developer/CommandLineTools/SDKs/MacOSX26.5.sdk/usr/lib", "-lcurl"]
 
 @[default_target]
 lean_exe leanpi where
   root := `Main
-  moreLinkArgs := #["-L/Library/Developer/CommandLineTools/SDKs/MacOSX26.5.sdk/usr/lib", "-lcurl"]
+  moreLinkArgs := curlLinkArgs
+
+lean_exe «leanpi-tests» where
+  srcDir := "tests"
+  root := `Tests
+  moreLinkArgs := curlLinkArgs
+
+lean_exe «leanpi-tui-tests» where
+  srcDir := "tests"
+  root := `TuiTests
+  moreLinkArgs := curlLinkArgs
+
+lean_exe «leanpi-agent-tests» where
+  srcDir := "tests"
+  root := `AgentTests
+
+lean_exe «leanpi-oauth-tests» where
+  srcDir := "tests"
+  root := `OAuthTests
+  moreLinkArgs := curlLinkArgs

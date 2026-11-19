@@ -1,0 +1,144 @@
+import LeanPi.Prompt
+import LeanPi.Session
+
+open Lean LeanPi System
+
+private def check (label : String) (condition : Bool) : IO Unit :=
+  unless condition do throw (IO.userError s!"Test failed: {label}")
+
+private def call (name : String) (args : List (String × Json)) : ToolCall :=
+  { id := "fixture-" ++ name, name, arguments := Json.mkObj args }
+
+private def blockTexts (messages : Array Message) : Array String :=
+  messages.filterMap fun
+    | .user msg => some msg.content.textValue
+    | .toolResult msg => some (ContentBlock.texts msg.content)
+    | _ => none
+
+private def testAgent (cwd : FilePath) : IO Unit := do
+  IO.FS.writeFile (cwd / "demo.txt") "before\n"
+  let read := call "read" [("path", toJson "demo.txt")]
+  let edit := call "edit" [
+    ("path", toJson "demo.txt"), ("edits", toJson #[Json.mkObj [("oldText", toJson "before"), ("newText", toJson "after")]])]
+  let bash := call "bash" [("command", toJson "cat demo.txt")]
+  let inputs ← IO.mkRef (#[] : Array (Array String))
+  let queues ← Agent.Queues.create
+  let streamed ← IO.mkRef ""
+  let provider : Provider := {
+    stream := fun _ _ _ => throw (IO.userError "Expected conversation context")
+    streamContext := some fun request emit _ => do
+      let turn := (← inputs.get).size
+      inputs.modify (·.push (blockTexts request.messages))
+      let toolCalls := if turn == 0 then #[read, edit] else if turn == 1 then #[bash] else #[]
+      if turn == 0 then
+        queues.steer "first steering"
+        queues.steer "second steering"
+        queues.followUp "follow-up"
+      emit (.done {
+        content := if toolCalls.isEmpty then Tools.text "all done" else toolCalls.map .toolCall
+        api := "fixture", provider := "fixture", model := "fixture", timestamp := ← nowMs
+        stopReason := if toolCalls.isEmpty then .stop else .toolUse }) }
+  let interrupted : Array Message := #[
+    .user { content := .text "prior turn", timestamp := 1 },
+    .assistant {
+      api := "fixture"
+      provider := "fixture"
+      model := "fixture"
+      timestamp := 2
+      content := #[.toolCall { read with id := "prior-read" }]
+      stopReason := .toolUse }]
+  let result ← Agent.run {
+    provider, cwd
+    request := {
+      model := "fixture"
+      systemPrompt := "fixture"
+      messages := interrupted
+      tools := Tools.defaultNames.filterMap Tools.declaration } } queues "start" (fun event => do
+        if let .toolExecutionUpdate _ delta := event then streamed.modify (· ++ delta))
+  check "agent ends after follow-up" (ContentBlock.texts result.content == "all done")
+  let inputs ← inputs.get
+  check "resume supplies missing prior tool results" (inputs[0]?.map (·.extract 0 2) == some #["prior turn", "No result provided"])
+  let inputs := inputs.map (fun turn => turn.extract 2 turn.size)
+  check "steering follows complete tool batch, follow-up waits for stop" (inputs == #[
+    #["start"],
+    #["start", "before\n", "Successfully replaced 1 block(s) in demo.txt.", "first steering"],
+    #["start", "before\n", "Successfully replaced 1 block(s) in demo.txt.", "first steering", "after\n", "second steering"],
+    #["start", "before\n", "Successfully replaced 1 block(s) in demo.txt.", "first steering", "after\n", "second steering", "follow-up"]])
+  check "bash update streamed" ((← streamed.get) == "after\n")
+  IO.println "Scripted agent read, edit, bash, steering, and follow-up passed"
+
+private def testTools (cwd : FilePath) : IO Unit := do
+  let write := call "write" [("path", toJson "sub/note.txt"), ("content", toJson "one\ntwo\nthree\n")]
+  let (written, failed) ← Tools.run cwd write (pure false) (fun _ => pure ())
+  check "write creates parent and reports path" (!failed && ContentBlock.texts written == "Successfully wrote to sub/note.txt")
+  let read := call "read" [("path", toJson "sub/note.txt"), ("offset", toJson (2 : Nat)), ("limit", toJson (1 : Nat))]
+  let (data, _) ← Tools.run cwd read (pure false) (fun _ => pure ())
+  check "read range notice" (ContentBlock.texts data == "two\n\n[2 more lines in file. Use offset=3 to continue.]")
+  let wide := String.ofList (List.replicate (Tools.maxBytes + 1) 'x')
+  IO.FS.writeFile (cwd / "wide.txt") (wide ++ "\nlast")
+  let (limited, _) ← Tools.run cwd (call "read" [("path", toJson "wide.txt")]) (pure false) (fun _ => pure ())
+  check "read rejects first overlong line with continuation advice"
+    ((ContentBlock.texts limited).startsWith "[Line 1 is 50.0KB, exceeds 50.0KB limit.")
+  IO.FS.writeFile (cwd / "many.txt") (String.join (List.replicate 2001 "line\n"))
+  let (limited, _) ← Tools.run cwd (call "read" [("path", toJson "many.txt")]) (pure false) (fun _ => pure ())
+  check "read truncates at 2000 lines"
+    ((ContentBlock.texts limited).endsWith "[Showing lines 1-2000 of 2002. Use offset=2001 to continue.]")
+  let tail := call "bash" [("command", toJson "cat wide.txt")]
+  let (output, failed) ← Tools.run cwd tail (pure false) (fun _ => pure ())
+  let output := ContentBlock.texts output
+  check "bash drops an incomplete first line at the byte cap"
+    (!failed && output.startsWith "last\n\n[Showing lines 2-2 of 2 (50.0KB limit). Full output: ")
+  if let some path := (output.splitOn "Full output: ")[1]? then
+    let path := FilePath.mk (path.dropEnd 1).toString
+    check "bash retains full temp output" ((← IO.FS.readFile path) == wide ++ "\nlast")
+    IO.FS.removeFile path
+  let mixed := cwd / "mixed.txt"
+  IO.FS.writeFile mixed "first\r\nsecond\nthird\r\n"
+  let edit := call "edit" [("path", toJson "mixed.txt"), ("edits", toJson #[Json.mkObj [
+    ("oldText", toJson "second"), ("newText", toJson "two\nand a half")]])]
+  let _ ← Tools.run cwd edit (pure false) (fun _ => pure ())
+  check "edit preserves mixed line endings" ((← IO.FS.readFile mixed) == "first\r\ntwo\nand a half\nthird\r\n")
+  let bash := call "bash" [("command", toJson "printf ready; sleep 3"), ("timeout", toJson (0.2 : Float))]
+  let began ← IO.monoMsNow
+  let gotOutputAt ← IO.mkRef 0
+  let (output, failed) ← Tools.run cwd bash (pure false) (fun _ => do gotOutputAt.set (← IO.monoMsNow))
+  check "bash timeout terminates process group quickly" ((← IO.monoMsNow) - began < 1500)
+  check "bash emits data before timeout" ((← gotOutputAt.get) > 0 && (← gotOutputAt.get) - began < 200)
+  check "bash timeout text" (failed && ContentBlock.texts output == "ready\n\nCommand timed out after 0.2 seconds")
+  let abort := call "bash" [("command", toJson "printf ready; sleep 3")]
+  let cancelled ← IO.mkRef false
+  let (output, failed) ← Tools.run cwd abort cancelled.get (fun _ => cancelled.set true)
+  check "bash abort text" (failed && ContentBlock.texts output == "ready\n\nCommand aborted")
+  IO.println "Tool write, read ranges and caps, mixed-EOL edit, live bash output, truncation, timeout, and abort passed"
+
+private def testSession : IO Unit := do
+  let fixture ← Session.load "tests/fixtures/session-v3.jsonl"
+  let roundTrip ← IO.ofExcept (Session.parse (Session.serialize fixture))
+  check "v3 round trip preserves raw entries" (roundTrip.header == fixture.header && roundTrip.entries == fixture.entries)
+  check "v3 model selection" (Session.selectedModel fixture == some ("openai-codex", "gpt-6.1-sol"))
+  check "active branch applies context edit" (blockTexts (← IO.ofExcept (Session.messages fixture)) == #["New branch"])
+  let old ← IO.ofExcept (Session.branch fixture (some "b2c3d4e5"))
+  let messages ← IO.ofExcept (Session.messages old)
+  check "branch excludes other subtree" (messages.size == 3 && blockTexts messages == #["Hello"])
+  let appended ← Session.appendMessage { old with path := none } (.user { content := .text "next", timestamp := 123 })
+  check "append uses selected branch parent" ((appended.entries.back!.getObjValAs? String "parentId").toOption == some "b2c3d4e5")
+  IO.FS.withTempDir fun dir => do
+    let path := dir / "no-newline.jsonl"
+    IO.FS.writeFile path (Session.serialize fixture).trimAsciiEnd.toString
+    let loaded ← Session.load path
+    let _ ← Session.appendMessage loaded (.user { content := .text "appended", timestamp := 123 })
+    check "append repairs a missing final line terminator" ((← Session.load path).entries.size == fixture.entries.size + 1)
+  IO.println "Pi v3 session fixture round trip, context edit, model, and branch passed"
+
+def main : List String → IO Unit
+  | ["parse", path] => do
+    let saved ← Session.load ⟨path⟩
+    let messages ← IO.ofExcept (Session.messages saved)
+    check "persisted tool replies parse back" ((messages.filter (fun | .toolResult _ => true | _ => false)).size == 3)
+    IO.println s!"Parsed persisted v3 session with {messages.size} messages and three tool results"
+  | [] => do
+    testSession
+    IO.FS.withTempDir fun dir => do
+      testAgent dir
+      testTools dir
+  | _ => throw (IO.userError "Expected no arguments or parse <session>")

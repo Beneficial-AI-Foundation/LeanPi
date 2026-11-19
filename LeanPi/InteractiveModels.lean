@@ -1,0 +1,152 @@
+import LeanPi.InteractiveCatalog
+import LeanPi.Settings
+import LeanPi.Providers.OpenAICodex
+import LeanPi.Providers.Anthropic
+import LeanPi.Providers.OpenAIChat
+
+namespace LeanPi.Interactive
+open Lean System Provider.Http
+
+def Model.transport (model : Model) : Option Provider :=
+  match model.api with
+  | "openai-codex-responses" => if model.provider == "openai-codex" then some OpenAICodex.provider else none
+  | "openai-responses" => some OpenAICodex.responsesProvider
+  | "openai-completions" => some OpenAIChat.provider
+  | "anthropic-messages" => some Anthropic.provider
+  | _ => none
+
+def fallbackModel (provider id : String) : Model :=
+  { provider, id
+    api := match provider with
+      | "openai-codex" => "openai-codex-responses"
+      | "openai" => "openai-completions"
+      | "anthropic" => "anthropic-messages"
+      | _ => ""
+    reasoning := provider == "openai-codex"
+    thinkingMap := if provider == "openai-codex" then #[("off", some "none"), ("minimal", some "low")] else #[] }
+
+private def objectFields (value : Json) : List (String × Json) :=
+  (value.getObj?.toOption.map (·.toList)).getD []
+
+private def jsonField [FromJson α] (value : Json) (key : String) (fallback : α) : α :=
+  (value.getObjValAs? α key).toOption.getD fallback
+
+private def mergeRates (base : Cost) (value : Json) : Cost :=
+  { input := jsonField value "input" base.input, output := jsonField value "output" base.output
+    cacheRead := jsonField value "cacheRead" base.cacheRead, cacheWrite := jsonField value "cacheWrite" base.cacheWrite }
+
+private def overlay (model : Model) (value : Json) : Model :=
+  let cost := get value "cost"
+  let headers := (objectFields (get value "headers")).filterMap fun (k, v) => v.getStr?.toOption.map (k, ·)
+  let thinking := (objectFields (get value "thinkingLevelMap")).filterMap fun (k, v) =>
+    if v.isNull then some (k, none) else v.getStr?.toOption.map fun s => (k, some s)
+  { model with
+    name := jsonField value "name" model.name
+    api := jsonField value "api" model.api
+    baseUrl := (value.getObjValAs? String "baseUrl").toOption.or model.baseUrl
+    key := (value.getObjValAs? String "apiKey").toOption.or model.key
+    headers := model.headers.filter (fun (k, _) => !headers.any (·.1.toLower == k.toLower)) ++ headers.toArray
+    contextWindow := jsonField value "contextWindow" model.contextWindow
+    maxTokens := jsonField value "maxTokens" model.maxTokens
+    reasoning := jsonField value "reasoning" model.reasoning
+    adaptiveThinking := jsonField (get value "compat") "forceAdaptiveThinking" model.adaptiveThinking
+    thinkingMap := model.thinkingMap.filter (fun (k, _) => !thinking.any (·.1 == k)) ++ thinking.toArray
+    rates := if cost.isNull then model.rates else some (mergeRates (model.rates.getD {}) cost)
+    tiers := if (get cost "tiers").isNull then model.tiers else
+      (array cost "tiers").map fun tier => (nat tier "inputTokensAbove", mergeRates {} tier) }
+
+def loadModels (dir : FilePath) : IO (Array Model) := do
+  let some content ← Settings.readOptional (dir / "models.json") | return builtins
+  let .ok data := Json.parse content | throw (IO.userError "Invalid models.json")
+  let mut models := builtins
+  for (name, value) in objectFields (get data "providers") do
+    let overrides := get value "modelOverrides"
+    models := models.map fun model => if model.provider != name then model
+      else overlay (overlay model value) (get overrides model.id)
+    for entry in array value "models" do
+      let id := str entry "id"
+      unless id.isEmpty do
+        let base := overlay (fallbackModel name id) value
+        let model := overlay base entry
+        if model.transport.isSome && (model.baseUrl.isSome || builtins.any (·.provider == name)) then
+          models := (models.filter (·.fullId != model.fullId)).push model
+  return models.filter (·.transport.isSome)
+
+def Model.available (model : Model) : IO Bool := do
+  let mock := (← IO.getEnv "LEANPI_TEST_PORT").isSome
+  if mock && model.api != "openai-codex-responses" then return true
+  let provider ← if mock && (← OAuth.testPort).isNone then pure "leanpi-test" else pure model.provider
+  let saved ← try Auth.read provider catch _ => pure none
+  if model.api == "openai-codex-responses" then
+    return match saved with
+      | some (.oauth _) | some (.apiKey (some _)) => true
+      | _ => false
+  if let some (.apiKey (some key)) := saved then
+    unless key.isEmpty do return true
+  if let some value := model.key then
+    if (← Auth.resolveConfigValue value).any (! ·.isEmpty) then return true
+  let env := match model.provider with
+    | "openai" => "OPENAI_API_KEY"
+    | "anthropic" => "ANTHROPIC_API_KEY"
+    | _ => ""
+  return !env.isEmpty && (← IO.getEnv env).any (! ·.isEmpty)
+
+def thinkingLevels : Array String := #["off", "minimal", "low", "medium", "high", "xhigh", "max"]
+
+def Model.levels (model : Model) : Array String :=
+  if !model.reasoning then #["off"]
+  else thinkingLevels.filter fun level =>
+    match (model.thinkingMap.find? (·.1 == level)).map Prod.snd with
+    | some mapped => mapped.isSome
+    | none => level != "xhigh" && level != "max"
+
+def Model.clamp (model : Model) (level : String) : String := Id.run do
+  let available := model.levels
+  let some rank := thinkingLevels.findIdx? (· == level) | return available[0]?.getD "off"
+  return (available.find? fun value => (thinkingLevels.findIdx? (· == value)).getD 0 >= rank)
+    |>.getD (available.back?.getD "off")
+
+def Model.request (model : Model) (level systemPrompt : String) (messages : Array Message)
+    (tools : Array ToolDeclaration := #[]) : IO ModelRequest := do
+  let key ← model.key.bindM Auth.resolveConfigValue
+  let mut headers := #[]
+  for (name, value) in model.headers do
+    if let some resolved ← Auth.resolveConfigValue value then headers := headers.push (name, resolved)
+  let thinking := if !model.reasoning then none else
+    match model.thinkingMap.find? (·.1 == level) with
+    | some (_, mapped) => mapped
+    | none => if level == "off" then
+        if ["openai-codex-responses", "openai-responses"].contains model.api then some "none" else none
+      else some (if level == "minimal" && model.api == "openai-codex-responses" then "low" else level)
+  return {
+    model := model.id, systemPrompt, messages, tools, thinking, headers
+    adaptiveThinking := model.adaptiveThinking, maxTokens := some model.maxTokens
+    providerName := some model.provider, baseUrl := model.baseUrl, apiKey := key }
+
+def Model.cost (model : Model) (usage : Usage) : Usage :=
+  let input := usage.input + usage.cacheRead + usage.cacheWrite
+  let rates := model.tiers.foldl (fun best tier =>
+    if input > tier.1 && tier.1 >= best.1 then (tier.1, some tier.2) else best) (0, model.rates)
+  match rates.2 with
+  | none => usage
+  | some rates =>
+    let estimate (count : Nat) (rate : Float) := count.toFloat * rate / 1000000
+    let input := estimate usage.input rates.input
+    let output := estimate usage.output rates.output
+    let cacheRead := estimate usage.cacheRead rates.cacheRead
+    let longWrite := usage.cacheWrite1h.getD 0
+    let cacheWrite := estimate (usage.cacheWrite - longWrite) rates.cacheWrite + estimate longWrite (2 * rates.input)
+    { usage with cost := { input, output, cacheRead, cacheWrite, total := input + output + cacheRead + cacheWrite } }
+
+def Model.stream (model : Model) (request : ModelRequest) (emit : AgentEvent → IO Unit)
+    (cancelled : BaseIO Bool) : IO Unit := do
+  let some stream := model.transport.bind Provider.streamContext |
+    throw (IO.userError s!"Unsupported API for {model.fullId}")
+  let account (message : AssistantMessage) := { message with
+    usage := model.cost message.usage, providerThinkingLevel := request.thinking }
+  stream request (fun event => emit (match event with
+    | .done message => .done (account message)
+    | .error message => .error (account message)
+    | other => other)) cancelled
+
+end LeanPi.Interactive

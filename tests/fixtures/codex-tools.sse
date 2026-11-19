@@ -1,0 +1,17 @@
+data: {"type":"response.output_item.added","output_index":0,"item":{"type":"function_call","id":"fc_fixture","call_id":"call_fixture","name":"lookup","arguments":"","namespace":"test"}}
+
+data: {"type":"response.function_call_arguments.delta","output_index":0,"delta":"{\"query\":"}
+
+data: {"type":"response.function_call_arguments.done","output_index":0,"arguments":"{\"query\":\"hi\"}"}
+
+data: {"type":"response.output_item.done","output_index":0,"item":{"type":"function_call","id":"fc_fixture","call_id":"call_fixture","name":"lookup","arguments":"{\"query\":\"hi\"}","namespace":"test"}}
+
+data: {"type":"response.output_item.added","output_index":1,"item":{"type":"custom_tool_call","id":"ctc_fixture","call_id":"call_custom","name":"patch","input":"first\n"}}
+
+data: {"type":"response.custom_tool_call_input.delta","output_index":1,"delta":"\"second\""}
+
+data: {"type":"response.custom_tool_call_input.done","output_index":1,"input":"first\n\"second\"\n"}
+
+data: {"type":"response.output_item.done","output_index":1,"item":{"type":"custom_tool_call","id":"ctc_fixture","call_id":"call_custom","name":"patch","input":"first\n\"second\"\n"}}
+
+data: {"type":"response.completed","response":{"status":"completed","end_turn":false}}
