@@ -57,6 +57,7 @@ structure Config where
   steeringMode : QueueMode := .oneAtATime
   followUpMode : QueueMode := .oneAtATime
   cancelled : BaseIO Bool := pure false
+  expandPrompt : String → IO String := pure
   prepareMessages : Array Message → IO (Array Message) := pure
 
 private def toolCalls (message : AssistantMessage) : Array ToolCall :=
@@ -162,6 +163,9 @@ def run (config : Config) (queues : Queues) (prompt : String)
     repeat
       emit .turnStart
       for message in pending do
+        let message ← match message with
+          | .user user => pure (.user { user with content := .text (← config.expandPrompt user.content.textValue) })
+          | _ => pure message
         emit (.messageStart message)
         emit (.messageEnd message)
         added := added.push message

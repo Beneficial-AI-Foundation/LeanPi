@@ -89,7 +89,7 @@ class Terminal:
         return self.capture()
 
 
-def run(tty, child):
+def run(tty, child, theme):
     tty.wait("fixture/fast")
     tty.send(b"\x1b[?0u")
     tty.wait(lambda: b"\x1b[>1u" in tty.raw)
@@ -109,6 +109,10 @@ def run(tty, child):
     tty.send("fixture\r")
     tty.wait("Theme · fixture")
     assert b"\x1b[38;5;83m" in tty.raw, "custom palette was not applied"
+    data = json.loads(theme.read_text())
+    data["vars"]["green"] = 84
+    theme.write_text(json.dumps(data))
+    tty.wait(lambda: b"\x1b[38;5;84m" in tty.raw)
     tty.send(b"\x1b")
     tty.wait(lambda: "Settings" not in tty.capture())
 
@@ -175,13 +179,24 @@ def main():
         agent = path / "agent"
         agent.mkdir()
         (agent / "themes").mkdir()
-        (agent / "themes" / "fixture.json").write_text(json.dumps({
+        colors = dict.fromkeys("""
+            accent border borderAccent borderMuted success error warning muted dim text thinkingText
+            selectedBg userMessageBg userMessageText customMessageBg customMessageText customMessageLabel
+            toolPendingBg toolSuccessBg toolErrorBg toolTitle toolOutput mdHeading mdLink mdLinkUrl mdCode
+            mdCodeBlock mdCodeBlockBorder mdQuote mdQuoteBorder mdHr mdListBullet toolDiffAdded
+            toolDiffRemoved toolDiffContext syntaxComment syntaxKeyword syntaxFunction syntaxVariable
+            syntaxString syntaxNumber syntaxType syntaxOperator syntaxPunctuation thinkingOff thinkingMinimal
+            thinkingLow thinkingMedium thinkingHigh thinkingXhigh bashMode
+        """.split(), "")
+        colors.update({"accent": "accent", "border": "#1a4", "thinkingText": "oklch(65% 0.2 140)"})
+        theme = agent / "themes" / "fixture.json"
+        theme.write_text(json.dumps({
             "name": "fixture",
             "vars": {"green": 83, "accent": "green"},
-            "colors": {"accent": "accent", "border": "#1a4", "thinkingText": "oklch(65% 0.2 140)"},
+            "colors": colors,
         }))
         (agent / "keybindings.json").write_text(json.dumps({"app.model.select": ["alt+m"]}))
-        env = {**os.environ, "PI_CODING_AGENT_DIR": str(agent), "LEANPI_TEST_TUI": "1"}
+        env = {**os.environ, "PI_CODING_AGENT_DIR": str(agent), "HOME": tmp, "LEANPI_TEST_TUI": "1"}
 
         master, slave = pty.openpty()
         try:
@@ -189,13 +204,14 @@ def main():
             initial = termios.tcgetattr(slave)
             with subprocess.Popen([BIN], cwd=path, env=env, stdin=slave, stdout=slave, stderr=slave) as child:
                 try:
-                    captured = run(tty, child)
+                    captured = run(tty, child, theme)
                     while tty.read(0):
                         pass
                 finally:
                     if child.poll() is None:
                         child.kill()
             assert termios.tcgetattr(slave) == initial, "raw termios flags were not restored"
+            assert json.loads((agent / "settings.json").read_text())["theme"] == "fixture"
             for mode in (b"1049", b"2004", b"2026"):
                 assert tty.raw.rfind(b"\x1b[?" + mode + b"l") > tty.raw.rfind(b"\x1b[?" + mode + b"h") >= 0
             assert tty.raw.rfind(b"\x1b[?25h") > tty.raw.rfind(b"\x1b[?25l") >= 0

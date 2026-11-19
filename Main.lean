@@ -15,7 +15,7 @@ private def interactive (args : List String) : IO UInt32 := do
         Interactive.run (← Interactive.fixtureAgent)
       else
         Interactive.run (← Interactive.providerAgent opts) (opts.resume && opts.session.isNone)
-          (String.intercalate " " opts.text)
+          (String.intercalate " " opts.text) opts.theme
     catch error =>
       (← IO.getStderr).putStrLn error.toString
       return 1

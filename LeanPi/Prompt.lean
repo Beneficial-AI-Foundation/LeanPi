@@ -1,4 +1,4 @@
-import LeanPi.Settings
+import LeanPi.Skills
 
 namespace LeanPi.Prompt
 open Lean System
@@ -31,7 +31,8 @@ private def systemFile (dir cwd : FilePath) (name : String) : IO (Option String)
 private def wrapSection (name content : String) : String × String :=
   (name, s!"<{name}>\n{content}\n</{name}>")
 
-def sections (dir cwd : FilePath) (tools : Array ToolDeclaration) : IO (List (String × String)) := do
+def sections (dir cwd : FilePath) (tools : Array ToolDeclaration) (skills : Array Skills.Skill := #[]) :
+    IO (List (String × String)) := do
   let mut parts := []
   let custom := (← systemFile dir cwd "SYSTEM.md").getD ""
   if custom.isEmpty then
@@ -51,6 +52,9 @@ def sections (dir cwd : FilePath) (tools : Array ToolDeclaration) : IO (List (St
     let blocks := files.map fun (path, text) => s!"<project_instructions path=\"{path}\">\n{text}\n</project_instructions>"
     parts := parts ++ [wrapSection "project_context"
       (String.intercalate "\n\n" ("Project-specific instructions and guidelines:" :: blocks))]
+  if let some reader := ["read", "bash"].find? (fun name => tools.any (·.name == name)) then
+    let listing := Skills.format skills reader
+    unless listing.isEmpty do parts := parts ++ [wrapSection "skills" listing]
   return parts ++ [wrapSection "cwd" (cwd.toString.replace "\\" "/")]
 
 def render (parts : List (String × String)) : String :=
