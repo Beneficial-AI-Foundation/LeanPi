@@ -8,10 +8,12 @@ import json
 import os
 from pathlib import Path
 import pty
+import runpy
 import select
 import signal
 import struct
 import subprocess
+import sys
 import tempfile
 import termios
 import threading
@@ -134,6 +136,13 @@ class Mock(http.server.BaseHTTPRequestHandler):
         if self.path in ("/v1/messages", "/chat/completions"):
             self.check_compatible_provider()
             return
+        if self.path == "/responses":
+            assert self.headers.get("authorization") == "Bearer leanpi-fixture-key"
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            assert body["model"] == "gpt-5.6-luna" and body["reasoning"]["effort"] == "medium"
+            assert "text" not in body and body["input"][0]["content"][0]["text"] == "responses compatibility"
+            self.send_sse(reply_sse(" Responses compatibility passed"))
+            return
         assert self.path == "/backend-api/codex/responses"
         assert self.headers.get("authorization") == "Bearer " + BEARER
         for name, value in {
@@ -146,6 +155,10 @@ class Mock(http.server.BaseHTTPRequestHandler):
         }.items():
             assert self.headers[name] == value, f"Unexpected {name} header"
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        if body["instructions"].startswith("Summarize the conversation."):
+            assert "tools" not in body and "<conversation>" in body["input"][0]["content"][0]["text"]
+            self.send_sse(reply_sse(" summary checkpoint"))
+            return
         assert body["instructions"].startswith("You are a coding assistant running inside pi") or (
             "Fixture system prompt" in body["instructions"]
         )
@@ -153,6 +166,12 @@ class Mock(http.server.BaseHTTPRequestHandler):
         prompts = [entry["content"][0]["text"] for entry in body["input"] if entry.get("role") == "user"]
         prompt = prompts[0]
         assert [tool["name"] for tool in body["tools"]] == ["read", "bash", "edit", "write"]
+        if "summary checkpoint" in prompt and any(e.get("output") == "auto tool data\n" for e in body["input"]):
+            assert any(e.get("type") == "function_call" and e.get("name") == "read" for e in body["input"])
+            self.send_sse(reply_sse(" auto tool done"))
+            return
+        if prompt == "interactive tools" or prompts[-1] in ("branch answer", "auto first", "auto next", "auto tool turn"):
+            return self.interactive_response(body, prompts)
         if prompt == "run the tools":
             assert body["model"] == "fixture-model"
             outputs = [entry for entry in body["input"] if entry.get("type") == "function_call_output"]
@@ -190,8 +209,55 @@ class Mock(http.server.BaseHTTPRequestHandler):
         else:
             self.wfile.write(SSE[DELTA_END:])
 
+    def send_sse(self, body):
+        self.headers_for(200, len(body), "text/event-stream")
+        self.wfile.write(body)
 
-def tool_sse(name, arguments):
+    def interactive_response(self, body, prompts):
+        assert "Fixture interactive instructions" in body["instructions"]
+        last = prompts[-1]
+        if last == "branch answer":
+            assert prompts == ["interactive tools", "branch answer"]
+            assert not any(item.get("type") == "function_call_output" for item in body["input"])
+            self.send_sse(reply_sse(" branch succeeded"))
+            return
+        if last == "auto first":
+            self.send_sse(reply_sse(" auto first").replace(b'"total_tokens":21', b'"total_tokens":1300'))
+            return
+        if last == "auto next":
+            assert prompts[-1] == "auto next" and any("summary checkpoint" in text for text in prompts[:-1])
+            self.send_sse(reply_sse(" auto done"))
+            return
+        if last == "auto tool turn":
+            self.send_sse(tool_sse("read", {"path": "demo.txt"}, {"input_tokens": 1300, "total_tokens": 1300}))
+            return
+        assert body["model"] == "gpt-6.1-sol" and body["reasoning"]["effort"] == "xhigh"
+        tools = [
+            ("read", {"path": "demo.txt"}, "original interactive text\n"),
+            ("edit", {"path": "demo.txt", "edits": [{"oldText": "original interactive text", "newText": "edited interactive text"}]},
+             "Successfully replaced 1 block(s) in demo.txt."),
+            ("bash", {"command": "printf 'bash first line\\n'; sleep 0.9; printf 'bash final line\\n'"},
+             "bash first line\nbash final line\n"),
+        ]
+        results = [entry for entry in body["input"] if entry.get("type") == "function_call_output"]
+        for result, (name, _, output) in zip(results, tools):
+            assert result == {"type": "function_call_output", "call_id": "call_" + name, "output": output}
+        if len(results) < len(tools):
+            name, args, _ = tools[len(results)]
+            self.send_sse(tool_sse(name, args))
+        elif last == "steer next":
+            assert prompts == ["interactive tools", "steer next"]
+            self.send_sse(reply_sse(" TUI tools complete"))
+        else:
+            assert prompts == ["interactive tools", "steer next", "follow up after tools"]
+            self.send_sse(reply_sse(" TUI follow-up complete"))
+
+
+def reply_sse(suffix):
+    return SSE.replace(b"! \xf0\x9f\x91\x8b", suffix.encode())
+
+
+def tool_sse(name, arguments, usage=None):
     item = {"type": "function_call", "name": name, "id": "fc_" + name, "call_id": "call_" + name}
     events = [
         {"type": "response.output_item.added", "output_index": 0,
@@ -200,7 +266,7 @@ def tool_sse(name, arguments):
          "delta": json.dumps(arguments)},
         {"type": "response.output_item.done", "output_index": 0,
          "item": {**item, "arguments": json.dumps(arguments)}},
-        {"type": "response.completed", "response": {"status": "completed"}},
+        {"type": "response.completed", "response": {"status": "completed", **({"usage": usage} if usage else {})}},
     ]
     return "".join("data: " + json.dumps(event) + "\n\n" for event in events).encode()
 
@@ -232,7 +298,206 @@ def read_until(master, expected):
         output += os.read(master, 4096)
 
 
-def run_mock():
+@contextmanager
+def interactive_terminal(args, cwd, env):
+    Terminal = runpy.run_path("tests/tui.py")["Terminal"]
+    master, slave = pty.openpty()
+    try:
+        tty = Terminal(master, slave)
+        tty.resize(112, 36)
+        initial = termios.tcgetattr(slave)
+        with subprocess.Popen([BIN / "leanpi", *args], cwd=cwd, env=env, stdin=slave, stdout=slave, stderr=slave) as child:
+            try:
+                yield tty
+                tty.send("/quit\r")
+                deadline = time.monotonic() + 5
+                while child.poll() is None and time.monotonic() < deadline:
+                    tty.read(0.05)
+                assert child.poll() == 0, tty.capture()
+                while tty.read(0):
+                    pass
+            finally:
+                if child.poll() is None:
+                    child.kill()
+        assert termios.tcgetattr(slave) == initial
+        for mode in (b"1049", b"2004", b"2026"):
+            assert tty.raw.rfind(b"\x1b[?" + mode + b"l") > tty.raw.rfind(b"\x1b[?" + mode + b"h") >= 0
+    finally:
+        os.close(master)
+        os.close(slave)
+
+
+def read_entries(path):
+    return [json.loads(line) for line in path.read_text().splitlines()]
+
+
+def show_screen(title, frame, project):
+    print(f"\n{title}", flush=True)
+    print("\n".join(line.replace(str(project), "<fixture cwd>") for line in frame.splitlines() if line), flush=True)
+
+
+def check_interactive(directory, env):
+    env = {key: value for key, value in env.items() if key != "LEANPI_TEST_TUI"}
+    bin_dir = Path(directory) / "bin"
+    bin_dir.mkdir()
+    clipboard = Path(directory) / "clipboard.txt"
+    pbcopy = bin_dir / "pbcopy"
+    pbcopy.write_text('#!/bin/sh\ncat > "$LEANPI_FIXTURE_CLIPBOARD"\n')
+    pbcopy.chmod(0o700)
+    env["PATH"] = str(bin_dir) + os.pathsep + env.get("PATH", os.defpath)
+    env["LEANPI_FIXTURE_CLIPBOARD"] = str(clipboard)
+    project = Path(directory).resolve() / "interactive"
+    (project / ".pi").mkdir(parents=True)
+    (project / "AGENTS.md").write_text("Fixture interactive instructions\n")
+    (project / "demo.txt").write_text("original interactive text\n")
+    (project / ".pi" / "settings.json").write_text(json.dumps({
+        "defaultProvider": "openai-codex", "defaultModel": "gpt-6.1-sol", "defaultThinkingLevel": "high",
+    }))
+    session_dir = Path(directory) / "sessions" / ("--" + str(project)[1:].replace("/", "-") + "--")
+    with interactive_terminal([], project, env) as tty:
+        tty.wait("thinking high")
+        tty.send(b"\x1b[Z")
+        tty.wait("thinking xhigh")
+        tty.send("interactive tools\r")
+        running = tty.wait("  bash first line")
+        assert "Tool: bash · running" in running and "Tool: read · done demo.txt" in running, running
+        tty.send("steer next\r")
+        tty.wait("Steering message queued")
+        tty.send(b"follow up after tools\x1b\r")
+        tty.wait("Follow-up queued")
+        tty.wait("Hi TUI follow-up complete")
+        tty.send(b"\x0f")
+        completed = tty.wait("+ edited interactive text")
+        assert "Hi TUI tools complete" in completed and "Thinking · Plan" in completed, completed
+        assert "  bash final line" in completed and "42 tokens" in completed, completed
+        show_screen("Real TUI while bash is streaming", running, project)
+        show_screen("Real TUI after tools and queued messages", completed, project)
+        tty.send("/copy\r")
+        tty.wait("Copied last assistant message")
+        assert clipboard.read_text() == "Hi TUI follow-up complete"
+
+        tty.send("/model\r")
+        model_menu = tty.wait("Select model")
+        show_screen("Real TUI model picker", model_menu, project)
+        tty.send("openai-codex/gpt-6.1-sol\r")
+        tty.wait(lambda: "Select model" not in tty.capture())
+        tty.send(b"\x10")
+        tty.wait("openai-codex/gpt-6.1-terra")
+        tty.send("/model openai-codex/gpt-6.1-sol\r")
+        tty.wait("openai-codex/gpt-6.1-sol")
+
+        tty.send("/name Interactive fixture\r")
+        tty.wait("Session renamed")
+        tty.send("/new\r")
+        tty.wait("Started a new session")
+        tty.send("/resume\r")
+        tty.wait("Resume session")
+        tty.send("Interactive fixture\r")
+        resumed = tty.wait("Resumed session")
+        assert "Hi TUI follow-up complete" in resumed, resumed
+        show_screen("Real TUI after resuming the first session", resumed, project)
+        first = next(path for path in session_dir.glob("*.jsonl") if any(e.get("name") == "Interactive fixture" for e in read_entries(path)))
+        subprocess.run([BIN / "leanpi-agent-tests", "parse", first], env=env, check=True, timeout=5)
+        tty.send("/compact keep the tool results\r")
+        compacted = tty.wait("Context compacted")
+        assert "summary checkpoint" in compacted, compacted
+        show_screen("Real TUI after manual compaction", compacted, project)
+
+        # Navigate back to the original prompt and start a different branch.
+        tty.send("/tree\r")
+        tty.wait("Session tree")
+        tty.send("User: interactive tools\r")
+        tty.wait(lambda: "Session tree" not in tty.capture() and "Hi TUI follow-up complete" not in tty.capture())
+        tty.send("branch answer\r")
+        tty.wait("Hi branch succeeded")
+        tty.send("/fork\r")
+        tty.wait("Fork from prompt")
+        tty.send("branch answer\r")
+        forked = tty.wait("Forked to new session")
+        assert "› branch answer" in forked and "Hi branch succeeded" not in forked, forked
+        # Clear the restored editor text before the context manager sends /quit.
+        tty.send(b"\x03")
+        tty.wait(lambda: "› branch answer" not in tty.capture())
+
+    entries = read_entries(first)
+    branches = [read_entries(path) for path in session_dir.glob("*.jsonl") if path != first]
+    assert len(branches) == 2 and any(branch[0].get("parentSession") == str(first) for branch in branches)
+    ids = {entry["id"] for entry in entries[1:]}
+    assert entries[0]["version"] == 3 and entries[0]["cwd"] == str(project)
+    assert all(e["parentId"] is None or e["parentId"] in ids for e in entries[1:])
+    messages = [entry["message"] for entry in entries if entry["type"] == "message"]
+    assert [m["toolName"] for m in messages if m["role"] == "toolResult"] == ["read", "edit", "bash"]
+    assert [m["content"] for m in messages if m["role"] == "user"] == [
+        "interactive tools", "steer next", "follow up after tools", "branch answer",
+    ]
+    assert any(m["role"] == "assistant" and m["usage"]["cost"]["total"] > 0 for m in messages)
+    assert any(e.get("thinkingLevel") == "xhigh" for e in entries)
+    compact = next(e for e in entries if e["type"] == "compaction")
+    assert compact["firstKeptEntryId"] in ids and compact["tokensBefore"] > 0 and "summary checkpoint" in compact["summary"]
+    with interactive_terminal(["--session", entries[0]["id"][:12]], project, env) as tty:
+        tty.wait("Hi branch succeeded")
+    # The original file is older than the fork. Continue opens the most recently modified session.
+    with interactive_terminal(["-c"], project, env) as tty:
+        tty.wait("› interactive tools")
+    with interactive_terminal(["-r"], project, env) as tty:
+        tty.wait("Resume session")
+        tty.send("Interactive fixture\r")
+        tty.wait("Hi branch succeeded")
+    print("Real interactive sessions parsed (tools, queues, tree, fork, -c, -r, --session, terminal restoration)", flush=True)
+
+    auto = Path(directory).resolve() / "auto"
+    (auto / ".pi").mkdir(parents=True)
+    (auto / "AGENTS.md").write_text("Fixture interactive instructions\n")
+    (auto / "demo.txt").write_text("auto tool data\n")
+    (auto / ".pi" / "settings.json").write_text(json.dumps({
+        "compaction": {"reserveTokens": 800, "keepRecentTokens": 1},
+    }))
+    models_file = Path(directory) / "models.json"
+    models_file.write_text(json.dumps({
+        "providers": {"openai-codex": {"modelOverrides": {"gpt-6.1-sol": {"contextWindow": 2000}}}},
+    }))
+    with interactive_terminal([], auto, env) as tty:
+        tty.wait("openai-codex/gpt-6.1-sol")
+        tty.send("auto first\r")
+        tty.wait("Hi auto first")
+        tty.send("auto next\r")
+        auto_screen = tty.wait("Hi auto done")
+        assert "summary checkpoint" in auto_screen and "Context compacted" in auto_screen, auto_screen
+        show_screen("Real TUI after automatic compaction", auto_screen, auto)
+        tty.send("/new\r")
+        tty.wait("Started a new session")
+        tty.send("auto tool turn\r")
+        screen = tty.wait("Hi auto tool done")
+        assert "auto tool data" in screen and "summary checkpoint" in screen, screen
+    auto_dir = Path(directory) / "sessions" / ("--" + str(auto)[1:].replace("/", "-") + "--")
+    assert sorted(sum(e["type"] == "compaction" for e in read_entries(path)) for path in auto_dir.glob("*.jsonl")) == [1, 1]
+    print("Auto-compaction ran before a prompt and between tool turns", flush=True)
+
+    with interactive_terminal(["--no-session", "--model", "openai/gpt-5.6-luna"], auto, env) as tty:
+        tty.wait("openai/gpt-5.6-luna")
+        tty.send("responses compatibility\r")
+        tty.wait("Hi Responses compatibility passed")
+
+    (auto / "demo.txt").write_text("after\n")
+    models_file.write_text(json.dumps({"providers": {"local-compat": {
+        "baseUrl": f"http://127.0.0.1:{env['LEANPI_TEST_PORT']}", "api": "openai-completions",
+        "apiKey": "$LEANPI_FIXTURE_CUSTOM_KEY", "models": [{"id": "wire-fixture"}],
+    }}}))
+    custom_env = {k: v for k, v in env.items() if k not in ("LEANPI_TEST_PORT", "OPENAI_API_KEY", "ANTHROPIC_API_KEY")}
+    custom_env["LEANPI_FIXTURE_CUSTOM_KEY"] = "leanpi-fixture-key"
+    with interactive_terminal(["--no-session", "--model", "local-compat/wire-fixture"], auto, custom_env) as tty:
+        tty.wait("local-compat/wire-fixture")
+        tty.send("/model\r")
+        custom = tty.wait("Select model")
+        assert "› local-compat/wire-fixture" in custom and "openai-codex/" not in custom, custom
+        tty.send("\r")
+        tty.wait(lambda: "Select model" not in tty.capture())
+        tty.send("check compatibility\r")
+        tty.wait("Compatibility passed")
+    print("Registry OpenAI Responses transport and custom models.json endpoint passed", flush=True)
+
+
+def run_mock(interactive=False):
     with tempfile.TemporaryDirectory(prefix="leanpi-test-") as directory:
         auth = Path(directory) / "auth.json"
         fixture = "\ufeff" + json.dumps({
@@ -257,6 +522,10 @@ def run_mock():
                 "no_proxy": "127.0.0.1",
             }
             try:
+                if interactive:
+                    check_interactive(directory, env)
+                    assert auth.read_text(encoding="utf-8") == fixture and auth.stat().st_mtime_ns == initial_mtime
+                    return
                 subprocess.run([BIN / "leanpi-tests", port], env=env, check=True, timeout=15)
                 with terminal([BIN / "leanpi-tests", "terminal"], env) as (child, master):
                     read_until(master, b"terminal ready")
@@ -343,8 +612,9 @@ def run_mock():
 
 
 if __name__ == "__main__":
-    run_mock()
-    if os.environ.get("LEANPI_LIVE") == "1":
+    interactive = sys.argv[1:] == ["--interactive"]
+    run_mock(interactive)
+    if not interactive and os.environ.get("LEANPI_LIVE") == "1":
         env = os.environ.copy()
         env.pop("LEANPI_TEST_PORT", None)
         out = subprocess.run(
