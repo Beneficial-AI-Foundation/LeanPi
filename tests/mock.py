@@ -193,13 +193,13 @@ def live_agent_dir(env):
     default = (home / ".pi" / "agent").resolve()
     directory = Path(configured).expanduser().resolve()
     auth = directory / "auth.json"
+    if not auth.is_file():
+        raise ValueError("Log in separately to the disposable agent directory before live smoke testing.")
     default_auth = default / "auth.json"
     if (directory == default or auth.resolve().parent != directory
             or (default.exists() and os.path.samefile(directory, default))
-            or (default_auth.exists() and auth.exists() and os.path.samefile(auth, default_auth))):
+            or (default_auth.exists() and os.path.samefile(auth, default_auth))):
         raise ValueError("Live smoke testing requires credentials inside a disposable agent directory.")
-    if not auth.is_file():
-        raise ValueError("Log in separately to the disposable agent directory before live smoke testing.")
     return directory
 
 
