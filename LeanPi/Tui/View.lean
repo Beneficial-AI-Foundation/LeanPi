@@ -3,6 +3,7 @@ import LeanPi.Tui.Editor
 import Std.Data.HashMap
 
 namespace LeanPi.Tui
+open Lean
 open Renderer (esc)
 
 private def reset := esc ++ "0m"
@@ -82,6 +83,7 @@ structure Transcript where
   messages : Array Message := #[]
   partialMessage : Option AssistantMessage := none
   results : Std.HashMap String ToolResultMessage := {}
+  toolOutput : Std.HashMap String String := {}
   deriving Inhabited
 
 def Transcript.append (transcript : Transcript) (message : Message) : Transcript :=
@@ -106,22 +108,62 @@ def Transcript.used (transcript : Transcript) : Nat × Float × Nat := Id.run do
   let mut context := 0
   for message in transcript.messages do
     if let .assistant reply := message then
-      tokens := tokens + reply.usage.totalTokens
+      tokens := tokens + reply.usage.contextTokens
       cost := cost + reply.usage.cost.total
-      if reply.usage.totalTokens > 0 then context := reply.usage.totalTokens
+      if reply.usage.contextTokens > 0 then context := reply.usage.contextTokens
+    if let .compactionSummary summary := message then
+      if let some usage := summary.usage then
+        tokens := tokens + usage.contextTokens
+        cost := cost + usage.cost.total
   return (tokens, cost, context)
 
+private def stringArg (args : Json) (key : String) : String :=
+  (args.getObjValAs? String key).toOption.getD ""
+
+private def toolArgs (call : ToolCall) : String :=
+  if call.name == "bash" then (stringArg call.arguments "command").replace "\n" " "
+  else if ["read", "edit", "write"].contains call.name then
+    let path := stringArg call.arguments "path"
+    let offset := (call.arguments.getObjValAs? Nat "offset").toOption
+    let limit := (call.arguments.getObjValAs? Nat "limit").toOption
+    if call.name == "read" && (offset.isSome || limit.isSome) then
+      let start := offset.getD 1
+      path ++ s!":{start}" ++ (limit.map (fun n => s!"-{start + n - 1}")).getD ""
+    else path
+  else if (call.arguments.getObj?.toOption.map (·.isEmpty)).getD true then "" else call.arguments.compress
+
+private def editDiff (args : Json) : List (String × String) :=
+  let edits := (args.getObjVal? "edits").toOption.getD .null
+  let edits := (edits.getStr?.toOption.bind (Json.parse · |>.toOption)).getD edits
+  let edits := edits.getArr?.toOption.getD (if edits.isNull then #[args] else #[edits, args])
+  edits.toList.flatMap fun edit =>
+    if (edit.getObjValAs? String "oldText").isOk && (edit.getObjValAs? String "newText").isOk then
+      ((stringArg edit "oldText").splitOn "\n").map (fun line => ("error", "- " ++ line)) ++
+      ((stringArg edit "newText").splitOn "\n").map (fun line => ("success", "+ " ++ line))
+    else []
+
 private def toolRows (theme : Palette) (columns : Nat) (expanded : Bool)
-    (call : ToolCall) (result : Option ToolResultMessage) : Array String :=
-  let status := result.elim "" (fun r => if r.isError then " · error" else " · done")
+    (call : ToolCall) (result : Option ToolResultMessage) (streaming : Option String) : Array String :=
+  let status := result.elim (if streaming.isSome then " · running" else "") (fun r => if r.isError then " · error" else " · done")
   let style := bg theme (result.elim "toolPendingBg" (fun r => if r.isError then "toolErrorBg" else "toolSuccessBg"))
-  let label := (if expanded then "▾ " else "▸ ") ++ "Tool: " ++ Renderer.plain call.name ++ status
-  let args := if call.arguments.isNull then "" else "\n  " ++ Renderer.plain call.arguments.compress
-  let resultText := (result.map (fun r => Renderer.plain (blockText r.content))).getD ""
-  let body := if expanded then args ++ (if resultText.isEmpty then "" else "\n  " ++ resultText)
-    else if resultText.isEmpty then ""
-      else "\n  " ++ Renderer.clip (columns - 2) ((resultText.splitOn "\n").headD "")
-  panel columns style (fg theme "toolTitle" ++ label ++ fg theme "toolOutput" ++ body)
+  let args := Renderer.plain (toolArgs call)
+  let title := (if expanded then "▾ " else "▸ ") ++ "Tool: " ++ Renderer.plain call.name ++ status
+  let room := columns - Renderer.width title - 1
+  let args := if room == 0 || args.isEmpty then "" else " " ++
+    (if Renderer.width args > room then Renderer.clip (room - 1) args ++ "…" else args)
+  let label := title ++ args
+  let resultText := result.map (blockText ·.content) |>.or streaming |>.getD ""
+  let resultText := Renderer.plain resultText
+  let output := if resultText.isEmpty then [] else (resultText.dropEnd (if resultText.endsWith "\n" then 1 else 0)).toString.splitOn "\n"
+  let limit := if call.name == "bash" || call.name == "read" then 5 else 1
+  let hidden := output.length - limit
+  let preview := if expanded || hidden == 0 then output
+    else if call.name == "bash" then s!"… {hidden} earlier lines (Ctrl+O)" :: output.drop hidden
+    else output.take limit ++ [s!"… {hidden} more lines (Ctrl+O)"]
+  let lines := panel columns style (fg theme "toolTitle" ++ label)
+  let lines := lines ++ (preview.toArray.flatMap fun line => panel columns style (fg theme "toolOutput" ++ "  " ++ line))
+  let diff := if expanded && call.name == "edit" && result.any (! ·.isError) then editDiff call.arguments else []
+  lines ++ diff.toArray.flatMap (fun (color, line) => panel columns style (fg theme color ++ "  " ++ Renderer.plain line))
 
 def Transcript.lines (transcript : Transcript) (theme : Palette) (columns : Nat)
     (expanded hideThinking : Bool) : Array String := Id.run do
@@ -140,7 +182,7 @@ def Transcript.lines (transcript : Transcript) (theme : Palette) (columns : Nat)
             | .thinking b =>
               if hideThinking || b.thinking.isEmpty then #[]
               else panel columns (fg theme "thinkingText") ("Thinking · " ++ Renderer.plain b.thinking)
-            | .toolCall call => toolRows theme columns expanded call (transcript.results[call.id]?)
+            | .toolCall call => toolRows theme columns expanded call (transcript.results[call.id]?) (transcript.toolOutput[call.id]?)
         if let some error := reply.errorMessage then
           lines := lines ++ Renderer.wrap columns (styled theme
             (if reply.stopReason == .aborted then "warning" else "error") (Renderer.plain error))

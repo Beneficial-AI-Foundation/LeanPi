@@ -2,7 +2,6 @@ import LeanPi.Terminal
 import LeanPi.Tui.Input
 import LeanPi.Tui.Completion
 import Std.Sync.Mutex
-import Std.Time.DateTime.Timestamp
 
 namespace LeanPi.Interactive
 open Tui
@@ -11,6 +10,8 @@ structure SessionInfo where
   id : String := ""
   name : String := ""
   model : String := ""
+  thinking : String := ""
+  cwd : Option System.FilePath := none
   contextWindow : Option Nat := none
   contextTokens : Option Nat := none
   deriving Inhabited
@@ -18,6 +19,7 @@ structure SessionInfo where
 inductive Event where
   | agent (event : AgentEvent)
   | toolResult (result : ToolResultMessage)
+  | status (text : String)
 
 /-- The UI runs one submission at a time on a worker task. A submission emits partial
 messages, completed messages and tool results in order, then returns. The cancellation
@@ -35,6 +37,15 @@ structure Agent where
   tree : IO (Array Choice) := pure #[]
   navigate : String → IO Unit := fun _ => pure ()
   nameSession : String → IO Unit := fun _ => throw (IO.userError "Renaming is unavailable")
+  thinkingLevels : IO (Array String) := pure #["off"]
+  setThinking : String → IO Unit := fun _ => pure ()
+  forks : IO (Array Choice) := pure #[]
+  fork : String → IO String := fun _ => pure ""
+  compact : Option (String → (Event → IO Unit) → BaseIO Bool → IO Unit) := none
+  enqueue : Option (Bool → String → IO Unit) := none
+  nextPrompt : IO (Option String) := pure none
+  clearPending : IO Unit := pure ()
+  clipboard : Option (String → IO Unit) := none
 
 private def commandTable : Array Choice :=
   #[
@@ -54,7 +65,7 @@ private def commandTable : Array Choice :=
   ].map fun (id, description) => { id, label := id ++ "  " ++ description }
 
 private inductive OverlayKind where
-  | model | resume | tree | settings | theme | help | info
+  | model | resume | tree | fork | thinking | settings | theme | help | info
   deriving BEq
 
 private structure Overlay where
@@ -63,7 +74,7 @@ private structure Overlay where
 
 private inductive Pending where
   | event (value : Event)
-  | finished (failed : Bool)
+  | finished (error : Option String)
 
 private structure State where
   config : Config
@@ -79,61 +90,78 @@ private structure State where
   scroll : Nat := 0
   expanded : Bool := false
   running : Bool := false
+  compacting : Bool := false
   cancelling : Bool := false
   lastCtrlC : Option Nat := none
   lastEscape : Option Nat := none
   quit : Bool := false
 
-private def nowMs : IO Nat :=
-  return (← Std.Time.Timestamp.now).toMillisecondsSinceUnixEpoch.val.toNat
-
 private def push (queue : Std.Mutex (Array Pending)) (event : Pending) : BaseIO Unit :=
   queue.atomically (modify (·.push event))
 
-private def start (agent : Agent) (queue : Std.Mutex (Array Pending))
-    (cancelled : Std.Mutex Bool) (prompt : String) : IO Unit := do
+private structure Work where
+  queue : Std.Mutex (Array Pending)
+  cancelled : Std.Mutex Bool
+  task : IO.Ref (Option (Task (Except IO.Error Unit)))
+
+private def start (work : Work) (action : (Event → IO Unit) → BaseIO Bool → IO Unit) : IO Unit := do
+  let { queue, cancelled, task } := work
   cancelled.atomically (set false)
-  let _ ← IO.asTask (prio := .dedicated) do
-    let failed ← try
-      agent.submit prompt (fun value => do push queue (.event value)) (cancelled.atomically get)
-      pure false
-    catch _ => pure true
-    push queue (.finished failed)
+  task.set (some (← IO.asTask (prio := .dedicated) do
+    let error ← try
+      action (fun value => do push queue (.event value)) (cancelled.atomically get)
+      pure none
+    catch e => pure (some e.toString)
+    push queue (.finished error)))
 
 private def event (state : State) (data : Pending) : State :=
   match data with
-  | .finished failed =>
+  | .finished error =>
     { state with
-      running := false, cancelling := false, transcript.partialMessage := none
-      status := if failed then "Agent request failed"
-        else if state.cancelling then "Request aborted" else state.status }
+      running := false, compacting := false, cancelling := false
+      transcript.partialMessage := none, transcript.toolOutput := {}
+      status := if state.cancelling then "Request aborted" else error.getD state.status }
+  | .event (.status text) => { state with status := text }
   | .event (.toolResult result) => { state with transcript := state.transcript.append (.toolResult result) }
-  | .event (.agent (.done message)) | .event (.agent (.error message)) =>
+  | .event (.agent (.messageEnd message)) =>
+    let transcript := state.transcript.append message
+    let transcript := match message with
+      | .assistant _ => { transcript with partialMessage := none }
+      | _ => transcript
+    let status := match message with
+      | .user _ => if ["Follow-up queued", "Steering message queued"].contains state.status then "" else state.status
+      | _ => state.status
+    { state with transcript, status }
+  | .event (.agent (.error message)) =>
     { state with
-      transcript := { state.transcript.append (.assistant message) with partialMessage := none }
-      status := if message.stopReason == .aborted then "Request aborted" else state.status }
+      status := message.errorMessage.getD "Agent request failed" }
+  | .event (.agent (.toolExecutionStart call)) =>
+    { state with transcript.toolOutput := state.transcript.toolOutput.insert call.id "" }
+  | .event (.agent (.toolExecutionUpdate call delta)) =>
+    let output := (state.transcript.toolOutput[call.id]?.getD "") ++ delta
+    { state with transcript.toolOutput := state.transcript.toolOutput.insert call.id ((output.takeEnd 50000).toString) }
+  | .event (.agent (.toolExecutionEnd call _)) =>
+    { state with transcript.toolOutput := state.transcript.toolOutput.erase call.id }
   | .event (.agent update) =>
     let partialMessage := match update with
       | .start m | .textStart _ m | .textDelta _ _ m | .textEnd _ _ m
       | .thinkingStart _ m | .thinkingDelta _ _ m | .thinkingEnd _ _ m
       | .toolCallStart _ m | .toolCallDelta _ _ m | .toolCallEnd _ _ m => some m
-      | _ => none
+      | _ => state.transcript.partialMessage
     { state with transcript.partialMessage := partialMessage }
 
-private def addPrompt (state : State) (prompt : String) : IO State := do
-  let message := Message.user { content := .text prompt, timestamp := ← nowMs }
-  return { state with transcript := state.transcript.append message, scroll := 0 }
-
 private def showMenu (state : State) (kind : OverlayKind) (title : String)
-    (choices : Array Choice) (query : String := "") : State :=
-  { state with overlay := some { kind, menu := { title, choices, query } }, completion := none }
+    (choices : Array Choice) (query : String := "") (selectedId : String := "") : State :=
+  let menu : Menu := { title, choices, query }
+  let selected := (menu.filtered.findIdx? (·.id == selectedId)).getD 0
+  { state with overlay := some { kind, menu := { menu with selected } }, completion := none }
 
 private def choices (options : Array String) : Array Choice :=
   options.map fun id => { id, label := id }
 
 private def modelMenu (agent : Agent) (state : State) (query : String := "") : IO State := do
   let models ← agent.models
-  return showMenu state .model "Select model" (choices models) query
+  return showMenu state .model "Select model" (choices models) query state.info.model
 
 private def settingsMenu (state : State) : State :=
   showMenu state .settings "Settings" #[
@@ -141,8 +169,9 @@ private def settingsMenu (state : State) : State :=
     { id := "thinking", label := "Hide thinking · " ++ (if state.config.hideThinking then "yes" else "no") }]
 
 private def updateSession (agent : Agent) (state : State) : IO State := do
+  let info ← agent.sessionInfo
   return { state with
-    info := ← agent.sessionInfo
+    info, cwd := info.cwd.getD state.cwd
     transcript := Transcript.ofMessages (← agent.messages), scroll := 0 }
 
 private def sessionLines (state : State) : Array String :=
@@ -153,8 +182,11 @@ private def sessionLines (state : State) : Array String :=
     "Messages: " ++ toString state.transcript.messages.size,
     "Tokens: " ++ toString tokens, "Cost: $" ++ toString cost]
 
-private def copyReply (stdout : IO.FS.Stream) (state : State) : IO State := do
+private def copyReply (agent : Agent) (stdout : IO.FS.Stream) (state : State) : IO State := do
   let some text := state.transcript.lastReply | return { state with status := "No assistant message to copy" }
+  if let some clipboard := agent.clipboard then
+    clipboard text
+    return { state with status := "Copied last assistant message" }
   -- OSC 52 payloads are base64 so assistant text cannot end the terminal control string.
   let alphabet := "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/".toUTF8
   let bytes := text.toUTF8
@@ -175,10 +207,14 @@ private def switchModel (agent : Agent) (state : State) (id : String) : IO State
 private def treeMenu (agent : Agent) (state : State) : IO State := do
   return showMenu state .tree "Session tree" (← agent.tree)
 
-private def command (agent : Agent) (stdout : IO.FS.Stream) (state : State) (text : String) : IO State := do
+private def switchThinking (agent : Agent) (state : State) (level : String) : IO State := do
+  agent.setThinking level
+  return { state with info := ← agent.sessionInfo }
+
+private def command (agent : Agent) (work : Work) (stdout : IO.FS.Stream) (state : State) (text : String) : IO State := do
   let cmd : String := (text.takeWhile (fun c : Char => !c.isWhitespace)).toString
   let args : String := (text.drop cmd.length).trimAscii.toString
-  if state.running && #[ "/new", "/resume", "/tree", "/model", "/name" ].contains cmd then
+  if state.running && #[ "/new", "/resume", "/tree", "/model", "/name", "/fork", "/thinking", "/compact" ].contains cmd then
     return { state with status := "Wait for the current request or press Escape to abort" }
   match cmd with
   | "/quit" => return { state with quit := true }
@@ -190,20 +226,32 @@ private def command (agent : Agent) (stdout : IO.FS.Stream) (state : State) (tex
   | "/settings" => return settingsMenu state
   | "/session" => return showMenu state .info "Session" (choices (sessionLines state))
   | "/tree" => treeMenu agent state
+  | "/fork" =>
+    let forks ← agent.forks
+    if forks.isEmpty then return { state with status := "No messages to fork from" }
+    return showMenu state .fork "Fork from prompt" forks
   | "/resume" => return showMenu state .resume "Resume session" (← agent.sessions)
   | "/new" =>
     agent.newSession
     updateSession agent { state with status := "Started a new session" }
   | "/model" =>
     let models ← agent.models
-    let exact := models.find? fun id => id == args || (id.splitOn "/").getLast? == some args
+    let exact := models.find? fun id => id == args || String.intercalate "/" ((id.splitOn "/").drop 1) == args
     if let some id := exact then switchModel agent state id else modelMenu agent state args
   | "/name" =>
     if args.isEmpty then
       return { state with status := if state.info.name.isEmpty then "Session has no name" else state.info.name }
     agent.nameSession args
     return { state with info := ← agent.sessionInfo, status := "Session renamed" }
-  | "/copy" => copyReply stdout state
+  | "/thinking" =>
+    let levels ← agent.thinkingLevels
+    if levels.contains args then switchThinking agent state args
+    else return showMenu state .thinking "Thinking level" (choices levels) args state.info.thinking
+  | "/compact" =>
+    let some compact := agent.compact | return { state with status := "Compaction is unavailable" }
+    start work (compact args)
+    return { state with running := true, compacting := true, status := "Compacting · Esc to abort", scroll := 0 }
+  | "/copy" => copyReply agent stdout state
   | "/reload" =>
     let config ← loadConfig
     return { state with config, status := if config.warning.isEmpty then "Configuration reloaded" else config.warning }
@@ -216,12 +264,16 @@ private def useChoice (agent : Agent) (state : State) (kind : OverlayKind) (choi
   let state := { state with overlay := none }
   match kind with
   | .model => switchModel agent state choice.id
+  | .thinking => switchThinking agent state choice.id
   | .resume =>
     agent.resume choice.id
     updateSession agent { state with status := "Resumed session" }
   | .tree =>
     agent.navigate choice.id
     updateSession agent state
+  | .fork =>
+    let prompt ← agent.fork choice.id
+    updateSession agent { state with editor := state.editor.clear.insert prompt, status := "Forked to new session" }
   | .settings =>
     if choice.id == "theme" then
       return showMenu state .theme "Theme" (choices (← themeNames state.config.dir))
@@ -248,7 +300,7 @@ private def queryAppend (menu : Menu) (name text : String) : Menu :=
 private def refreshCompletion (state : State) : IO State :=
   return { state with completion := ← complete state.editor state.cwd commandTable }
 
-private def handleKey (agent : Agent) (queue : Std.Mutex (Array Pending)) (cancelled : Std.Mutex Bool)
+private def handleKey (agent : Agent) (work : Work)
     (stdout : IO.FS.Stream) (state : State) (key : Input.Key) : IO State := do
   let binding := fun name => state.config.bindings.matches name
   let .press name text := key |
@@ -278,7 +330,8 @@ private def handleKey (agent : Agent) (queue : Std.Mutex (Array Pending)) (cance
         return { state with editor := completion.apply choice state.editor, completion := none }
   if binding "app.interrupt" then
     if state.running then
-      cancelled.atomically (set true)
+      work.cancelled.atomically (set true)
+      agent.clearPending
       agent.abort
       return { state with cancelling := true, status := "Aborting…" }
     if state.editor.value.trimAscii.isEmpty && state.config.doubleEscape then
@@ -296,12 +349,18 @@ private def handleKey (agent : Agent) (queue : Std.Mutex (Array Pending)) (cance
     return { state with editor := state.editor.browse (binding "tui.editor.historyPrevious"), completion := none }
   if binding "app.tools.expand" then return { state with expanded := !state.expanded }
   if binding "app.thinking.toggle" then return { state with config.hideThinking := !state.config.hideThinking }
-  if binding "app.message.copy" then return ← copyReply stdout state
+  if binding "app.message.copy" then return ← copyReply agent stdout state
   let shortcut := if binding "app.session.new" then "/new"
     else if binding "app.session.tree" then "/tree"
+    else if binding "app.session.fork" then "/fork"
     else if binding "app.session.resume" then "/resume"
     else if binding "app.model.select" then "/model" else ""
-  if !shortcut.isEmpty then return ← command agent stdout state shortcut
+  if !shortcut.isEmpty then return ← command agent work stdout state shortcut
+  if !state.running && binding "app.thinking.cycle" then
+    let levels ← agent.thinkingLevels
+    if levels.isEmpty then return state
+    let current := (levels.findIdx? (· == state.info.thinking)).getD 0
+    return ← switchThinking agent state levels[(current + 1) % levels.size]!
   if !state.running && (binding "app.model.cycleForward" || binding "app.model.cycleBackward") then
     let models ← agent.models
     if models.isEmpty then return state
@@ -320,16 +379,21 @@ private def handleKey (agent : Agent) (queue : Std.Mutex (Array Pending)) (cance
     let total := (state.transcript.lines state.config.palette state.columns state.expanded state.config.hideThinking).size
     return { state with scroll := total }
   if binding "tui.altScreen.bottom" then return { state with scroll := 0 }
-  if binding "tui.input.submit" && state.editor.jump.isNone then
+  let followUp := binding "app.message.followUp"
+  if (binding "tui.input.submit" || followUp) && state.editor.jump.isNone then
     let prompt := state.editor.value.trimAscii.toString
     if prompt.isEmpty then return state
     if prompt.startsWith "/" then
       let state := { state with editor := state.editor.submitted prompt, completion := none, status := "" }
-      return ← command agent stdout state prompt
-    if state.running then return { state with status := "A request is running" }
-    let state ← addPrompt state prompt
-    start agent queue cancelled prompt
-    return { state with editor := state.editor.submitted prompt, completion := none, status := "", running := true }
+      return ← command agent work stdout state prompt
+    let cleared := { state with editor := state.editor.submitted prompt, completion := none, scroll := 0 }
+    if state.running then
+      if state.compacting || state.cancelling then return state
+      let some enqueue := agent.enqueue | return { state with status := "A request is running" }
+      enqueue followUp prompt
+      return { cleared with status := if followUp then "Follow-up queued" else "Steering message queued" }
+    start work (agent.submit prompt)
+    return { cleared with status := "", running := true }
   if binding "tui.input.tab" then
     if let some completion ← complete state.editor state.cwd commandTable then
       return { state with completion := some completion }
@@ -348,18 +412,18 @@ private def render (state : State) : Renderer.Frame :=
   let context := if let some window := state.info.contextWindow then
       if window > 0 then s!"{state.info.contextTokens.getD latest * 100 / window}%" else "—"
     else "—"
+  let thinking := if state.info.thinking.isEmpty then "" else " · thinking " ++ state.info.thinking
   let footer := #[
     Renderer.plain (state.cwd.toString ++ (if state.info.name.isEmpty then "" else " · " ++ state.info.name)),
-    Renderer.plain s!"{state.info.model} · {tokens} tokens · ${cost} · context {context}"]
+    Renderer.plain s!"{state.info.model} · {tokens} tokens · ${cost} · context {context}{thinking}"]
   frame {
     theme := config.palette, columns := state.columns, rows := state.rows, editor := state.editor,
     chat := state.transcript.lines config.palette state.columns state.expanded config.hideThinking,
     scroll := state.scroll, overlays, status := Renderer.plain status, footer
   }
 
-private def runScreen (agent : Agent) (initial : State) (cancelled : Std.Mutex Bool)
+private def runScreen (agent : Agent) (initial : State) (work : Work)
     (stdout : IO.FS.Stream) (enableKeyboard : Bool → IO Unit) : IO UInt32 := do
-  let queue ← Std.Mutex.new (#[] : Array Pending)
   let mut state := initial
   let mut input : Input.State := .normal
   let mut previous := none
@@ -380,15 +444,20 @@ private def runScreen (agent : Agent) (initial : State) (cancelled : Std.Mutex B
     if now - started >= 150 && !kitty && !xterm then
       enableKeyboard false
       xterm := true
-    let events ← queue.atomically do
+    let events ← work.queue.atomically do
       let events ← get
       set (#[] : Array Pending)
       pure events
     unless events.isEmpty do
       for value in events do
         state := event state value
-        if let .finished _ := value then
+        if let .finished error := value then
           state := { state with info := ← (try agent.sessionInfo catch _ => pure state.info) }
+          if error.isNone && !(← work.cancelled.atomically get) then
+            if let some prompt ← agent.nextPrompt then
+              start work (agent.submit prompt)
+              state := { state with running := true, status := "" }
+          else agent.clearPending
       dirty := true
     if dirty then
       let current := render state
@@ -403,22 +472,31 @@ private def runScreen (agent : Agent) (initial : State) (cancelled : Std.Mutex B
           enableKeyboard true
           kitty := true
       else
-        state ← try handleKey agent queue cancelled stdout state key catch _ =>
-          pure { state with status := "Action failed", overlay := none }
+        state ← try handleKey agent work stdout state key catch e =>
+          pure { state with status := e.toString, overlay := none }
         dirty := true
         if state.quit then break
   return 0
 
-def run (agent : Agent) : IO UInt32 := do
+def run (agent : Agent) (resume : Bool := false) (prompt : String := "") : IO UInt32 := do
   let config ← loadConfig
-  let cwd ← IO.currentDir
   let info ← agent.sessionInfo
+  let cwd ← info.cwd.elim IO.currentDir pure
   let transcript := Transcript.ofMessages (← agent.messages)
-  let cancelled ← Std.Mutex.new false
+  let work : Work := { queue := ← Std.Mutex.new #[], cancelled := ← Std.Mutex.new false, task := ← IO.mkRef none }
   try
-    Input.withScreen (runScreen agent { config, cwd, info, transcript, status := config.warning } cancelled)
+    Input.withScreen fun stdout keyboard => do
+      let state : State := { config, cwd, info, transcript, status := config.warning }
+      let state ← if resume then pure (showMenu { state with editor := state.editor.insert prompt } .resume
+          "Resume session" (← agent.sessions))
+        else if prompt.isEmpty then pure state else do
+          start work (agent.submit prompt)
+          pure { state with running := true }
+      runScreen agent state work stdout keyboard
   finally
-    cancelled.atomically (set true)
+    work.cancelled.atomically (set true)
     try agent.abort catch _ => pure ()
+    if let some task ← work.task.get then
+      let _ ← IO.wait task
 
 end LeanPi.Interactive

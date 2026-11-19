@@ -144,16 +144,17 @@ def selectedModel (session : State) : Option (String × String) := do
 
 private def storedMessage (entry : Json) : Except String Message := fromJson? (get entry "message")
 
-def messages (session : State) : Except String (Array Message) := do
+def projected (session : State) (raw : Bool := false) : Except String (Array (Json × Message)) := do
   let mut entries := (activeEntries session)
-  if let some compact := entries.reverse.find? (fun e => str e "type" == "compaction") then
-    let id := str compact "id"
-    let before := entries.takeWhile (fun e => str e "id" != id)
-    let kept := (before.dropWhile (fun e => str e "id" != str compact "firstKeptEntryId")).filter fun e =>
-      str (get e "message") "role" != "system"
-    entries := compact :: (kept ++ ((entries.drop before.length).drop 1))
+  unless raw do
+    if let some compact := entries.reverse.find? (fun e => str e "type" == "compaction") then
+      let id := str compact "id"
+      let before := entries.takeWhile (fun e => str e "id" != id)
+      let kept := (before.dropWhile (fun e => str e "id" != str compact "firstKeptEntryId")).filter fun e =>
+        str (get e "message") "role" != "system" && str e "type" != "compaction"
+      entries := compact :: (kept ++ ((entries.drop before.length).drop 1))
   let edits := entries.foldl (init := ({} : Std.HashMap String Json)) fun map entry =>
-    if str entry "type" == "context_edit" then map.insert (str entry "targetId") (get entry "replacement")
+    if !raw && str entry "type" == "context_edit" then map.insert (str entry "targetId") (get entry "replacement")
     else map
   let mut result := #[]
   for entry in entries do
@@ -170,25 +171,41 @@ def messages (session : State) : Except String (Array Message) := do
         let value := if (role == "assistant" || role == "toolResult") && value.getStr?.isOk then
           toJson (#[.text { text := value.getStr?.toOption.getD "" }] : Array ContentBlock)
         else value
-        result := result.push (← fromJson? (message.setObjVal! "content" value))
+        result := result.push (entry, ← fromJson? (message.setObjVal! "content" value))
       else
-        result := result.push (← storedMessage entry)
+        result := result.push (entry, ← storedMessage entry)
     | "branch_summary" =>
-      result := result.push (.branchSummary { summary := str entry "summary", fromId := get entry "fromId", timestamp })
+      result := result.push (entry, .branchSummary { summary := str entry "summary", fromId := get entry "fromId", timestamp })
     | "compaction" =>
-      if !(get entry "systemMessage").isNull then
-        result := result.push (← fromJson? (get entry "systemMessage"))
-      result := result.push (.compactionSummary {
+      if !raw && !(get entry "systemMessage").isNull then
+        result := result.push (entry, ← fromJson? (get entry "systemMessage"))
+      result := result.push (entry, .compactionSummary {
         summary := str entry "summary"
         timestamp
+        usage := (entry.getObjValAs? Usage "usage").toOption
         tokensBefore := (entry.getObjValAs? Nat "tokensBefore").toOption.getD 0 })
     | "custom_message" =>
-      result := result.push (.custom {
+      result := result.push (entry, .custom {
         customType := str entry "customType"
         content := ← fromJson? (replacement.getD (get entry "content"))
         display := (entry.getObjValAs? Bool "display").toOption.getD false
         timestamp })
     | _ => pure ()
+  return result
+
+def messages (session : State) : Except String (Array Message) :=
+  (·.map Prod.snd) <$> projected session
+
+def fork (session : State) (cwd : FilePath) (dir : Option FilePath) : IO State := do
+  let target ← create cwd
+  let header := session.path.elim target.header fun path => target.header.setObjVal! "parentSession" (toJson path.toString)
+  let data := String.join ((activeEntries session).map (fun e => e.compress ++ "\n") |>.cons (header.compress ++ "\n"))
+  let path := dir.map fun dir =>
+    let timestamp := ((str header "timestamp").replace ":" "-").replace "." "-"
+    dir / s!"{timestamp}_{str header "id"}.jsonl"
+  let result ← IO.ofExcept (parse data path)
+  if let some dir := dir then IO.FS.createDirAll dir
+  if let some path := path then IO.FS.writeFile path data
   return result
 
 end LeanPi.Session

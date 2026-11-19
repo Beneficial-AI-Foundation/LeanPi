@@ -41,6 +41,14 @@ private def Queues.drain (queues : Queues) (mode : QueueMode) (steering : Bool) 
     set (if steering then { state with steering := rest } else { state with followUp := rest })
     return (pending.extract 0 count).map Message.user
 
+def Queues.nextPrompt (queues : Queues) : BaseIO (Option String) := do
+  let steering ← queues.drain .oneAtATime true
+  let pending ← if steering.isEmpty then queues.drain .oneAtATime false else pure steering
+  return pending[0]?.bind fun | .user message => some message.content.textValue | _ => none
+
+def Queues.clear (queues : Queues) : BaseIO Unit :=
+  queues.state.atomically (modify fun state => { state with steering := #[], followUp := #[] })
+
 structure Config where
   provider : Provider
   request : ModelRequest
@@ -49,6 +57,7 @@ structure Config where
   steeringMode : QueueMode := .oneAtATime
   followUpMode : QueueMode := .oneAtATime
   cancelled : BaseIO Bool := pure false
+  prepareMessages : Array Message → IO (Array Message) := pure
 
 private def toolCalls (message : AssistantMessage) : Array ToolCall :=
   message.content.filterMap fun
@@ -156,7 +165,7 @@ def run (config : Config) (queues : Queues) (prompt : String)
         emit (.messageStart message)
         emit (.messageEnd message)
         added := added.push message
-      let messages ← closePending (config.request.messages ++ added)
+      let messages ← closePending (← config.prepareMessages (config.request.messages ++ added))
       let message ← reply config { config.request with messages } emit cancelled
       emit (.messageEnd (.assistant message))
       added := added.push (.assistant message)

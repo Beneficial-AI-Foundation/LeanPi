@@ -40,6 +40,7 @@ def fixtureAgent : IO Agent := do
       let thinking := ContentBlock.thinking { thinking := "Checking fixture" }
       let first := { first with content := #[thinking] ++ first.content }
       messages.modify (·.push (fixturePrompt prompt))
+      emit (.agent (.messageEnd (fixturePrompt prompt)))
       emit (.agent (.start first))
       emit (.agent (.textDelta 1 "Streaming fixture…" first))
       IO.sleep 250
@@ -59,6 +60,7 @@ def fixtureAgent : IO Agent := do
       let final := { final with stopReason := if aborted then .aborted else .stop }
       messages.modify (fun saved => saved.push (.assistant final) |>.push (.toolResult result))
       emit (.agent (if aborted then .error final else .done final))
+      emit (.agent (.messageEnd (.assistant final)))
   }
 
 end LeanPi.Interactive

@@ -198,10 +198,11 @@ def bindingTable : Array (String × Array String) := #[
   ("tui.altScreen.halfPageUp", #[]), ("tui.altScreen.halfPageDown", #[]),
   ("tui.altScreen.top", #["ctrl+home"]), ("tui.altScreen.bottom", #["ctrl+end"]),
   ("app.interrupt", #["escape"]), ("app.clear", #["ctrl+c"]), ("app.exit", #["ctrl+d"]),
-  ("app.session.new", #[]), ("app.session.tree", #[]), ("app.session.resume", #[]),
+  ("app.session.new", #[]), ("app.session.tree", #[]), ("app.session.resume", #[]), ("app.session.fork", #[]),
   ("app.model.select", #["ctrl+l"]), ("app.model.cycleForward", #["ctrl+p"]),
   ("app.model.cycleBackward", #["ctrl+shift+p"]), ("app.tools.expand", #["ctrl+o"]),
-  ("app.thinking.toggle", #["ctrl+t"]), ("app.message.copy", #["ctrl+x"])
+  ("app.thinking.toggle", #["ctrl+t"]), ("app.thinking.cycle", #["shift+tab"]),
+  ("app.message.copy", #["ctrl+x"]), ("app.message.followUp", #["alt+enter"])
 ]
 
 private def keyName (key : String) : String :=
