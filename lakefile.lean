@@ -28,3 +28,7 @@ lean_exe «leanpi-tests» where
   srcDir := "tests"
   root := `Tests
   moreLinkArgs := curlLinkArgs
+
+lean_exe «leanpi-agent-tests» where
+  srcDir := "tests"
+  root := `AgentTests
