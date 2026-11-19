@@ -13,6 +13,13 @@ import time
 BIN = Path(".lake/build/bin").resolve()
 
 
+def wait_for(predicate):
+    deadline = time.monotonic() + 5
+    while not predicate():
+        assert time.monotonic() < deadline, "Timed out waiting for fixture"
+        time.sleep(0.01)
+
+
 def file_limit(size):
     def configure():
         signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
@@ -69,6 +76,11 @@ def filesystem(project, env):
     assert notice.returncode == 0 and "exceeds 50.0KB limit" in notice.stdout
     assert "Use bash" not in notice.stdout and path.name not in notice.stdout, "S16 long-line notice omits shell syntax"
 
+    result = tool("bash", command="(sleep 0.4; printf done > background) >/dev/null 2>&1 &")
+    assert result.returncode == 0, "S8 successful shell preserves background work"
+    background = project / "background"
+    wait_for(lambda: background.exists() and background.read_text() == "done")
+
     header = {"type": "session", "version": 3, "id": "shared", "timestamp": "2026-01-01T00:00:00.000Z",
               "cwd": str(project)}
     records = project / "concurrent.jsonl"
@@ -94,7 +106,7 @@ def filesystem(project, env):
         f"S1 one append per record and checked short writes ({short.returncode}): {short.stderr}"
     )
     assert short_path.read_bytes().count(b"\n") == 1
-    print("S1, S3, S4, S15, S16 filesystem regressions passed", flush=True)
+    print("S1, S3, S4, S8, S15, S16 filesystem and shell regressions passed", flush=True)
 
 
 if __name__ == "__main__":

@@ -495,26 +495,28 @@ def run (agent : Agent) (resume : Bool := false) (prompt : String := "") : IO UI
   let cwd ← info.cwd.elim IO.currentDir pure
   let transcript := Transcript.ofMessages (← agent.messages)
   let work : Work := { queue := ← Std.Mutex.new #[], cancelled := ← Std.Mutex.new false, task := ← IO.mkRef none }
-  try
-    let mut result ← Input.withScreen fun stdout keyboard => do
-      let state : State := { config, cwd, info, transcript, status := config.warning }
-      let state ← if resume then pure (showMenu { state with editor := state.editor.insert prompt } .resume
-          "Resume session" (← agent.sessions))
-        else if prompt.isEmpty then pure state else do
-          start work (agent.submit prompt)
-          pure { state with running := true }
-      runScreen agent state work stdout keyboard
-    while result.2.login do
-      let status ← try
-        OAuth.login
-        pure "Signed in to OpenAI Codex"
-      catch e => pure e.toString
-      result ← Input.withScreen (runScreen agent { result.2 with login := false, status } work)
-    return result.1
-  finally
-    work.cancelled.atomically (set true)
-    try agent.abort catch _ => pure ()
-    if let some task ← work.task.get then
-      let _ ← IO.wait task
+  let withWork (action : IO.FS.Stream → (Bool → IO Unit) → IO (UInt32 × State)) :=
+    Input.withScreen fun stdout keyboard =>
+      try action stdout keyboard
+      finally
+        work.cancelled.atomically (set true)
+        try agent.abort catch _ => pure ()
+        if let some task ← work.task.swap none then
+          let _ ← IO.wait task
+  let mut result ← withWork fun stdout keyboard => do
+    let state : State := { config, cwd, info, transcript, status := config.warning }
+    let state ← if resume then pure (showMenu { state with editor := state.editor.insert prompt } .resume
+        "Resume session" (← agent.sessions))
+      else if prompt.isEmpty then pure state else do
+        start work (agent.submit prompt)
+        pure { state with running := true }
+    runScreen agent state work stdout keyboard
+  while result.2.login do
+    let status ← try
+      OAuth.login
+      pure "Signed in to OpenAI Codex"
+    catch e => pure e.toString
+    result ← withWork (runScreen agent { result.2 with login := false, status } work)
+  return result.1
 
 end LeanPi.Interactive

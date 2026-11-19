@@ -3,9 +3,7 @@ import LeanPi.Tools.Definitions
 namespace LeanPi.Tools
 open Lean
 
-private def killGroup {cfg : IO.Process.StdioConfig} (child : IO.Process.Child cfg) : IO Unit := do
-  let _ ← IO.Process.output { cmd := "/bin/kill", args := #["-KILL", "--", s!"-{child.pid}"] }
-  pure ()
+@[extern "leanpi_bash_kill_group"] private opaque killGroup (pid : UInt32) (childLive : Bool) : IO Unit
 
 private def clipTail (bytes : ByteArray) (totalLines lastLineBytes : Nat)
     (path : System.FilePath) : String := Id.run do
@@ -28,9 +26,13 @@ private def clipTail (bytes : ByteArray) (totalLines lastLineBytes : Nat)
   return s!"{String.intercalate "\n" clipped}\n\n[Showing lines {first}-{totalLines} of {totalLines}{reason}. Full output: {path}]"
 
 def bash (cwd : System.FilePath) (call : ToolCall) (cancelled : BaseIO Bool)
-    (update : String → IO Unit) : IO (Array ContentBlock × Bool) := do
+    (update : String → IO Unit) (shellPath shellCommandPrefix : Option String := none) :
+    IO (Array ContentBlock × Bool) := do
   let command ← argument (α := String) call "command"
-  if command.contains '\x00' then throw (IO.userError "Invalid shell command")
+  let command := if let some setup := shellCommandPrefix.filter (! ·.isEmpty) then setup ++ "\n" ++ command else command
+  let shell := (shellPath.filter (! ·.isEmpty)).getD "/bin/bash"
+  if command.contains '\x00' || shell.contains '\x00' then throw (IO.userError "Invalid shell command or path")
+  let shell := (cwd / shell).toString
   let timeout ← optionalArgument (α := JsonNumber) call "timeout"
   let deadline ← timeout.mapM fun value => do
     let seconds := value.toFloat
@@ -45,7 +47,7 @@ def bash (cwd : System.FilePath) (call : ToolCall) (cancelled : BaseIO Bool)
   try
     let handle ← IO.FS.Handle.mk path .read
     let child ← IO.Process.spawn {
-      cmd := "/bin/bash", args := #["-c", "exec > \"$1\" 2>&1; exec /bin/bash -c \"$2\"", "leanpi", path.toString, command]
+      cmd := "/bin/sh", args := #["-c", "exec > \"$1\" 2>&1; exec \"$2\" -c \"$3\"", "leanpi", path.toString, shell, command]
       cwd := some cwd, setsid := true, stdin := .null, stdout := .null, stderr := .null }
     let exited ← IO.mkRef (none : Option UInt32)
     let mut read := 0
@@ -64,7 +66,7 @@ def bash (cwd : System.FilePath) (call : ToolCall) (cancelled : BaseIO Bool)
             status := s!"Command timed out after {(toJson timeout).compress} seconds"
           if !status.isEmpty then
             isError := true
-            killGroup child
+            killGroup child.pid (← exited.get).isNone
         let available := (← path.metadata).byteSize.toNat - read
         if available > 0 then
           let chunk ← handle.read (min available 16384).toUSize
@@ -91,11 +93,11 @@ def bash (cwd : System.FilePath) (call : ToolCall) (cancelled : BaseIO Bool)
               status := if code > 255 then "Command terminated without an exit code" else s!"Command exited with code {code}"
             break
           IO.sleep 10
-    finally
-      -- Background jobs must not outlive the tool's process group.
-      killGroup child
+    catch error =>
+      killGroup child.pid (← exited.get).isNone
       if (← exited.get).isNone then
         let _ ← child.wait
+      throw error
     if currentLineBytes > 0 then
       lastLineBytes := currentLineBytes
       lines := lines + 1

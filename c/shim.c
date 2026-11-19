@@ -520,7 +520,7 @@ lean_obj_res leanpi_curl_abort(b_lean_obj_arg handle) {
 
 static volatile sig_atomic_t interrupted;
 static atomic_flag catching_signals = ATOMIC_FLAG_INIT;
-static struct sigaction old_int, old_term, old_pipe;
+static struct sigaction old_int, old_term, old_hup, old_pipe;
 static struct termios saved_terminal;
 
 static void request_interrupt(int signal_number) {
@@ -536,10 +536,13 @@ lean_obj_res leanpi_terminal_catch_signals(lean_obj_arg unit) {
   interrupted = 0;
   if (sigaction(SIGINT, &action, &old_int) != 0) goto fail;
   if (sigaction(SIGTERM, &action, &old_term) != 0) goto restore_int;
+  if (sigaction(SIGHUP, &action, &old_hup) != 0) goto restore_term;
   action.sa_handler = SIG_IGN;
-  if (sigaction(SIGPIPE, &action, &old_pipe) != 0) goto restore_term;
+  if (sigaction(SIGPIPE, &action, &old_pipe) != 0) goto restore_hup;
   return ok(lean_box(0));
 
+restore_hup:
+  sigaction(SIGHUP, &old_hup, NULL);
 restore_term:
   sigaction(SIGTERM, &old_term, NULL);
 restore_int:
@@ -552,6 +555,7 @@ fail:
 lean_obj_res leanpi_terminal_restore_signals(lean_obj_arg unit) {
   (void)unit;
   sigaction(SIGPIPE, &old_pipe, NULL);
+  sigaction(SIGHUP, &old_hup, NULL);
   sigaction(SIGTERM, &old_term, NULL);
   sigaction(SIGINT, &old_int, NULL);
   atomic_flag_clear(&catching_signals);
@@ -561,6 +565,25 @@ lean_obj_res leanpi_terminal_restore_signals(lean_obj_arg unit) {
 uint8_t leanpi_terminal_interrupted(lean_obj_arg unit) {
   (void)unit;
   return interrupted != 0;
+}
+
+lean_obj_res leanpi_bash_kill_group(uint32_t pid, uint8_t child_live) {
+  if (pid <= 1 || pid > INT_MAX) return failure("Invalid shell process ID");
+  int stop_error = 0;
+#ifdef __APPLE__
+  // Stop the waiting shell before killing its children can wake it up.
+  if (kill(-(pid_t)pid, SIGSTOP) != 0 && errno != ESRCH) stop_error = errno;
+#endif
+  if (kill(-(pid_t)pid, SIGKILL) != 0) {
+    int group_error = errno;
+    int child_error = child_live && kill((pid_t)pid, SIGKILL) != 0 ? errno : 0;
+    if (group_error != ESRCH)
+      return file_error("Cannot kill shell process group", "bash", group_error);
+    if (child_error && child_error != ESRCH)
+      return file_error("Cannot kill shell process", "bash", child_error);
+  }
+  if (stop_error) return file_error("Cannot stop shell process group", "bash", stop_error);
+  return ok(lean_box(0));
 }
 
 lean_obj_res leanpi_terminal_save(lean_obj_arg unit) {

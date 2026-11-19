@@ -54,6 +54,8 @@ structure Config where
   request : ModelRequest
   providerName : String := ""
   cwd : FilePath
+  shellPath : Option String := none
+  shellCommandPrefix : Option String := none
   steeringMode : QueueMode := .oneAtATime
   followUpMode : QueueMode := .oneAtATime
   cancelled : BaseIO Bool := pure false
@@ -132,6 +134,7 @@ private def execute (config : Config) (call : ToolCall) (reason : StopReason)
     unless config.request.tools.any (·.name == call.name) && call.«namespace».isNone do
       throw (IO.userError s!"Tool {call.name} not found")
     Tools.run config.cwd call cancelled (fun delta => emit (.toolExecutionUpdate call delta))
+      config.shellPath config.shellCommandPrefix
   catch error =>
     pure (Tools.text error.toString, true)
   let result : ToolResultMessage := {
