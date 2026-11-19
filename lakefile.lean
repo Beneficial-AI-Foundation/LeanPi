@@ -57,3 +57,7 @@ lean_exe «leanpi-oauth-tests» where
   srcDir := "tests"
   root := `OAuthTests
   moreLinkArgs := curlLinkArgs
+
+lean_exe «leanpi-resource-tests» where
+  srcDir := "tests"
+  root := `ResourceTests
