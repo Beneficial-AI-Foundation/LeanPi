@@ -40,3 +40,8 @@ lean_exe «leanpi-tui-tests» where
   srcDir := "tests"
   root := `TuiTests
   moreLinkArgs := curlLinkArgs
+
+lean_exe «leanpi-oauth-tests» where
+  srcDir := "tests"
+  root := `OAuthTests
+  moreLinkArgs := curlLinkArgs
