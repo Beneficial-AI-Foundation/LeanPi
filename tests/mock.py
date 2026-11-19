@@ -193,7 +193,10 @@ def live_agent_dir(env):
     default = (home / ".pi" / "agent").resolve()
     directory = Path(configured).expanduser().resolve()
     auth = directory / "auth.json"
-    if directory == default or auth.resolve().parent != directory:
+    default_auth = default / "auth.json"
+    if (directory == default or auth.resolve().parent != directory
+            or (default.exists() and os.path.samefile(directory, default))
+            or (default_auth.exists() and auth.exists() and os.path.samefile(auth, default_auth))):
         raise ValueError("Live smoke testing requires credentials inside a disposable agent directory.")
     if not auth.is_file():
         raise ValueError("Log in separately to the disposable agent directory before live smoke testing.")
@@ -212,8 +215,11 @@ def check_live_agent_guard():
         disposable.mkdir()
         auth = disposable / "auth.json"
         auth.symlink_to(default / "auth.json")
+        hard = home / "hard"
+        hard.mkdir()
+        os.link(default / "auth.json", hard / "auth.json")
         env = {"HOME": tmp}
-        for directory in (None, default, alias, disposable):
+        for directory in (None, default, alias, disposable, hard):
             if directory is not None:
                 env["LEANPI_LIVE_AGENT_DIR"] = str(directory)
             try:
@@ -224,7 +230,17 @@ def check_live_agent_guard():
                 raise AssertionError("Live smoke test accepted a missing or unsafe agent directory")
         auth.unlink()
         auth.touch()
+        env["LEANPI_LIVE_AGENT_DIR"] = str(disposable)
         assert live_agent_dir(env) == disposable.resolve()
+        # Reverse symlink: production auth.json points at the candidate file.
+        (default / "auth.json").unlink()
+        (default / "auth.json").symlink_to(auth)
+        try:
+            live_agent_dir(env)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("Live smoke test accepted the target of the production auth.json")
     print("Live smoke test requires an explicit disposable directory and rejects realpath aliases", flush=True)
 
 

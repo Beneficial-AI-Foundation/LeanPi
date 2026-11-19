@@ -199,7 +199,8 @@ private def ensureAuthFile : IO System.FilePath := do
         | _ => throw (IO.userError "Could not create auth.json")
   IO.FS.realPath path
 
-private def writeEntries (path : System.FilePath) (renew : IO Unit) (next : IO (Json × α)) : IO α := do
+private def writeEntries (path : System.FilePath) (renew : IO Unit) (next : IO (Json × α))
+    (keep : Bool := true) : IO α := do
   let some parent := path.parent | throw (IO.userError "Invalid auth.json path")
   withStagingFile parent fun stage retain => do
     -- Preserve existing mode and ACLs inside the private staging directory.
@@ -212,6 +213,8 @@ private def writeEntries (path : System.FilePath) (renew : IO Unit) (next : IO (
       renew
       IO.FS.rename stage path
     catch _ =>
+      -- Logout acquired nothing new, so a retry is safe and no snapshot is kept.
+      unless keep do throw (IO.userError "Could not install auth.json")
       -- A refresh may have invalidated the only token in the installed file.
       retain
       try
@@ -245,7 +248,7 @@ def remove (provider : String) : IO Unit := do
     let entries ← readEntries path
     let .ok members := entries.getObj? | throw (IO.userError "Invalid auth.json")
     if members.contains provider then
-      writeEntries path renew (pure (.obj (members.erase provider), ()))
+      writeEntries path renew (pure (.obj (members.erase provider), ())) (keep := false)
 
 /-- Recheck the current credential inside the lock before rotating its refresh token. -/
 def refreshOAuth (provider : String) (cancelled : BaseIO Bool)
