@@ -62,7 +62,78 @@ class Mock(http.server.BaseHTTPRequestHandler):
         else:
             self.headers_for(404, 0)
 
+    def check_compatible_provider(self):
+        anthropic = self.path == "/v1/messages"
+        if anthropic:
+            assert self.headers["x-api-key"] == "leanpi-fixture-key"
+            assert self.headers["anthropic-version"] == "2023-06-01"
+        else:
+            assert self.headers["authorization"] == "Bearer leanpi-fixture-key"
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        assert body["model"] == "wire-fixture" and body["stream"]
+        args = {"path": "demo.txt"}
+        if anthropic:
+            assert body["system"] and body["tools"][0]["input_schema"]["required"] == ["path"]
+            messages = body["messages"]
+            assert messages[0]["content"][0]["text"] == "check compatibility"
+            events = [{"type": "message_start", "message": {
+                "id": "message-fixture", "model": "wire-fixture", "usage": {"input_tokens": 5}
+            }}]
+            if len(messages) == 1:
+                assert messages[0]["role"] == "user"
+                events.extend([
+                    {"type": "content_block_start", "index": 0,
+                     "content_block": {"type": "tool_use", "id": "read-1", "name": "read", "input": {}}},
+                    {"type": "content_block_delta", "index": 0,
+                     "delta": {"type": "input_json_delta", "partial_json": json.dumps(args)}},
+                ])
+                reason = "tool_use"
+            else:
+                assert messages[1]["content"][0]["input"] == args
+                assert messages[2]["content"][0] == {
+                    "type": "tool_result", "tool_use_id": "read-1", "is_error": False,
+                    "content": [{"type": "text", "text": "after\n"}],
+                }
+                events.extend([
+                    {"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}},
+                    {"type": "content_block_delta", "index": 0,
+                     "delta": {"type": "text_delta", "text": "Compatibility passed"}},
+                ])
+                reason = "end_turn"
+            events += [
+                {"type": "content_block_stop", "index": 0},
+                {"type": "message_delta", "delta": {"stop_reason": reason}, "usage": {"output_tokens": 4}},
+                {"type": "message_stop"},
+            ]
+        else:
+            assert body["tools"][0]["function"]["parameters"]["required"] == ["path"]
+            messages = body["messages"]
+            assert messages[0]["role"] == "system" and messages[1]["content"] == "check compatibility"
+            if len(messages) == 2:
+                deltas = [{"tool_calls": [{"index": 0, "id": "read-1", "type": "function",
+                                           "function": {"name": "read", "arguments": '{"path":'}}]},
+                          {"tool_calls": [{"index": 0, "function": {"arguments": '"demo.txt"}'}}]}]
+                reason = "tool_calls"
+            else:
+                assert json.loads(messages[2]["tool_calls"][0]["function"]["arguments"]) == args
+                assert messages[3] == {"role": "tool", "tool_call_id": "read-1", "content": "after\n"}
+                deltas = [{"content": "Compatibility passed"}]
+                reason = "stop"
+            events = [{"id": "completion-fixture", "choices": [{"index": 0, "delta": delta}]} for delta in deltas]
+            events += [
+                {"choices": [{"index": 0, "delta": {}, "finish_reason": reason}]},
+                {"choices": [], "usage": {"prompt_tokens": 5, "completion_tokens": 4, "total_tokens": 9}},
+            ]
+        data = "".join("data: " + json.dumps(event) + "\n\n" for event in events).encode()
+        if not anthropic:
+            data += b"data: [DONE]\n\n"
+        self.headers_for(200, len(data), "text/event-stream")
+        self.wfile.write(data)
+
     def do_POST(self):
+        if self.path in ("/v1/messages", "/chat/completions"):
+            self.check_compatible_provider()
+            return
         assert self.path == "/backend-api/codex/responses"
         assert self.headers.get("authorization") == "Bearer " + BEARER
         for name, value in {
@@ -75,19 +146,37 @@ class Mock(http.server.BaseHTTPRequestHandler):
         }.items():
             assert self.headers[name] == value, f"Unexpected {name} header"
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-        prompt = body["input"][0]["content"][0]["text"]
-        assert body == {
-            "model": "gpt-5.6-luna",
-            "store": False,
-            "stream": True,
-            "instructions": "You are a helpful assistant.",
-            "input": [{"role": "user", "content": [{"type": "input_text", "text": prompt}]}],
-            "text": {"verbosity": "low"},
-            "include": ["reasoning.encrypted_content"],
-            "tool_choice": "auto",
-            "parallel_tool_calls": True,
-            "reasoning": {"effort": "none"},
-        }
+        assert body["instructions"].startswith("You are a coding assistant running inside pi") or (
+            "Fixture system prompt" in body["instructions"]
+        )
+        assert body["store"] is False and body["stream"] is True
+        prompts = [entry["content"][0]["text"] for entry in body["input"] if entry.get("role") == "user"]
+        prompt = prompts[0]
+        assert [tool["name"] for tool in body["tools"]] == ["read", "bash", "edit", "write"]
+        if prompt == "run the tools":
+            assert body["model"] == "fixture-model"
+            outputs = [entry for entry in body["input"] if entry.get("type") == "function_call_output"]
+            expected = [
+                ("read", {"path": "demo.txt"}, "before\n"),
+                ("edit", {"path": "demo.txt", "edits": [{"oldText": "before", "newText": "after"}]},
+                 "Successfully replaced 1 block(s) in demo.txt."),
+                ("bash", {"command": "cat demo.txt"}, "after\n"),
+            ]
+            for index, output in enumerate(outputs):
+                name, args, text = expected[index]
+                assert output == {"type": "function_call_output", "call_id": "call_" + name, "output": text}
+                assert {"type": "function_call", "call_id": "call_" + name, "id": "fc_" + name,
+                        "name": name, "arguments": json.dumps(args, separators=(",", ":"), sort_keys=True)} in body["input"]
+            if len(outputs) < len(expected):
+                name, args, _ = expected[len(outputs)]
+                body = tool_sse(name, args)
+            else:
+                assert prompts == ["run the tools"] + ["verify history"] * (len(prompts) - 1)
+                body = SSE.replace(b"! \xf0\x9f\x91\x8b", b" tools complete")
+            self.headers_for(200, len(body), "text/event-stream")
+            self.wfile.write(body)
+            return
+        assert body["model"] == "gpt-6.1-sol"
         if prompt == "fail":
             error = json.dumps({"error": {"message": BEARER}}).encode()
             self.headers_for(401, len(error))
@@ -100,6 +189,20 @@ class Mock(http.server.BaseHTTPRequestHandler):
             time.sleep(8)
         else:
             self.wfile.write(SSE[DELTA_END:])
+
+
+def tool_sse(name, arguments):
+    item = {"type": "function_call", "name": name, "id": "fc_" + name, "call_id": "call_" + name}
+    events = [
+        {"type": "response.output_item.added", "output_index": 0,
+         "item": {**item, "arguments": ""}},
+        {"type": "response.function_call_arguments.delta", "output_index": 0,
+         "delta": json.dumps(arguments)},
+        {"type": "response.output_item.done", "output_index": 0,
+         "item": {**item, "arguments": json.dumps(arguments)}},
+        {"type": "response.completed", "response": {"status": "completed"}},
+    ]
+    return "".join("data: " + json.dumps(event) + "\n\n" for event in events).encode()
 
 
 @contextmanager
@@ -161,23 +264,77 @@ def run_mock():
                     assert child.wait(5) == 0, "Terminal key, size or exception check failed"
                 print("PTY keys, size, and restoration after an exception passed", flush=True)
                 cli = [BIN / "leanpi", "-p"]
-                out = subprocess.run([*cli, "say hi"], env=env, capture_output=True, timeout=5)
+                out = subprocess.run([*cli, "--no-session", "say hi"], env=env, capture_output=True, timeout=5)
                 assert out.returncode == 0 and out.stdout == "Hi! 👋\n".encode() and not out.stderr, (
                     f"Mock print mode failed with code {out.returncode}"
                 )
                 print('$ leanpi -p "say hi"  # local Codex mock')
                 print(out.stdout.decode(), end="", flush=True)
-                fail = subprocess.run([*cli, "fail"], env=env, capture_output=True, timeout=5)
+                project = Path(directory).resolve() / "project"
+                (project / ".pi").mkdir(parents=True)
+                (project / "demo.txt").write_text("before\n")
+                (project / ".pi" / "SYSTEM.md").write_text("Fixture system prompt\n")
+                (project / ".pi" / "APPEND_SYSTEM.md").write_text("Fixture appendix\n")
+                (project / "CLAUDE.md").write_text("Fixture project instructions\n")
+                (project / ".pi" / "settings.json").write_text('{"defaultModel":"fixture-model"}')
+                tool_result = subprocess.run(
+                    [*cli, "run the tools"], cwd=project, env=env, capture_output=True, timeout=8,
+                )
+                assert tool_result.returncode == 0 and not tool_result.stderr, tool_result.stderr
+                assert tool_result.stdout == b"Hi tools complete\n" and (project / "demo.txt").read_text() == "after\n"
+                session_dir = Path(directory) / "sessions" / ("--" + str(project)[1:].replace("/", "-") + "--")
+                (session_file,) = session_dir.glob("*.jsonl")
+                entries = [json.loads(line) for line in session_file.read_text().splitlines()]
+                assert entries[0]["version"] == 3 and entries[0]["cwd"] == str(project)
+                assert all(entry["parentId"] == parent["id"] for parent, entry in zip(entries[1:], entries[2:]))
+                assert entries[1]["modelId"] == "fixture-model"
+                system = entries[2]["message"]
+                assert "Fixture appendix" in system["sections"]["addendum"]
+                assert "Fixture project instructions" in system["sections"]["project_context"]
+                print('$ leanpi -p "run the tools"  # local Codex mock', flush=True)
+                print(tool_result.stdout.decode(), end="", flush=True)
+                for entry in entries[1:]:
+                    msg = entry.get("message", {})
+                    if msg.get("role") == "toolResult":
+                        print(f'{msg["toolName"]} -> {msg["content"][0]["text"].rstrip()}', flush=True)
+                subprocess.run([BIN / "leanpi-agent-tests", "parse", session_file], env=env, check=True, timeout=5)
+                continued = subprocess.run(
+                    [*cli, "-c", "verify history"], cwd=project, env=env, capture_output=True, timeout=8,
+                )
+                assert continued.returncode == 0 and continued.stdout == b"Hi tools complete\n", continued.stderr
+                assert len(list(session_dir.glob("*.jsonl"))) == 1
+                assert len(session_file.read_text().splitlines()) == len(entries) + 2
+                print("Print-mode continue replayed history and appended to the same session", flush=True)
+                resumed = subprocess.run(
+                    [*cli, "-r", "verify history"], cwd=project, env=env, capture_output=True, timeout=8,
+                )
+                assert resumed.returncode == 0 and resumed.stdout == b"Hi tools complete\n", resumed.stderr
+                assert len(session_file.read_text().splitlines()) == len(entries) + 4
+                print("Noninteractive resume reopened the latest session", flush=True)
+                for provider in ("anthropic", "openai"):
+                    reply = subprocess.run(
+                        [*cli, "--no-session", "--provider", provider, "--model", "wire-fixture",
+                         "check compatibility"], cwd=project, env=env, capture_output=True, timeout=5,
+                    )
+                    assert reply.returncode == 0 and reply.stdout == b"Compatibility passed\n", reply.stderr
+                    print(f"{provider} mock streamed a tool call and accepted its result", flush=True)
+                assert len(list(session_dir.glob("*.jsonl"))) == 1
+                fail = subprocess.run([*cli, "--no-session", "fail"], env=env, capture_output=True, timeout=5)
                 assert fail.returncode == 1 and not fail.stdout and fail.stderr == b"Codex returned HTTP 401\n"
                 for key in (b"\x03", b"\x1b", None):
-                    with terminal([*cli, "cancel"], env) as (child, master):
+                    with terminal([*cli, "--no-session", "cancel"], env) as (child, master):
                         read_until(master, b"Hi")
                         if key is None:
                             child.send_signal(signal.SIGINT)
                         else:
                             os.write(master, key)
                         read_until(master, b"Request aborted")
-                        assert child.wait(3) == 130
+                        deadline = time.monotonic() + 3
+                        while child.poll() is None and time.monotonic() < deadline:
+                            ready, _, _ = select.select([master], [], [], 0.05)
+                            if ready:
+                                os.read(master, 4096)
+                        assert child.poll() == 130, f"PTY cancellation failed for {key!r}"
                 print("Ctrl-C, Escape, SIGINT, and terminal restoration passed", flush=True)
                 assert auth.read_text(encoding="utf-8") == fixture and auth.stat().st_mtime_ns == initial_mtime
                 print("HTTP errors redact remote bodies and fixture auth stayed read-only", flush=True)
@@ -191,7 +348,7 @@ if __name__ == "__main__":
         env = os.environ.copy()
         env.pop("LEANPI_TEST_PORT", None)
         out = subprocess.run(
-            [BIN / "leanpi", "-p", "Reply with exactly LEANPI_OK"],
+            [BIN / "leanpi", "-p", "--no-session", "Reply with exactly LEANPI_OK"],
             env=env, capture_output=True, timeout=60,
         )
         assert out.returncode == 0 and out.stdout.strip() == b"LEANPI_OK", "Live smoke test failed"
