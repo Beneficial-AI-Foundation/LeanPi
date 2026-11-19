@@ -44,3 +44,8 @@ lean_exe «leanpi-tui-tests» where
 lean_exe «leanpi-agent-tests» where
   srcDir := "tests"
   root := `AgentTests
+
+lean_exe «leanpi-oauth-tests» where
+  srcDir := "tests"
+  root := `OAuthTests
+  moreLinkArgs := curlLinkArgs

@@ -1,8 +1,7 @@
-import LeanPi.Auth
+import LeanPi.OAuth
 import LeanPi.Curl
 import LeanPi.Sse
 import LeanPi.Types
-import Std.Time.DateTime.Timestamp
 
 namespace LeanPi.OpenAICodex
 open Lean
@@ -23,38 +22,6 @@ private def nat (value : Json) (key : String) : Nat :=
 
 private def list (value : Json) (key : String) : Array Json :=
   (value.getObjValAs? (Array Json) key).toOption.getD #[]
-
-private def sextet (c : Char) : Option Nat :=
-  if 'A' <= c && c <= 'Z' then some (c.toNat - 'A'.toNat)
-  else if 'a' <= c && c <= 'z' then some (c.toNat - 'a'.toNat + 26)
-  else if '0' <= c && c <= '9' then some (c.toNat - '0'.toNat + 52)
-  else if c == '-' || c == '+' then some 62
-  else if c == '_' || c == '/' then some 63
-  else none
-
-private def decodeBase64 (part : String) : Option ByteArray := do
-  let digits := part.toList.takeWhile (· != '=')
-  let padding := part.toList.drop digits.length
-  if digits.length % 4 == 1 || padding.length > 2 ||
-      !padding.all (· == '=') || (!padding.isEmpty && part.toList.length % 4 != 0) then
-    return ← none
-  let mut bytes := ByteArray.empty
-  let mut buffer := 0
-  let mut bits := 0
-  for c in digits do
-    buffer := buffer * 64 + (← sextet c)
-    bits := bits + 6
-    if bits >= 8 then
-      bits := bits - 8
-      bytes := bytes.push (buffer / (2 ^ bits)).toUInt8
-      buffer := buffer % (2 ^ bits)
-  if buffer != 0 then none else some bytes
-
-private def accountId (bearer : String) : Option String := do
-  let [_, claim, _] := bearer.splitOn "." | none
-  let text ← String.fromUTF8? (← decodeBase64 claim)
-  let json ← (Json.parse text).toOption
-  (str? (field json "https://api.openai.com/auth") "chatgpt_account_id").filter (! ·.isEmpty)
 
 private def requestBody (prompt : String) : Json := Json.mkObj [
   ("model", toJson model),
@@ -369,29 +336,37 @@ def step (state : StreamState) (event : Sse.Event) : StreamState × Array AgentE
     return updateTool state index slot (input.getD "") input.isSome true
   | _ => return (state, #[])
 
-private def connect (body : Json) : IO Curl.Request := do
-  let now ← nowMs
+private def connect (body : Json) (rejected : Option Auth.OAuthCredentials)
+    (cancelled : BaseIO Bool) : IO (Curl.Request × Option Auth.OAuthCredentials) := do
   let mockPort ← IO.getEnv "LEANPI_TEST_PORT"
-  let (url, provider) ← match mockPort with
-    | none => pure ("https://chatgpt.com/backend-api/codex/responses", "openai-codex")
+  let mockOAuth ← OAuth.testPort
+  let url ← match mockPort with
+    | none =>
+      if mockOAuth.isSome then throw (IO.userError "Mock OAuth requires a mock Codex endpoint")
+      pure "https://chatgpt.com/backend-api/codex/responses"
     | some value =>
       let some port := value.toNat? | throw (IO.userError "Invalid mock server port")
       unless port > 0 && port < 65536 do throw (IO.userError "Invalid mock server port")
       if ((← IO.getEnv "PI_CODING_AGENT_DIR").getD "").isEmpty then
         throw (IO.userError "Mock mode requires a fixture agent directory")
-      pure (s!"http://127.0.0.1:{port}/backend-api/codex/responses", "leanpi-test")
-  let some credential ← Auth.read provider | throw (IO.userError "Codex credential missing from auth.json")
-  let bearer ← match credential with
+      pure s!"http://127.0.0.1:{port}/backend-api/codex/responses"
+  let fixtureOnly := mockPort.isSome && mockOAuth.isNone
+  let credential ← if fixtureOnly then Auth.read "leanpi-test" else OAuth.fresh rejected cancelled
+  let some credential := credential | throw (IO.userError "Codex credential missing from auth.json")
+  let (bearer, retry) ← match credential with
     | .oauth oauth =>
-      if oauth.expires <= now then throw (IO.userError "Codex OAuth credential expired")
-      pure oauth.access
-    | .apiKey (some key) => pure key
+      if oauth.expires <= (← Auth.nowMs) then throw (IO.userError "Codex OAuth credential expired")
+      pure (oauth.access, if fixtureOnly then none else some oauth)
+    | .apiKey (some key) => pure (key, none)
     | .apiKey none => throw (IO.userError "Codex API key is unavailable")
-  let some account := accountId bearer | throw (IO.userError "Codex credential has no account ID")
-  if mockPort.isSome && !(bearer.startsWith "leanpi-test." && bearer.endsWith ".invalid" &&
-      account == "leanpi-test") then
+  let some account := OAuth.accountId bearer | throw (IO.userError "Codex credential has no account ID")
+  if rejected.any (fun old => OAuth.accountId old.access != some account) then
+    throw (IO.userError "Codex account changed after HTTP 401. Submit the prompt again to use the new account.")
+  if mockPort.isSome && !OAuth.syntheticBearer bearer account then
     throw (IO.userError "Mock mode requires a synthetic credential")
-  Curl.openRequest "POST" url (requestHeaders bearer account) body.compress.toUTF8
+  if ← cancelled then throw (IO.userError "Request aborted")
+  let req ← Curl.openRequest "POST" url (requestHeaders bearer account) body.compress.toUTF8
+  return (req, retry)
 
 private def publish (emit : AgentEvent → IO Unit) (state : IO.Ref StreamState)
     (result : StreamState × Array AgentEvent) : IO Unit := do
@@ -399,24 +374,29 @@ private def publish (emit : AgentEvent → IO Unit) (state : IO.Ref StreamState)
   result.2.forM emit
 
 private def receive (req : Curl.Request) (cancelled : BaseIO Bool)
-    (emit : AgentEvent → IO Unit) (state : IO.Ref StreamState) : IO Unit := do
+    (emit : AgentEvent → IO Unit) (state : IO.Ref StreamState) (canRetry : Bool) : IO Bool := do
   let mut parser := Sse.empty
   let mut started := false
+  let stop := fun error reason => do
+    publish emit state (fail (← state.get) error reason)
+    pure false
   while (← state.get).message.stopReason == .pending do
     if ← cancelled then
       Curl.abort req
-      return ← publish emit state (fail (← state.get) "Request aborted" .aborted)
+      return ← stop "Request aborted" .aborted
     let pulled ← try Curl.next req 100 catch _ =>
       if ← cancelled then
         Curl.abort req
-        return ← publish emit state (fail (← state.get) "Request aborted" .aborted)
-      return ← publish emit state (fail (← state.get) "Codex HTTP transfer failed")
+        return ← stop "Request aborted" .aborted
+      if !started && canRetry && (← Curl.status req) == 401 then return true
+      return ← stop "Codex HTTP transfer failed" .error
     if ← cancelled then continue
     unless started do
       let status ← Curl.status req
       if status != 0 then
+        if status == 401 && canRetry then return true
         if status < 200 || status >= 300 then
-          return ← publish emit state (fail (← state.get) s!"Codex returned HTTP {status}")
+          return ← stop s!"Codex returned HTTP {status}" .error
         emit (.start (← state.get).message)
         started := true
     match pulled with
@@ -425,7 +405,7 @@ private def receive (req : Curl.Request) (cancelled : BaseIO Bool)
       let (next, events) := Sse.feed parser bytes
       let maxEventBytes := 8 * 1024 * 1024
       if next.pendingBytes > maxEventBytes || events.any (·.data.utf8ByteSize > maxEventBytes) then
-        return ← publish emit state (fail (← state.get) "Codex SSE event is too large")
+        return ← stop "Codex SSE event is too large" .error
       parser := next
       for event in events do
         publish emit state (step (← state.get) event)
@@ -433,15 +413,22 @@ private def receive (req : Curl.Request) (cancelled : BaseIO Bool)
       if let some event := Sse.finish parser then publish emit state (step (← state.get) event)
       if (← state.get).message.stopReason == .pending then
         publish emit state (fail (← state.get) "Codex stream ended before a terminal response")
+  return false
 
 private def streamBody (modelId : String) (body : Json) (emit : AgentEvent → IO Unit)
     (cancelled : BaseIO Bool) : IO Unit := do
   let start := initial (← nowMs)
   let state ← IO.mkRef { start with message.model := modelId }
-  let req ← try connect body catch e =>
-    return ← publish emit state (fail (← state.get) e.toString)
-  try receive req cancelled emit state
-  finally Curl.close req
+  let mut rejected := none
+  repeat
+    let (req, oauth) ← try connect body rejected cancelled catch e =>
+      if ← cancelled then
+        return ← publish emit state (fail (← state.get) "Request aborted" .aborted)
+      return ← publish emit state (fail (← state.get) e.toString)
+    let retry ← try receive req cancelled emit state (rejected.isNone && oauth.isSome)
+      finally Curl.close req
+    unless retry do break
+    rejected := oauth
 
 def provider : Provider where
   stream prompt := streamBody model (requestBody prompt)

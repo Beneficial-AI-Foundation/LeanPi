@@ -342,14 +342,79 @@ def run_mock():
                 server.shutdown()
 
 
+def live_agent_dir(env):
+    configured = env.get("LEANPI_LIVE_AGENT_DIR")
+    if not configured:
+        raise ValueError("Set LEANPI_LIVE_AGENT_DIR to a separately logged-in disposable agent directory.")
+    home = Path(env["HOME"]) if env.get("HOME") else Path.home()
+    default = (home / ".pi" / "agent").resolve()
+    directory = Path(configured).expanduser().resolve()
+    auth = directory / "auth.json"
+    if not auth.is_file():
+        raise ValueError("Log in separately to the disposable agent directory before live smoke testing.")
+    default_auth = default / "auth.json"
+    if (directory == default or auth.resolve().parent != directory
+            or (default.exists() and os.path.samefile(directory, default))
+            or (default_auth.exists() and os.path.samefile(auth, default_auth))):
+        raise ValueError("Live smoke testing requires credentials inside a disposable agent directory.")
+    return directory
+
+
+def check_live_agent_guard():
+    with tempfile.TemporaryDirectory(prefix="leanpi-live-guard-") as tmp:
+        home = Path(tmp)
+        default = home / ".pi" / "agent"
+        default.mkdir(parents=True)
+        (default / "auth.json").touch()
+        alias = home / "alias"
+        alias.symlink_to(default, target_is_directory=True)
+        disposable = home / "disposable"
+        disposable.mkdir()
+        auth = disposable / "auth.json"
+        auth.symlink_to(default / "auth.json")
+        hard = home / "hard"
+        hard.mkdir()
+        os.link(default / "auth.json", hard / "auth.json")
+        env = {"HOME": tmp}
+        for directory in (None, default, alias, disposable, hard):
+            if directory is not None:
+                env["LEANPI_LIVE_AGENT_DIR"] = str(directory)
+            try:
+                live_agent_dir(env)
+            except ValueError:
+                pass
+            else:
+                raise AssertionError("Live smoke test accepted a missing or unsafe agent directory")
+        auth.unlink()
+        auth.touch()
+        env["LEANPI_LIVE_AGENT_DIR"] = str(disposable)
+        assert live_agent_dir(env) == disposable.resolve()
+        # Reverse symlink: production auth.json points at the candidate file.
+        (default / "auth.json").unlink()
+        (default / "auth.json").symlink_to(auth)
+        try:
+            live_agent_dir(env)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("Live smoke test accepted the target of the production auth.json")
+    print("Live smoke test requires an explicit disposable directory and rejects realpath aliases", flush=True)
+
+
 if __name__ == "__main__":
+    check_live_agent_guard()
     run_mock()
     if os.environ.get("LEANPI_LIVE") == "1":
         env = os.environ.copy()
+        try:
+            env["PI_CODING_AGENT_DIR"] = str(live_agent_dir(env))
+        except ValueError as error:
+            raise SystemExit(str(error)) from None
         env.pop("LEANPI_TEST_PORT", None)
+        env.pop("LEANPI_TEST_OAUTH_PORT", None)
         out = subprocess.run(
             [BIN / "leanpi", "-p", "--no-session", "Reply with exactly LEANPI_OK"],
             env=env, capture_output=True, timeout=60,
         )
         assert out.returncode == 0 and out.stdout.strip() == b"LEANPI_OK", "Live smoke test failed"
-        print("Live read-only Codex smoke test passed")
+        print("Live Codex smoke test passed with disposable credentials")
