@@ -16,58 +16,12 @@ private structure LiveSession where
 private def nameOf (session : Session.State) : String :=
   (session.entries.findRev? (fun e => str e "type" == "session_info")).map (str · "name") |>.getD ""
 
-private def defaultModelId (provider : String) : String :=
-  match provider with
-  | "openai-codex" => "gpt-6.1-sol"
-  | "anthropic" => Anthropic.defaultModel
-  | "openai" => OpenAIChat.defaultModel
-  | _ => ""
-
-private def modelRef (value : String) : String × String :=
-  match value.splitOn "/" with
-  | provider :: id :: rest => (provider, String.intercalate "/" (id :: rest))
-  | _ => ("", value)
-
-private def chooseModel (opts : AgentPrint.Args) (settings : Settings.Config)
-    (catalog : Array Model) (saved : Option (String × String)) : IO Model := do
-  let explicit := (opts.model.map modelRef).filter (! ·.2.isEmpty)
-  let provider := opts.provider.or ((explicit.map Prod.fst).filter (! ·.isEmpty))
-  let provider := provider.or ((saved.map Prod.fst).or settings.defaultProvider)
-  let configured := settings.defaultModel.filter (fun _ => settings.defaultProvider.all (fun name => provider == some name))
-  let id := (explicit.map Prod.snd).or (((saved.filter fun (name, _) => provider == some name).map Prod.snd).or configured)
-  let find (name id : String) := catalog.find? (fun model => model.provider == name && model.id == id)
-  if let some name := provider then
-    if name.isEmpty then throw (IO.userError "Specify a non-empty provider")
-    if let some id := id then
-      if let some model := find name id then return model
-      let fallback := fallbackModel name id
-      if fallback.transport.isSome then return fallback
-      throw (IO.userError s!"Unknown model {name}/{id}")
-    if let some model := (find name (defaultModelId name)).or (catalog.find? (·.provider == name)) then return model
-    throw (IO.userError s!"Unknown provider {name}")
-  if let some id := id then
-    let candidates := catalog.filter (fun model => model.id == id || model.name.toLower == id.toLower)
-    for model in candidates do
-      if ← model.available then return model
-    if let some model := candidates[0]? then return model
-    return fallbackModel "openai-codex" id
-  for name in ["openai-codex", "anthropic", "openai"] do
-    if let some model := find name (defaultModelId name) then
-      if ← model.available then return model
-  for model in catalog do
-    if ← model.available then return model
-  return (find "openai-codex" (defaultModelId "openai-codex")).getD
-    (fallbackModel "openai-codex" (defaultModelId "openai-codex"))
-
-private def selectedThinking (saved : Session.State) : Option String :=
-  ((Session.activeEntries saved).reverse.find? (fun e => str e "type" == "thinking_level_change")).map (str · "thinkingLevel")
-
-private def loadLive (opts : AgentPrint.Args) (dir cwd : FilePath) (catalog : Array Model)
+private def loadLive (opts : AgentPrint.Args) (dir cwd : FilePath) (catalog : ModelCatalog)
     (saved : Session.State) (awaitingSelection : Bool := false) : IO LiveSession := do
-  let cwd := FilePath.mk ((saved.header.getObjValAs? String "cwd").toOption.getD cwd.toString)
+  let cwd ← Tools.absolutePath cwd ((saved.header.getObjValAs? String "cwd").toOption.getD cwd.toString)
   let settings ← Settings.load dir cwd
-  let model ← chooseModel opts settings catalog (Session.selectedModel saved)
-  let thinking := model.clamp ((opts.thinking.or ((selectedThinking saved).or settings.defaultThinkingLevel)).getD "medium")
+  let model ← chooseModel opts.provider opts.model settings catalog (Session.selectedModel saved)
+  let thinking := model.clamp ((opts.thinking.or ((Session.selectedThinking saved).or settings.defaultThinkingLevel)).getD "medium")
   return { saved, cwd, settings, model, thinking, awaitingSelection }
 
 private def remember (live : LiveSession) : IO LiveSession := do
@@ -76,21 +30,21 @@ private def remember (live : LiveSession) : IO LiveSession := do
   if Session.selectedModel saved != some (model.provider, model.id) then
     saved ← Session.append saved (Json.mkObj [("type", toJson "model_change"),
       ("provider", toJson model.provider), ("modelId", toJson model.id)])
-  if selectedThinking saved != some live.thinking then
+  if Session.selectedThinking saved != some live.thinking then
     saved ← Session.append saved (Json.mkObj [("type", toJson "thinking_level_change"),
       ("thinkingLevel", toJson live.thinking)])
   return { live with saved }
 
 private def sessionsFor (dir cwd : FilePath) : IO (Array Session.State) := do
   let mut result := #[]
-  for path in ← Session.recentPaths (Session.directory dir cwd) do
-    if let some saved ← (try some <$> Session.load path catch _ => pure none) then
+  for path in ← Session.recentPaths dir do
+    if let some saved ← (try some <$> Session.load path (some dir) catch _ => pure none) then
       if str saved.header "cwd" == cwd.toString then result := result.push saved
   return result
 
-private def resolveSession (dir cwd path : FilePath) : IO Session.State := do
+private def resolveSession (dir cwd path : FilePath) (overrideDir : Option FilePath) : IO Session.State := do
   if path.toString.isEmpty then throw (IO.userError "Specify a session path or ID")
-  if ← path.pathExists then return ← Session.load path
+  if ← path.pathExists then return ← Session.load (← Tools.absolutePath cwd path.toString) overrideDir
   let candidates := (← sessionsFor dir cwd).filter (fun saved => (str saved.header "id").startsWith path.toString)
   let exact := candidates.find? (fun saved => str saved.header "id" == path.toString)
   if let some exact := exact then return exact
@@ -113,14 +67,20 @@ def providerAgent (opts : AgentPrint.Args) : IO Agent := do
   let dir ← Settings.agentDir
   let cwd ← IO.currentDir
   let catalog ← loadModels dir
-  let persist (cwd : FilePath) := if opts.persist then some (Session.directory dir cwd) else none
-  let newSession (cwd : FilePath) := Session.create cwd (persist cwd)
+  let overrideDir ← Settings.sessionDirectory (← Settings.load dir cwd) cwd opts.sessionDir
+  let startupSessionDir := overrideDir.getD (Session.directory dir cwd)
+  let createSession (cwd : FilePath) := Session.create cwd (if opts.persist then some startupSessionDir else none)
   let awaitingSelection := opts.resume && opts.session.isNone
-  let saved ← if let some path := opts.session then resolveSession dir cwd path
+  let saved ← if let some path := opts.session then resolveSession startupSessionDir cwd path overrideDir
     else if awaitingSelection then Session.create cwd
     else if opts.continued then do
-      if let some saved ← Session.latest (Session.directory dir cwd) cwd then pure saved else newSession cwd
-    else newSession cwd
+      if let some saved ← Session.latest startupSessionDir cwd overrideDir.isSome then pure saved else createSession cwd
+    else createSession cwd
+  let sessionDir := if opts.session.isSome then
+      (overrideDir.or (saved.path.bind FilePath.parent)).getD startupSessionDir
+    else startupSessionDir
+  let persist := if opts.persist then some sessionDir else none
+  let newSession (cwd : FilePath) := Session.create cwd persist
   let current ← IO.mkRef (← loadLive opts dir cwd catalog saved awaitingSelection)
   let queues ← LeanPi.Agent.Queues.create
   let ensure (live : LiveSession) : IO LiveSession := do
@@ -132,10 +92,10 @@ def providerAgent (opts : AgentPrint.Args) : IO Agent := do
   return {
     models := do
       let model := (← current.get).model
-      let candidates := if catalog.any (·.fullId == model.fullId) then catalog else catalog.push model
+      let candidates := if catalog.models.any (·.fullId == model.fullId) then catalog.models else catalog.models.push model
       return (← candidates.filterM Model.available).map Model.fullId
     switchModel := fun id => do
-      let model := (catalog.find? (·.fullId == id)).getD (← current.get).model
+      let model := (catalog.models.find? (·.fullId == id)).getD (← current.get).model
       unless model.fullId == id && (← model.available) do throw (IO.userError "Model has no credentials")
       let live ← ensure (← current.get)
       current.set (← remember { live with model, thinking := model.clamp live.thinking })
@@ -146,7 +106,7 @@ def providerAgent (opts : AgentPrint.Args) : IO Agent := do
     sessionInfo := do
       let live ← current.get
       let projected ← IO.ofExcept (Session.projected live.saved)
-      let parts ← Prompt.sections dir live.cwd live.settings.tools
+      let parts ← Prompt.sections dir live.cwd live.settings.tools live.settings.projectTrusted
       return {
         id := str live.saved.header "id", name := nameOf live.saved, cwd := some live.cwd
         model := live.model.fullId, thinking := live.thinking, contextWindow := some live.model.contextWindow
@@ -163,7 +123,7 @@ def providerAgent (opts : AgentPrint.Args) : IO Agent := do
       current.set { live with saved }
     sessions := do
       let live ← current.get
-      let sessions ← sessionsFor dir live.cwd
+      let sessions ← sessionsFor sessionDir live.cwd
       return sessions.filterMap fun saved => saved.path.map fun path =>
         let first := saved.entries.find? (fun e => str (get e "message") "role" == "user")
         let message := first.map (fun e => (fromJson? (α := Message) (get e "message")).toOption) |>.join
@@ -171,7 +131,7 @@ def providerAgent (opts : AgentPrint.Args) : IO Agent := do
         let title := if name.isEmpty then (message.map label).getD "Empty session" else name
         { id := path.toString, label := title ++ " · " ++ str saved.header "timestamp" }
     resume := fun path => do
-      let saved ← Session.load ⟨path⟩
+      let saved ← Session.load ⟨path⟩ overrideDir
       let saved := if opts.persist then saved else { saved with path := none }
       current.set (← loadLive {} dir (← current.get).cwd catalog saved)
     tree := do
@@ -208,7 +168,7 @@ def providerAgent (opts : AgentPrint.Args) : IO Agent := do
         throw (IO.userError "Select a user prompt")
       let parent := (entry.getObjValAs? (Option String) "parentId").toOption.join
       let branch ← IO.ofExcept (Session.branch live.saved parent)
-      let saved ← Session.fork branch live.cwd (persist live.cwd)
+      let saved ← Session.fork branch live.cwd persist
       current.set (← remember { live with saved, awaitingSelection := false })
       return message.content.textValue
     enqueue := some fun followUp prompt => if followUp then queues.followUp prompt else queues.steer prompt
@@ -220,7 +180,7 @@ def providerAgent (opts : AgentPrint.Args) : IO Agent := do
       unless result.exitCode == 0 do throw (IO.userError "Could not copy to the clipboard")
     compact := some fun focus emit cancelled => do
       let live ← current.get
-      let parts ← Prompt.sections dir live.cwd live.settings.tools
+      let parts ← Prompt.sections dir live.cwd live.settings.tools live.settings.projectTrusted
       let changed ← compact current live parts (some focus) emit cancelled
       emit (.status (if changed then "Context compacted" else "Nothing to compact"))
     submit := fun prompt emit cancelled => do
@@ -228,7 +188,7 @@ def providerAgent (opts : AgentPrint.Args) : IO Agent := do
       let live ← remember live
       current.set live
       let history ← IO.ofExcept (Session.messages live.saved)
-      let parts ← Prompt.sections dir live.cwd live.settings.tools
+      let parts ← Prompt.sections dir live.cwd live.settings.tools live.settings.projectTrusted
       if let some message ← Prompt.update history parts live.settings.tools then
         current.set { live with saved := ← Session.appendMessage live.saved (.system message) }
       let model := live.model
@@ -238,6 +198,7 @@ def providerAgent (opts : AgentPrint.Args) : IO Agent := do
       let compactionFailed ← IO.mkRef false
       let result ← LeanPi.Agent.run {
         provider, providerName := model.provider, cwd := live.cwd, request, cancelled
+        shellPath := live.settings.shellPath, shellCommandPrefix := live.settings.shellCommandPrefix
         steeringMode := live.settings.steeringMode, followUpMode := live.settings.followUpMode
         prepareMessages := fun _ => do
           unless (← cancelled) || (← compactionFailed.get) do

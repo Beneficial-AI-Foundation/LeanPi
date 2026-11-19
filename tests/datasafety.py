@@ -1,13 +1,21 @@
 """Disposable filesystem, process, and local-provider regressions for the R1 review."""
 
+import fcntl
+import http.server
 import json
 import os
 from pathlib import Path
+import pty
 import resource
+import runpy
+import select
 import signal
 import stat
+import struct
 import subprocess
 import tempfile
+import termios
+import threading
 import time
 
 BIN = Path(".lake/build/bin").resolve()
@@ -109,6 +117,172 @@ def filesystem(project, env):
     print("S1, S3, S4, S8, S15, S16 filesystem and shell regressions passed", flush=True)
 
 
+class Handler(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *_):
+        pass
+
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers["content-length"])))
+        self.server.calls.append((self.path, body))
+        messages = body["messages"]
+        latest = next(m["content"] for m in reversed(messages) if m["role"] == "user")
+        commands = {
+            "shell settings": 'test "$SAFETY_PREFIX" = yes && printf yes > shell-completed',
+            "hangup": "touch hangup-started; sleep 1; touch hangup-survived",
+        }
+        if latest in commands and messages[-1]["role"] == "user":
+            result = {"tool_calls": [{"index": 0, "id": "safety-command", "type": "function",
+                                      "function": {"name": "bash", "arguments": json.dumps({
+                                          "command": commands[latest],
+                                      })}}]}
+            reason = "tool_calls"
+        else:
+            result = {"content": f"Safety reply for {latest}"}
+            reason = "stop"
+        events = [{"choices": [{"index": 0, "delta": result}]},
+                  {"choices": [{"index": 0, "delta": {}, "finish_reason": reason}]}]
+        data = "".join(f"data: {json.dumps(event)}\n\n" for event in events).encode() + b"data: [DONE]\n\n"
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+
+def provider_and_sessions(root, project, env):
+    agent = Path(env["PI_CODING_AGENT_DIR"])
+    project_config = project / ".pi"
+    project_config.mkdir()
+    settings = agent / "settings.json"
+    settings.write_text(json.dumps({"defaultProvider": "openai", "defaultModel": "private-model"}))
+    with http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+        server.calls = []
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            base = f"http://127.0.0.1:{server.server_port}"
+            env = {**env, "OPENAI_BASE_URL": base + "/fallback", "OPENAI_API_KEY": "local-fixture",
+                   "NO_PROXY": "127.0.0.1", "no_proxy": "127.0.0.1"}
+            (agent / "models.json").write_text(json.dumps({
+                "providers": {"openai": {"baseUrl": base + "/private"}},
+            }))
+
+            def prompt(text, *options, run_env=env, cwd=project):
+                result = subprocess.run([BIN / "leanpi", "-p", *options, text], cwd=cwd, env=run_env,
+                                        capture_output=True, text=True, timeout=5)
+                assert result.returncode == 0, result.stderr
+                return result.stdout
+
+            session_dir = agent / "sessions" / ("--" + str(project)[1:].replace("/", "-") + "--")
+            prompt("private first")
+            prompt("private replay", "-c")
+            _, body = server.calls[-1]
+            assert all(path == "/private/chat/completions" for path, _ in server.calls) and [
+                message["content"] for message in body["messages"] if message["role"] == "user"
+            ] == ["private first", "private replay"], "S5 print replay uses the configured private endpoint"
+
+            project_config.joinpath("settings.json").write_text('{"defaultTools":["+bash","+write","+edit"]}')
+            project_config.joinpath("SYSTEM.md").write_text("Untrusted system text")
+            project_config.joinpath("APPEND_SYSTEM.md").write_text("Untrusted addendum")
+            (agent / "SYSTEM.md").write_text("Trusted global instructions")
+            settings.write_text('{"defaultProvider":"openai","defaultModel":"private-model","defaultTools":["read"]}')
+            outside = root / "outside"
+            outside.mkdir()
+            (agent / "trust.json").write_text(json.dumps({str(root): True, str(project): False}))
+            (session,) = session_dir.glob("*.jsonl")
+            prompt("resume untrusted", "--session", str(session), cwd=outside)
+            _, body = server.calls[-1]
+            assert "Trusted global instructions" in body["messages"][0]["content"]
+            assert "Untrusted" not in body["messages"][0]["content"]
+            assert [t["function"]["name"] for t in body["tools"]] == ["read"], (
+                "S6 resume applies nearest trust decision to system prompt and tools"
+            )
+            (agent / "trust.json").write_text(json.dumps({str(root): True}))
+            prompt("resume trusted", "--session", str(session), cwd=outside)
+            _, body = server.calls[-1]
+            assert "Untrusted system text" in body["messages"][0]["content"] and "Untrusted addendum" in body["messages"][0]["content"]
+            assert {t["function"]["name"] for t in body["tools"]} == {"read", "bash", "write", "edit"}
+
+            wrapper = project / "fixture-shell"
+            wrapper.write_text('#!/bin/sh\nprintf used > wrapper-used\nexec /bin/bash "$@"\n')
+            wrapper.chmod(0o700)
+            project_config.joinpath("settings.json").write_text(json.dumps({
+                "defaultTools": ["+bash"], "shellPath": str(wrapper), "shellCommandPrefix": "export SAFETY_PREFIX=yes",
+            }))
+            prompt("shell settings", "--no-session")
+            assert (project / "wrapper-used").read_text() == "used" and (project / "shell-completed").read_text() == "yes", (
+                "S7 bash runs through configured wrapper and prefix"
+            )
+
+            project_config.joinpath("settings.json").write_text('{"defaultTools":["+bash"]}')
+            master, slave = pty.openpty()
+            try:
+                fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 80, 0, 0))
+                saved = termios.tcgetattr(slave)
+                with subprocess.Popen([BIN / "leanpi", "--no-session", "hangup"], cwd=project, env=env,
+                                      stdin=slave, stdout=slave, stderr=slave) as child:
+                    try:
+                        output = bytearray()
+
+                        def drain_until(predicate):
+                            def check():
+                                if select.select([master], [], [], 0.05)[0]:
+                                    output.extend(os.read(master, 4096))
+                                return predicate()
+
+                            wait_for(check)
+
+                        drain_until(lambda: (project / "hangup-started").exists())
+                        child.send_signal(signal.SIGHUP)
+                        drain_until(lambda: child.poll() is not None)
+                        assert child.returncode == 130, f"S9 SIGHUP reaches shutdown: {output!r}"
+                    finally:
+                        if child.poll() is None:
+                            child.kill()
+                assert termios.tcgetattr(slave) == saved, "S9 SIGHUP restores terminal"
+            finally:
+                os.close(master)
+                os.close(slave)
+            time.sleep(1.1)
+            assert not (project / "hangup-survived").exists(), "S9 SIGHUP stops the detached shell group"
+
+            interactive = runpy.run_path("tests/mock.py")["interactive_terminal"]
+            quiet_project = root / "quiet"
+            quiet_project.mkdir()
+            existing = list((agent / "sessions").glob("*/*.jsonl"))
+            with interactive([], quiet_project, env) as tty:
+                tty.wait("openai/private-model")
+            assert list((agent / "sessions").glob("*/*.jsonl")) == existing, (
+                "S11 quitting without chatting creates no session"
+            )
+
+            settings.write_text(json.dumps({"defaultProvider": "openai", "defaultModel": "private-model",
+                                            "sessionDir": "../settings-store"}))
+            by_settings, by_env, by_cli = (root / name for name in ("settings-store", "env-store", "cli-store"))
+            prompt("settings store")
+            env_override = {**env, "PI_CODING_AGENT_SESSION_DIR": "../env-store"}
+            prompt("environment store", run_env=env_override)
+            prompt("command line store", "--session-dir", "../cli-store", run_env=env_override)
+            assert all(len(list(path.glob("*.jsonl"))) == 1 for path in (by_settings, by_env, by_cli))
+            with interactive(["-c"], project, env_override) as tty:
+                tty.wait("Safety reply for environment store")
+                tty.send("fork target\r")
+                tty.wait("Safety reply for fork target")
+                tty.send("/fork\r")
+                tty.wait("Fork from prompt")
+                tty.send("fork target\r")
+                tty.wait("Forked to new session")
+                tty.send(b"\x03")
+                tty.wait(lambda: "› fork target" not in tty.capture())
+            assert len(list(by_env.glob("*.jsonl"))) == 2 and list((agent / "sessions").glob("*/*.jsonl")) == existing, (
+                "S13 CLI, env and settings destinations govern creation, continue and forks"
+            )
+            print("S5, S6, S7, S9, S11, S13 local provider and PTY regressions passed", flush=True)
+        finally:
+            server.shutdown()
+            thread.join()
+
+
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="leanpi-safety-") as directory:
         root = Path(directory).resolve()
@@ -121,3 +295,4 @@ if __name__ == "__main__":
                               "PI_CODING_AGENT_SESSION_DIR"}}
         env["PI_CODING_AGENT_DIR"] = str(agent)
         filesystem(project, env)
+        provider_and_sessions(root, project, env)

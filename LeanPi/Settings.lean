@@ -25,6 +25,18 @@ private def readSettings (path : FilePath) : IO Json := do
   unless value.getObj?.isOk do throw (IO.userError s!"Expected settings object in {path}")
   return value
 
+private def projectTrusted (dir cwd : FilePath) (global : Json) : IO Bool := do
+  let trust ← readSettings (dir / "trust.json")
+  let fields ← IO.ofExcept trust.getObj?
+  unless fields.toList.all (fun (_, value) => value.isNull || value.getBool?.isOk) do
+    throw (IO.userError s!"Invalid project trust decisions in {dir / "trust.json"}")
+  let mut current := some (← (try IO.FS.realPath cwd catch _ => pure cwd))
+  while let some path := current do
+    if let .ok decision := trust.getObjValAs? Bool path.toString then return decision
+    current := path.parent.filter (· != path)
+  -- Pi's default is to ask. LeanPi uses persisted decisions and global policy.
+  return (global.getObjValAs? String "defaultProjectTrust").toOption == some "always"
+
 private def modifier (name : String) : Bool := name.startsWith "+" || name.startsWith "-"
 
 private def applyTools (base entries : Array String) : Array String := Id.run do
@@ -39,6 +51,10 @@ private def applyTools (base entries : Array String) : Array String := Id.run do
   return selected
 
 structure Config where
+  projectTrusted : Bool := false
+  sessionDir : Option String := none
+  shellPath : Option String := none
+  shellCommandPrefix : Option String := none
   defaultProvider : Option String := none
   defaultModel : Option String := none
   defaultThinkingLevel : Option String := none
@@ -49,15 +65,27 @@ structure Config where
 
 def load (dir cwd : FilePath) : IO Config := do
   let global ← readSettings (dir / "settings.json")
-  let project ← readSettings (cwd / ".pi" / "settings.json")
+  let trusted ← projectTrusted dir cwd global
+  let project ← if trusted then readSettings (cwd / ".pi" / "settings.json") else pure (Json.mkObj [])
   let setting (key : String) :=
     (project.getObjValAs? String key).toOption.or (global.getObjValAs? String key).toOption
+  let shellSetting (key : String) : IO (Option String) := do
+    let value := (project.getObjVal? key).toOption.or (global.getObjVal? key).toOption
+    match value with
+    | none | some .null => return none
+    | some value =>
+      let .ok value := value.getStr? | throw (IO.userError s!"Expected a string for {key}")
+      return some value
   let queueMode (value : Option String) : Agent.QueueMode := if value == some "all" then .all else .oneAtATime
   let mut names := Tools.defaultNames
   for layer in [global, project] do
     if let .ok entries := layer.getObjValAs? (Array String) "defaultTools" then
       names := applyTools names entries
   return {
+    projectTrusted := trusted
+    sessionDir := setting "sessionDir"
+    shellPath := ← shellSetting "shellPath"
+    shellCommandPrefix := ← shellSetting "shellCommandPrefix"
     defaultProvider := setting "defaultProvider"
     defaultModel := setting "defaultModel"
     defaultThinkingLevel := setting "defaultThinkingLevel"
@@ -65,5 +93,10 @@ def load (dir cwd : FilePath) : IO Config := do
     steeringMode := queueMode ((setting "steeringMode").or (setting "queueMode"))
     followUpMode := queueMode (setting "followUpMode")
     tools := names.filterMap Tools.declaration }
+
+def sessionDirectory (config : Config) (cwd : FilePath) (explicit : Option String) : IO (Option FilePath) := do
+  let env ← IO.getEnv "PI_CODING_AGENT_SESSION_DIR"
+  let path := (explicit.filter (! ·.isEmpty)).or ((env.filter (! ·.isEmpty)).or (config.sessionDir.filter (! ·.isEmpty)))
+  path.mapM (Tools.absolutePath cwd)
 
 end LeanPi.Settings

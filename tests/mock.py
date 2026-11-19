@@ -353,6 +353,7 @@ def check_interactive(directory, env):
     (project / ".pi" / "settings.json").write_text(json.dumps({
         "defaultProvider": "openai-codex", "defaultModel": "gpt-6.1-sol", "defaultThinkingLevel": "high",
     }))
+    (Path(directory) / "trust.json").write_text(json.dumps({str(Path(directory).resolve()): True}))
     session_dir = Path(directory) / "sessions" / ("--" + str(project)[1:].replace("/", "-") + "--")
     with interactive_terminal([], project, env) as tty:
         tty.wait("thinking high")
@@ -546,6 +547,7 @@ def run_mock(interactive=False):
                 (project / ".pi" / "APPEND_SYSTEM.md").write_text("Fixture appendix\n")
                 (project / "CLAUDE.md").write_text("Fixture project instructions\n")
                 (project / ".pi" / "settings.json").write_text('{"defaultModel":"fixture-model"}')
+                (Path(directory) / "trust.json").write_text(json.dumps({str(project): True}))
                 tool_result = subprocess.run(
                     [*cli, "run the tools"], cwd=project, env=env, capture_output=True, timeout=8,
                 )
