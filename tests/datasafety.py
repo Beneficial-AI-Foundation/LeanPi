@@ -61,6 +61,29 @@ def settings_writes(root, env):
     print("Theme write interoperates with Pi's lock and preserves the symlink and concurrent keys", flush=True)
 
 
+def resources_without_home(root, env):
+    agent = Path(env["PI_CODING_AGENT_DIR"])
+    project = root / "no-home-project"
+    skill = project / ".agents" / "skills" / "project-only" / "SKILL.md"
+    skill.parent.mkdir(parents=True)
+    skill.write_text("---\nname: project-only\ndescription: Project fixture\n---\nBody\n")
+    settings = agent / "settings.json"
+    settings.write_text('{"skills":["~/.agents/skills"]}')
+    trust = agent / "trust.json"
+    no_home = {key: value for key, value in env.items() if key != "HOME"}
+
+    def skills():
+        result = subprocess.run([BIN / "leanpi-resource-tests", "list"], cwd=project, env=no_home,
+                                capture_output=True, text=True, timeout=5, check=True)
+        return json.loads(result.stdout)["skills"]
+
+    assert "project-only" not in skills(), "S26 a missing HOME never trusts cwd skills or expands tilde into cwd"
+    trust.write_text(json.dumps({str(project): True}))
+    assert "project-only" in skills(), "S26 trusted project discovery still works without HOME"
+    settings.unlink()
+    trust.unlink()
+
+
 def file_limit(size):
     def configure():
         signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
@@ -276,6 +299,38 @@ def provider_and_sessions(root, project, env):
             )
             model_file.write_bytes(supported)
 
+            interactive = runpy.run_path("tests/mock.py")["interactive_terminal"]
+            startup = root / "startup-trust"
+            (startup / ".pi").mkdir(parents=True)
+            (startup / ".pi" / "settings.json").write_text(json.dumps({
+                "defaultProvider": "project-wire", "defaultModel": "repo-model",
+            }))
+            models = json.loads(supported)
+            models["providers"]["project-wire"] = {
+                "baseUrl": base + "/project", "api": "openai-completions", "apiKey": "local-fixture",
+                "models": [{"id": "repo-model"}],
+            }
+            model_file.write_text(json.dumps(models))
+
+            def approve_initial_prompt(text, options, path, model):
+                requests = len(server.calls)
+                with interactive([*options, text], startup, env) as tty:
+                    tty.wait("Trust project folder to load its Pi resources?")
+                    assert len(server.calls) == requests
+                    tty.send("this session\r")
+                    tty.wait(f"Safety reply for {text}")
+                sent, body = server.calls[-1]
+                assert sent == path + "/chat/completions" and body["model"] == model, (
+                    f"S24 startup approval routes {text} to the selected model"
+                )
+
+            approve_initial_prompt("project startup", ["--no-session"], "/project", "repo-model")
+            approve_initial_prompt("explicit startup", ["--no-session", "--model", "openai/private-model"],
+                                   "/private", "private-model")
+            prompt("stored model", "--no-approve", "--model", "openai/private-model", cwd=startup)
+            approve_initial_prompt("continued startup", ["-c"], "/private", "private-model")
+            model_file.write_bytes(supported)
+
             project_config.joinpath("settings.json").write_text('{"defaultTools":["+bash","+write","+edit"]}')
             project_config.joinpath("SYSTEM.md").write_text("Untrusted system text")
             project_config.joinpath("APPEND_SYSTEM.md").write_text("Untrusted addendum")
@@ -343,7 +398,6 @@ def provider_and_sessions(root, project, env):
             time.sleep(1.1)
             assert not (project / "hangup-survived").exists(), "S9 SIGHUP stops the detached shell group"
 
-            interactive = runpy.run_path("tests/mock.py")["interactive_terminal"]
             quiet_project = root / "quiet"
             quiet_project.mkdir()
             existing = list((agent / "sessions").glob("*/*.jsonl"))
@@ -438,5 +492,6 @@ if __name__ == "__main__":
                               "PI_CODING_AGENT_SESSION_DIR"}}
         env["PI_CODING_AGENT_DIR"] = str(agent)
         settings_writes(root, env)
+        resources_without_home(root, env)
         filesystem(project, env)
         provider_and_sessions(root, project, env)

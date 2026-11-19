@@ -99,6 +99,13 @@ private def checkDiscovery (root : FilePath) : IO Unit := do
     (!denied.projectTrusted && !resources.paths.askToTrust && denied.tools.size > 1 &&
       !(Prompt.render parts).contains "Project system instructions" &&
       !(resources.skills.any (·.name == "p6-ancestor")))
+  let allow := Json.renderString cwd.toString ++ ":true"
+  let deny := Json.renderString alias ++ ":false"
+  for entries in [allow ++ "," ++ deny, deny ++ "," ++ allow] do
+    write trustPath ("{" ++ entries ++ "}")
+    let decision ← Settings.load dir cwd
+    check "S6 conflicting normalized trust keys deny in either order"
+      (!decision.projectTrusted && !decision.askToTrust)
 
 private def checkThemes (root : FilePath) : IO Unit := do
   let dir := root / "themes"

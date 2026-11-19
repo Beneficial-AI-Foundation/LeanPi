@@ -22,10 +22,11 @@ private def normal (path : FilePath) : FilePath := Id.run do
     else unless ["", "."].contains component do parts := component :: parts
   return ⟨(if path.isAbsolute then "/" else "") ++ String.intercalate "/" parts.reverse⟩
 
-private def resolve (base home : FilePath) (entry : String) : FilePath :=
+private def resolve (base : FilePath) (home : Option FilePath) (entry : String) : Option FilePath :=
   let entry := entry.trimAscii.toString
-  normal (if entry == "~" then home else if entry.startsWith "~/" then home / (entry.drop 2).toString
-    else base / entry)
+  if entry == "~" then home
+  else if entry.startsWith "~/" then home.map fun home => normal (home / (entry.drop 2).toString)
+  else some (normal (base / entry))
 
 private def relative (base path : FilePath) : String :=
   let rec diff : List String → List String → List String
@@ -118,16 +119,20 @@ private def modifier (pattern : String) : Bool :=
 private def wildcard (pattern : String) : Bool :=
   pattern.contains '*' || pattern.contains '?'
 
-private def matchesPath (base home path : FilePath) (pattern : String) (exact : Bool) : Bool :=
+private def matchesPath (base : FilePath) (home : Option FilePath) (path : FilePath)
+    (pattern : String) (exact : Bool) : Bool :=
   let pattern := if pattern.startsWith "./" then (pattern.drop 2).toString else pattern
   let paths := if path.fileName == some "SKILL.md" then path :: path.parent.toList else [path]
   paths.any fun candidate =>
-    if exact then resolve base home pattern == candidate
+    if exact then resolve base home pattern == some candidate
     else
-      let pattern := if pattern.startsWith "~/" then (home / (pattern.drop 2).toString).toString else pattern
-      [relative base candidate, candidate.toString, candidate.fileName.getD ""].any (glob pattern)
+      let pattern := if pattern.startsWith "~/" then
+          home.map (fun dir => (dir / (pattern.drop 2).toString).toString)
+        else some pattern
+      pattern.any fun pattern =>
+        [relative base candidate, candidate.toString, candidate.fileName.getD ""].any (glob pattern)
 
-private def enabled (base home path : FilePath) (patterns : Array String) : Bool :=
+private def enabled (base : FilePath) (home : Option FilePath) (path : FilePath) (patterns : Array String) : Bool :=
   let included := patterns.filter (!modifier ·)
   let flagged (flag : String) (exact : Bool) :=
     patterns.any fun pattern =>
@@ -152,7 +157,7 @@ private partial def expandGlob (dir : FilePath) (parts : List String) : IO (Arra
           paths := paths ++ (← expandGlob entry.path rest)
   return paths
 
-private def packageFiles (path home : FilePath) (kind : Kind) (filter : Json)
+private def packageFiles (path : FilePath) (home : Option FilePath) (kind : Kind) (filter : Json)
     (delta : Option Json) : IO (Array FilePath) := do
   let manifest ← try readJson (path / "package.json") catch _ => pure .null
   let key := kind.key
@@ -168,7 +173,7 @@ private def packageFiles (path home : FilePath) (kind : Kind) (filter : Json)
       let mut paths := #[]
       for entry in entries do
         unless modifier entry do
-          let roots ← if wildcard entry then expandGlob path (entry.splitOn "/") else pure #[resolve path home entry]
+          let roots ← if wildcard entry then expandGlob path (entry.splitOn "/") else pure (resolve path home entry).toArray
           for root in roots do paths := paths ++ (← collectPath kind root)
       pure (paths.filter fun file => enabled path home file (entries.filter modifier))
   let selected (file : FilePath) :=
@@ -213,24 +218,24 @@ private def npmRoot : IO (Option FilePath) := do
     return if result.exitCode == 0 then some ⟨result.stdout.trimAscii.toString⟩ else none
   catch _ => return none
 
-private def packages (dir project home : FilePath) (global projectSettings : Json) : IO (Array Package × Bool) := do
+private def packages (dir project : FilePath) (home : Option FilePath)
+    (global projectSettings : Json) : IO (Array Package × Bool) := do
   let mut sources : Array Package := #[]
   let mut legacy : Option (Option FilePath) := none
   for (base, settings, user) in [(project, projectSettings, false), (dir, global, true)] do
     for entry in (settings.getObjValAs? (Array Json) "packages").toOption.getD #[] do
       if let some source := entry.getStr?.toOption.or (entry.getObjValAs? String "source").toOption then
-        let (identity, root) ← if source.startsWith "npm:" then do
+        let resolved ← if source.startsWith "npm:" then do
           let name := npmName (source.drop 4).toString
           let root := base / "npm" / "node_modules" / name
           if !(← root.pathExists) && user then
             if legacy.isNone then legacy := some (← npmRoot)
-            pure ("npm:" ++ name, (legacy.join.map (· / name)).getD root)
-          else pure ("npm:" ++ name, root)
-        else if let some name := gitIdentity source then pure ("git:" ++ name, base / "git" / name)
-        else
-          let root := resolve base home source
-          pure (root.toString, root)
-        sources := sources.push { identity, root, filter := entry, user }
+            pure (some ("npm:" ++ name, (legacy.join.map (· / name)).getD root))
+          else pure (some ("npm:" ++ name, root))
+        else if let some name := gitIdentity source then pure (some ("git:" ++ name, base / "git" / name))
+        else pure ((resolve base home source).map fun root => (root.toString, root))
+        if let some (identity, root) := resolved then
+          sources := sources.push { identity, root, filter := entry, user }
   let mut installed := #[]
   let mut seen : Array String := #[]
   let mut skipped := false
@@ -245,10 +250,10 @@ private def packages (dir project home : FilePath) (global projectSettings : Jso
       else skipped := true
   return (installed, skipped)
 
-private def projectAgentDirs (cwd home : FilePath) : IO (Array FilePath) := do
+private def projectAgentDirs (cwd : FilePath) (home : Option FilePath) : IO (Array FilePath) := do
   let mut dirs := #[]
   for ancestor in ancestors cwd do
-    if ancestor != home then dirs := dirs.push (ancestor / ".agents")
+    if some ancestor != home then dirs := dirs.push (ancestor / ".agents")
     if ← (ancestor / ".git").pathExists then break
   return dirs
 
@@ -264,22 +269,23 @@ structure Paths where
   warnings : Array String := #[]
   deriving Inhabited
 
-private def localPaths (kind : Kind) (base home : FilePath) (settings : Json) :
+private def localPaths (kind : Kind) (base : FilePath) (home : Option FilePath) (settings : Json) :
     IO (Array (FilePath × Bool)) := do
   let entries := strings settings kind.key
   let patterns := entries.filter fun entry => modifier entry || wildcard entry
   let mut paths := #[]
   for entry in entries do
     unless modifier entry || wildcard entry do
-      paths := paths ++ (← collectPath kind (resolve base home entry))
+      if let some path := resolve base home entry then paths := paths ++ (← collectPath kind path)
   return paths.map fun path => (path, enabled base home path patterns)
 
-private def defaultPaths (kind : Kind) (base home : FilePath) (settings : Json)
+private def defaultPaths (kind : Kind) (base : FilePath) (home : Option FilePath) (settings : Json)
     (agents : Bool := false) : IO (Array (FilePath × Bool)) := do
   let paths ← collect kind (base / kind.key) (kind == .skills) agents
   return paths.map fun path => (path, enabled base home path ((strings settings kind.key).filter modifier))
 
-private def paths (kind : Kind) (dir cwd home : FilePath) (global projectSettings : Json) (trusted : Bool)
+private def paths (kind : Kind) (dir cwd : FilePath) (home : Option FilePath)
+    (global projectSettings : Json) (trusted : Bool)
     (installed : Array Package) : IO (Array FilePath) := do
   let project := cwd / ".pi"
   let mut paths := #[]
@@ -289,7 +295,8 @@ private def paths (kind : Kind) (dir cwd home : FilePath) (global projectSetting
       for base in ← projectAgentDirs cwd home do
         paths := paths ++ (← defaultPaths kind base home projectSettings true)
   paths := paths ++ (← localPaths kind dir home global) ++ (← defaultPaths kind dir home global)
-  if kind == .skills then paths := paths ++ (← defaultPaths kind (home / ".agents") home global true)
+  if kind == .skills then
+    if let some dir := home then paths := paths ++ (← defaultPaths kind (dir / ".agents") home global true)
   for pkg in installed do
     paths := paths ++ (← packageFiles pkg.root home kind pkg.filter pkg.delta).map (·, true)
   let mut distinct := #[]
@@ -306,7 +313,7 @@ def discover (dir cwd : FilePath) (settings : Settings.Config)
   let processDir ← IO.currentDir
   let cwd ← try IO.FS.realPath cwd catch _ => pure (normal (processDir / cwd))
   let dir := normal (processDir / dir)
-  let home ← try IO.FS.realPath ⟨(← IO.getEnv "HOME").getD "."⟩ catch _ => pure "."
+  let home ← Settings.userHome
   let global := settings.global
   let project := cwd / ".pi"
   let trusted := settings.projectTrusted

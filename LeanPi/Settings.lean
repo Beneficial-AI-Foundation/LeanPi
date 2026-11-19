@@ -117,14 +117,20 @@ private def storedTrust (dir cwd : FilePath) : IO (Option Bool) := do
     return (← trustKey key).map (·, decision)
   let mut current := some cwd
   while let some path := current do
-    if let some decision := decisions.lookup path then return some decision
+    let matchesPath := decisions.filter (·.1 == path)
+    unless matchesPath.isEmpty do return some (matchesPath.all Prod.snd)
     current := path.parent.filter (· != path)
   return none
+
+def userHome : IO (Option FilePath) := do
+  let home := (← IO.getEnv "HOME").filter fun path =>
+    (FilePath.mk path).isAbsolute && !path.contains '\x00'
+  home.mapM (canonical ∘ FilePath.mk)
 
 private def needsTrust (cwd : FilePath) : IO Bool := do
   for name in ["settings.json", "mcp.json", "extensions", "skills", "prompts", "themes", "SYSTEM.md", "APPEND_SYSTEM.md"] do
     if ← (cwd / ".pi" / name).pathExists then return true
-  let home ← ((← IO.getEnv "HOME").filter (! ·.isEmpty)).mapM (canonical ∘ FilePath.mk)
+  let home ← userHome
   let mut current := some cwd
   while let some path := current do
     if some path != home && (← (path / ".agents" / "skills").pathExists) then return true

@@ -373,6 +373,11 @@ def check_resource_commands(directory, env):
         tty.wait("Trust project folder to load its Pi resources?")
         tty.send("this session\r")
         tty.wait("Project resources loaded")
+        tty.send("/trust\r")
+        tty.wait("Trust project folder to load its Pi resources?")
+        tty.send(b"\x1b")
+        frame = tty.wait(lambda: "Trust project folder" not in tty.capture())
+        assert "Project resources disabled" not in frame, "S25 Escape preserves the current session trust"
         tty.send("/skill:fix")
         tty.wait("/skill:fixture-manual")
         tty.send(b"\x15")

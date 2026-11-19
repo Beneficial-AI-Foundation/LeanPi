@@ -121,11 +121,16 @@ def providerAgent (opts : AgentPrint.Args) : IO Agent := do
     resources := some do return (← current.get).resources
     reloadResources := fun decision => do
       let live ← current.get
+      let trust := decision.or (← trustFor live.cwd)
+      let updated ← if live.settings.askToTrust && decision == some true then
+        loadLive { opts with resourceTrust := trust } dir live.cwd catalog live.saved live.awaitingSelection
+      else do
+        let settings ← Settings.load dir live.cwd trust
+        let resources ← Templates.discover dir live.cwd settings
+        pure { live with settings, resources }
       if let some decision := decision then
         trustOverrides.modify fun overrides => (live.cwd, decision) :: overrides.filter (·.1 != live.cwd)
-      let settings ← Settings.load dir live.cwd (← trustFor live.cwd)
-      let resources ← Templates.discover dir live.cwd settings
-      current.set { live with settings, resources }
+      current.set updated
     newSession := do
       let live ← current.get
       current.set (← remember { live with saved := ← newSession live.cwd, awaitingSelection := false })
