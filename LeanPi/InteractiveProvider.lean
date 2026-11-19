@@ -9,6 +9,7 @@ private structure LiveSession where
   saved : Session.State
   cwd : FilePath
   settings : Settings.Config
+  resources : Templates.Catalog
   model : Model
   thinking : String
   awaitingSelection : Bool := false
@@ -18,10 +19,11 @@ private def nameOf (session : Session.State) : String :=
 
 private def loadLive (opts : AgentPrint.Args) (dir cwd : FilePath) (catalog : ModelCatalog)
     (saved : Session.State) (awaitingSelection : Bool := false) : IO LiveSession := do
-  let settings ← Settings.load dir cwd
+  let settings ← Settings.load dir cwd opts.resourceTrust
+  let resources ← Templates.discover dir cwd settings
   let model ← chooseModel opts.provider opts.model settings catalog (Session.selectedModel saved)
   let thinking := model.clamp ((opts.thinking.or ((Session.selectedThinking saved).or settings.defaultThinkingLevel)).getD "medium")
-  return { saved, cwd, settings, model, thinking, awaitingSelection }
+  return { saved, cwd, settings, resources, model, thinking, awaitingSelection }
 
 private def remember (live : LiveSession) : IO LiveSession := do
   let mut saved := live.saved
@@ -66,7 +68,7 @@ def providerAgent (opts : AgentPrint.Args) : IO Agent := do
   let dir ← Settings.agentDir
   let cwd ← IO.currentDir
   let catalog ← loadModels dir
-  let overrideDir ← Settings.sessionDirectory (← Settings.load dir cwd) cwd opts.sessionDir
+  let overrideDir ← Settings.sessionDirectory (← Settings.load dir cwd opts.resourceTrust) cwd opts.sessionDir
   let startupSessionDir := overrideDir.getD (Session.directory dir cwd)
   let createSession (cwd : FilePath) := Session.create cwd (if opts.persist then some startupSessionDir else none)
   let awaitingSelection := opts.resume && opts.session.isNone
@@ -82,6 +84,9 @@ def providerAgent (opts : AgentPrint.Args) : IO Agent := do
   let newSession (cwd : FilePath) := Session.create cwd persist
   let runtimeCwd ← if opts.session.isSome then Tools.absolutePath cwd (str saved.header "cwd") else pure cwd
   let current ← IO.mkRef (← loadLive opts dir runtimeCwd catalog saved awaitingSelection)
+  let trustOverrides ← IO.mkRef ([] : List (FilePath × Bool))
+  let trustFor (cwd : FilePath) : IO (Option Bool) := do
+    return ((← trustOverrides.get).lookup cwd).or opts.resourceTrust
   let queues ← LeanPi.Agent.Queues.create
   let ensure (live : LiveSession) : IO LiveSession := do
     if !live.awaitingSelection then return live
@@ -106,13 +111,21 @@ def providerAgent (opts : AgentPrint.Args) : IO Agent := do
     sessionInfo := do
       let live ← current.get
       let projected ← IO.ofExcept (Session.projected live.saved)
-      let parts ← Prompt.sections dir live.cwd live.settings.tools live.settings.projectTrusted
+      let parts ← Prompt.sections dir live.cwd live.settings.tools live.settings.projectTrusted live.resources.skills
       return {
         id := str live.saved.header "id", name := nameOf live.saved, cwd := some live.cwd
         model := live.model.fullId, thinking := live.thinking, contextWindow := some live.model.contextWindow
         contextTokens := some (contextSize live.saved (Prompt.render parts) projected) }
     messages := do
       return (← IO.ofExcept (Session.projected (← current.get).saved true)).map Prod.snd
+    resources := some do return (← current.get).resources
+    reloadResources := fun decision => do
+      let live ← current.get
+      if let some decision := decision then
+        trustOverrides.modify fun overrides => (live.cwd, decision) :: overrides.filter (·.1 != live.cwd)
+      let settings ← Settings.load dir live.cwd (← trustFor live.cwd)
+      let resources ← Templates.discover dir live.cwd settings
+      current.set { live with settings, resources }
     newSession := do
       let live ← current.get
       current.set (← remember { live with saved := ← newSession live.cwd, awaitingSelection := false })
@@ -131,9 +144,10 @@ def providerAgent (opts : AgentPrint.Args) : IO Agent := do
         let title := if name.isEmpty then (message.map label).getD "Empty session" else name
         { id := path.toString, label := title ++ " · " ++ str saved.header "timestamp" }
     resume := fun path => do
-      let saved ← Session.loadForCwd ⟨path⟩ (← current.get).cwd overrideDir
+      let cwd := (← current.get).cwd
+      let saved ← Session.loadForCwd ⟨path⟩ cwd overrideDir
       let saved := if opts.persist then saved else { saved with path := none }
-      current.set (← loadLive {} dir (← current.get).cwd catalog saved)
+      current.set (← loadLive { resourceTrust := ← trustFor cwd } dir cwd catalog saved)
     tree := do
       let saved := (← current.get).saved
       let mut depths : Std.HashMap String Nat := {}
@@ -153,7 +167,7 @@ def providerAgent (opts : AgentPrint.Args) : IO Agent := do
     navigate := fun id => do
       let live ← current.get
       let saved ← IO.ofExcept (Session.branch live.saved (if id.isEmpty then none else some id))
-      current.set (← loadLive {} dir live.cwd catalog saved live.awaitingSelection)
+      current.set (← loadLive { resourceTrust := ← trustFor live.cwd } dir live.cwd catalog saved live.awaitingSelection)
     forks := do
       let live ← current.get
       return (Session.activeEntries live.saved).reverse.toArray.filterMap fun e =>
@@ -180,7 +194,7 @@ def providerAgent (opts : AgentPrint.Args) : IO Agent := do
       unless result.exitCode == 0 do throw (IO.userError "Could not copy to the clipboard")
     compact := some fun focus emit cancelled => do
       let live ← current.get
-      let parts ← Prompt.sections dir live.cwd live.settings.tools live.settings.projectTrusted
+      let parts ← Prompt.sections dir live.cwd live.settings.tools live.settings.projectTrusted live.resources.skills
       let changed ← compact current live parts (some focus) emit cancelled
       emit (.status (if changed then "Context compacted" else "Nothing to compact"))
     submit := fun prompt emit cancelled => do
@@ -188,7 +202,7 @@ def providerAgent (opts : AgentPrint.Args) : IO Agent := do
       let live ← remember live
       current.set live
       let history ← IO.ofExcept (Session.messages live.saved)
-      let parts ← Prompt.sections dir live.cwd live.settings.tools live.settings.projectTrusted
+      let parts ← Prompt.sections dir live.cwd live.settings.tools live.settings.projectTrusted live.resources.skills
       if let some message ← Prompt.update history parts live.settings.tools then
         current.set { live with saved := ← Session.appendMessage live.saved (.system message) }
       let model := live.model
@@ -200,6 +214,7 @@ def providerAgent (opts : AgentPrint.Args) : IO Agent := do
         provider, providerName := model.provider, cwd := live.cwd, request, cancelled
         shellPath := live.settings.shellPath, shellCommandPrefix := live.settings.shellCommandPrefix
         steeringMode := live.settings.steeringMode, followUpMode := live.settings.followUpMode
+        expandPrompt := live.resources.expand
         prepareMessages := fun _ => do
           unless (← cancelled) || (← compactionFailed.get) do
             try

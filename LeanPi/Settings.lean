@@ -25,20 +25,111 @@ private def readSettings (path : FilePath) : IO Json := do
   unless value.getObj?.isOk do throw (IO.userError s!"Expected settings object in {path}")
   return value
 
-private def projectTrusted (dir cwd : FilePath) (global : Json) : IO Bool := do
-  let trust ← readSettings (dir / "trust.json")
-  let fields ← IO.ofExcept trust.getObj?
-  unless fields.toList.all (fun (_, value) => value.isNull || value.getBool?.isOk) do
-    throw (IO.userError s!"Invalid project trust decisions in {dir / "trust.json"}")
-  let decisions ← (fields.toList.filterMap fun (key, value) =>
-    if (FilePath.mk key).isAbsolute && !key.contains '\x00' then value.getBool?.toOption.map (key, ·)
-    else none).mapM fun (key, value) => return (← Tools.absolutePath "/" key, value)
-  let mut current := some (← (try IO.FS.realPath cwd catch _ => pure cwd))
+private def lockPath (path : FilePath) : FilePath :=
+  ⟨path.toString ++ ".lock"⟩
+
+private def lockTime (path : FilePath) : IO (Option IO.FS.SystemTime) := do
+  try
+    let info ← path.symlinkMetadata
+    return if info.type == .dir then some info.modified else none
+  catch
+    | .noFileOrDirectory .. => return none
+    | error => throw error
+
+private def withConfigLock (path : FilePath) (action : IO α) : IO α := do
+  -- Pi's settings and trust locks are mkdir locks beside the configured pathname.
+  let lock := lockPath path
+  let mut acquired := false
+  for attempt in [:10] do
+    try
+      IO.FS.createDir lock
+      acquired := true
+      break
+    catch
+      | .alreadyExists .. => pure ()
+      | error => throw error
+    if let some time ← lockTime lock then
+      let modified := time.sec * 1000 + Int.ofNat (time.nsec.toNat / 1000000)
+      if modified + 10000 < Int.ofNat (← nowMs) && (← lockTime lock) == some time then
+        try IO.FS.removeDir lock catch
+          | .noFileOrDirectory .. => pure ()
+          | error => throw error
+        continue
+    if attempt < 9 then IO.sleep 20
+  unless acquired do throw (IO.userError s!"Could not lock {path}")
+  let time ← lockTime lock
+  try action finally
+    if time.isSome && (← lockTime lock) == time then IO.FS.removeDir lock
+
+private def readConfig (path : FilePath) : IO Json := do
+  if !(← path.pathExists) && !(← (lockPath path).pathExists) then return Json.mkObj []
+  withConfigLock path (readSettings path)
+
+private partial def configFormat (value : Json) : Std.Format :=
+  match value with
+  | .arr items => block "[" (items.toList.map configFormat) "]"
+  | .obj fields => block "{" (fields.toList.map fun (k, v) =>
+      Std.Format.text (Json.renderString k ++ ": ") ++ configFormat v) "}"
+  | other => .text other.compress
+where
+  block (left : String) (body : List Std.Format) (right : String) : Std.Format :=
+    let fields := Std.Format.joinSep body ("," ++ Std.Format.line)
+    if body.isEmpty then .text (left ++ right)
+    else .text left ++ .nest 2 (.line ++ fields) ++ .line ++ .text right
+
+private def canonical (path : FilePath) : IO FilePath := do
+  let path ← Tools.absolutePath (← IO.currentDir) path.toString
+  try IO.FS.realPath path catch _ => pure path
+
+private def trustKey (key : String) : IO (Option FilePath) := do
+  if !(FilePath.mk key).isAbsolute || key.contains '\x00' then return none
+  return some (← Tools.absolutePath "/" key)
+
+private def trustEntries (path : FilePath) (value : Json) : IO (List (String × Json)) := do
+  let entries := (← IO.ofExcept value.getObj?).toList
+  unless entries.all (fun (_, decision) => decision.isNull || decision.getBool?.isOk) do
+    throw (IO.userError s!"Invalid project trust decisions in {path}")
+  return entries
+
+def setTheme (dir : FilePath) (name : String) : IO Unit := do
+  IO.FS.createDirAll dir
+  let path := dir / "settings.json"
+  withConfigLock path do
+    let current ← readSettings path
+    let updated := current.setObjVal! "theme" (toJson name)
+    FileIO.writeInPlace path.toString (configFormat updated |>.pretty |>.toUTF8) none
+
+def setProjectTrust (dir cwd : FilePath) (trusted : Bool) : IO Unit := do
+  IO.FS.createDirAll dir
+  let path := dir / "trust.json"
+  let cwd ← canonical cwd
+  withConfigLock path do
+    let entries ← trustEntries path (← readSettings path)
+    let entries ← entries.filterM fun (key, _) => return (← trustKey key) != some cwd
+    let updated := Json.mkObj ((cwd.toString, toJson trusted) :: entries)
+    FileIO.writeInPlace path.toString ((configFormat updated |>.pretty) ++ "\n").toUTF8 none
+
+private def storedTrust (dir cwd : FilePath) : IO (Option Bool) := do
+  let path := dir / "trust.json"
+  let entries ← trustEntries path (← readConfig path)
+  let decisions ← entries.filterMapM fun (key, value) => do
+    let some decision := value.getBool?.toOption | return none
+    return (← trustKey key).map (·, decision)
+  let mut current := some cwd
   while let some path := current do
-    if let some decision := decisions.lookup path then return decision
+    if let some decision := decisions.lookup path then return some decision
     current := path.parent.filter (· != path)
-  -- Pi's default is to ask. LeanPi uses persisted decisions and global policy.
-  return (global.getObjValAs? String "defaultProjectTrust").toOption == some "always"
+  return none
+
+private def needsTrust (cwd : FilePath) : IO Bool := do
+  for name in ["settings.json", "mcp.json", "extensions", "skills", "prompts", "themes", "SYSTEM.md", "APPEND_SYSTEM.md"] do
+    if ← (cwd / ".pi" / name).pathExists then return true
+  let home ← ((← IO.getEnv "HOME").filter (! ·.isEmpty)).mapM (canonical ∘ FilePath.mk)
+  let mut current := some cwd
+  while let some path := current do
+    if some path != home && (← (path / ".agents" / "skills").pathExists) then return true
+    current := path.parent.filter (· != path)
+  return false
 
 private def modifier (name : String) : Bool := name.startsWith "+" || name.startsWith "-"
 
@@ -54,7 +145,10 @@ private def applyTools (base entries : Array String) : Array String := Id.run do
   return selected
 
 structure Config where
+  global : Json := Json.mkObj []
+  project : Json := Json.mkObj []
   projectTrusted : Bool := false
+  askToTrust : Bool := false
   sessionDir : Option String := none
   shellPath : Option String := none
   shellCommandPrefix : Option String := none
@@ -66,10 +160,17 @@ structure Config where
   followUpMode : Agent.QueueMode := .oneAtATime
   tools : Array ToolDeclaration := #[]
 
-def load (dir cwd : FilePath) : IO Config := do
-  let global ← readSettings (dir / "settings.json")
-  let startupProject ← (readSettings (cwd / ".pi" / "settings.json")).toBaseIO
-  let trusted ← projectTrusted dir cwd global
+def load (dir cwd : FilePath) (override : Option Bool := none) : IO Config := do
+  let cwd ← canonical cwd
+  let global ← readConfig (dir / "settings.json")
+  let startupProject ← (readConfig (cwd / ".pi" / "settings.json")).toBaseIO
+  let decision ← if override.isSome then pure override else storedTrust dir cwd
+  let decision := decision.or (match (global.getObjValAs? String "defaultProjectTrust").toOption with
+    | some "always" => some true
+    | some "never" => some false
+    | _ => none)
+  let trusted := decision.getD false
+  let askToTrust ← if decision.isNone then needsTrust cwd else pure false
   let project ← if trusted then IO.ofExcept startupProject else pure (Json.mkObj [])
   let setting (key : String) :=
     (project.getObjValAs? String key).toOption.or (global.getObjValAs? String key).toOption
@@ -86,7 +187,10 @@ def load (dir cwd : FilePath) : IO Config := do
     if let .ok entries := layer.getObjValAs? (Array String) "defaultTools" then
       names := applyTools names entries
   return {
+    global
+    project
     projectTrusted := trusted
+    askToTrust
     sessionDir := (startupProject.toOption.bind fun value =>
       (value.getObjValAs? String "sessionDir").toOption).or (global.getObjValAs? String "sessionDir").toOption
     shellPath := ← shellSetting "shellPath"

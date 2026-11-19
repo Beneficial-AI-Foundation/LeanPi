@@ -1,4 +1,5 @@
 import LeanPi.Prompt
+import LeanPi.Templates
 import LeanPi.Session
 import LeanPi.InteractiveModels
 import LeanPi.Terminal
@@ -15,6 +16,8 @@ structure Args where
   model : Option String := none
   provider : Option String := none
   thinking : Option String := none
+  resourceTrust : Option Bool := none
+  theme : Option String := none
   text : List String := []
 
 private def validate (opts : Args) : Except String Args :=
@@ -37,6 +40,11 @@ def arguments : List String → Args → Except String Args
   | "--model" :: model :: rest, opts => arguments rest { opts with model := some model }
   | "--provider" :: provider :: rest, opts => arguments rest { opts with provider := some provider }
   | "--thinking" :: level :: rest, opts => arguments rest { opts with thinking := some level }
+  | "--approve" :: rest, opts | "-a" :: rest, opts =>
+      arguments rest { opts with resourceTrust := some true }
+  | "--no-approve" :: rest, opts | "-na" :: rest, opts =>
+      arguments rest { opts with resourceTrust := some false }
+  | "--use-theme" :: theme :: rest, opts => arguments rest { opts with theme := some theme }
   | "--" :: rest, opts => validate { opts with text := rest.reverse ++ opts.text }
   | arg :: rest, opts => if arg.startsWith "-" then .error s!"Unknown or incomplete option {arg}"
     else arguments rest { opts with text := arg :: opts.text }
@@ -63,14 +71,16 @@ private def loadSession (opts : Args) (dir cwd : FilePath) (overrideDir : Option
 private def execute (opts : Args) : IO UInt32 := do
   let dir ← Settings.agentDir
   let cwd ← IO.Process.getCurrentDir
-  let startup ← Settings.load dir cwd
+  let startup ← Settings.load dir cwd opts.resourceTrust
   let overrideDir ← Settings.sessionDirectory startup cwd opts.sessionDir
   let mut saved ← loadSession opts (overrideDir.getD (Session.directory dir cwd)) cwd overrideDir
   let targetCwd ← if opts.session.isSome then
       Tools.absolutePath cwd ((saved.header.getObjValAs? String "cwd").toOption.getD cwd.toString)
     else pure cwd
-  let settings ← if targetCwd == cwd then pure startup else Settings.load dir targetCwd
+  let settings ← if targetCwd == cwd then pure startup else Settings.load dir targetCwd opts.resourceTrust
   let cwd := targetCwd
+  let resources ← Templates.discover dir cwd settings
+  for warning in resources.warnings do IO.eprintln warning
   let stored := Session.selectedModel saved
   let model ← Interactive.chooseModel opts.provider opts.model settings (← Interactive.loadModels dir) stored
   let some transport := model.transport | throw (IO.userError "Unsupported model API")
@@ -79,7 +89,7 @@ private def execute (opts : Args) : IO UInt32 := do
   unless stored == some (model.provider, model.id) do
     saved ← Session.append saved (Json.mkObj [("type", toJson "model_change"),
       ("provider", toJson model.provider), ("modelId", toJson model.id)])
-  let parts ← Prompt.sections dir cwd settings.tools settings.projectTrusted
+  let parts ← Prompt.sections dir cwd settings.tools settings.projectTrusted resources.skills
   if let some message ← Prompt.update history parts settings.tools then
     saved ← Session.appendMessage saved (.system message)
   let thinking := model.clamp ((opts.thinking.or ((Session.selectedThinking saved).or settings.defaultThinkingLevel)).getD "off")
@@ -101,6 +111,7 @@ private def execute (opts : Args) : IO UInt32 := do
       shellCommandPrefix := settings.shellCommandPrefix
       steeringMode := settings.steeringMode
       followUpMode := settings.followUpMode
+      expandPrompt := resources.expand
       cancelled := Terminal.interrupted } queue (String.intercalate " " opts.text) fun event => do
         match event with
         | .textDelta _ delta _ =>

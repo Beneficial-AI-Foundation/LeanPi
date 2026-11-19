@@ -1,5 +1,6 @@
 import LeanPi.Terminal
 import LeanPi.OAuth
+import LeanPi.Templates
 import LeanPi.Tui.Input
 import LeanPi.Tui.Completion
 import Std.Sync.Mutex
@@ -47,6 +48,8 @@ structure Agent where
   nextPrompt : IO (Option String) := pure none
   clearPending : IO Unit := pure ()
   clipboard : Option (String → IO Unit) := none
+  resources : Option (IO Templates.Catalog) := none
+  reloadResources : Option Bool → IO Unit := fun _ => pure ()
 
 private def commandTable : Array Choice :=
   #[
@@ -55,7 +58,7 @@ private def commandTable : Array Choice :=
     ("/resume", "Resume another session"), ("/tree", "Navigate the session tree"),
     ("/name", "Show or set the session name"), ("/session", "Show session information"),
     ("/settings", "Open settings"), ("/copy", "Copy the last assistant message"),
-    ("/export", "Export the session"), ("/reload", "Reload theme and keybindings"),
+    ("/export", "Export the session"), ("/reload", "Reload skills, prompts, themes and keybindings"),
     ("/quit", "Quit LeanPi"), ("/fork", "Fork a session"), ("/clone", "Clone a session"),
     ("/thinking", "Set the thinking level"), ("/compact", "Compact the context"),
     ("/scoped-models", "Configure model cycling"), ("/import", "Import a session"),
@@ -66,7 +69,8 @@ private def commandTable : Array Choice :=
   ].map fun (id, description) => { id, label := id ++ "  " ++ description }
 
 private inductive OverlayKind where
-  | model | resume | tree | fork | thinking | settings | theme | help | info
+  | model | resume | tree | fork | thinking | settings | theme | lightTheme
+  | darkTheme (light : String) | trust | help | info
   deriving BEq
 
 private structure Overlay where
@@ -79,6 +83,7 @@ private inductive Pending where
 
 private structure State where
   config : Config
+  resources : Templates.Catalog
   cwd : System.FilePath
   info : SessionInfo
   columns : Nat := 80
@@ -97,6 +102,7 @@ private structure State where
   lastEscape : Option Nat := none
   quit : Bool := false
   login : Bool := false
+  initialPrompt : String := ""
 
 private def push (queue : Std.Mutex (Array Pending)) (event : Pending) : BaseIO Unit :=
   queue.atomically (modify (·.push event))
@@ -161,6 +167,38 @@ private def showMenu (state : State) (kind : OverlayKind) (title : String)
 private def choices (options : Array String) : Array Choice :=
   options.map fun id => { id, label := id }
 
+private def resourcesFor (agent : Agent) (cwd : System.FilePath) (trust : Option Bool := none) :
+    IO Templates.Catalog :=
+  agent.resources.getD (do
+    let dir ← Settings.agentDir
+    Templates.discover dir cwd (← Settings.load dir cwd trust))
+
+private def trustMenu (state : State) : State :=
+  showMenu state .trust "Trust project folder to load its Pi resources?" #[
+    { id := "yes", label := "Trust" },
+    { id := "session", label := "Trust (this session only)" },
+    { id := "no", label := "Do not trust" }] "" "no"
+
+private def commands (state : State) : Array Choice := Id.run do
+  let mut commands := commandTable
+  if (state.resources.paths.setting "enableSkillCommands").getD true then
+    commands := commands ++ state.resources.skills.map fun skill =>
+      let id := "/skill:" ++ skill.name
+      { id, label := id ++ "  " ++ skill.description }
+  for template in state.resources.templates do
+    let id := "/" ++ template.name
+    unless commands.any (·.id == id) do
+      let hint := if template.hint.isEmpty then "" else " " ++ template.hint
+      commands := commands.push { id, label := id ++ hint ++ "  " ++ template.description }
+  return commands
+
+private def resourceDiagnostics (state : State) : State :=
+  let warnings := state.resources.warnings ++ state.config.warnings
+  if warnings.isEmpty then { state with status := "Configuration reloaded" }
+  else
+    let lines := warnings.flatMap fun warning => (warning.splitOn "\n").toArray.filter (!·.isEmpty)
+    showMenu { state with status := "Configuration reloaded with warnings" } .info "Resource warnings" (choices lines)
+
 private def modelMenu (agent : Agent) (state : State) (query : String := "") : IO State := do
   let models ← agent.models
   return showMenu state .model "Select model" (choices models) query state.info.model
@@ -172,9 +210,13 @@ private def settingsMenu (state : State) : State :=
 
 private def updateSession (agent : Agent) (state : State) : IO State := do
   let info ← agent.sessionInfo
-  return { state with
-    info, cwd := info.cwd.getD state.cwd
+  let cwd := info.cwd.getD state.cwd
+  let resources ← resourcesFor agent cwd
+  let config ← if cwd == state.cwd then pure state.config else loadConfig resources.paths
+  let updated := { state with
+    info, cwd, resources, config
     transcript := Transcript.ofMessages (← agent.messages), scroll := 0 }
+  return if resources.paths.askToTrust then trustMenu updated else updated
 
 private def sessionLines (state : State) : Array String :=
   let (tokens, cost, _) := state.transcript.used
@@ -217,11 +259,11 @@ private def command (agent : Agent) (work : Work) (stdout : IO.FS.Stream) (state
   let cmd : String := (text.takeWhile (fun c : Char => !c.isWhitespace)).toString
   let args : String := (text.drop cmd.length).trimAscii.toString
   if state.running && #["/new", "/resume", "/tree", "/model", "/name", "/fork", "/thinking",
-      "/compact", "/login", "/logout"].contains cmd then
+      "/compact", "/login", "/logout", "/reload", "/trust"].contains cmd then
     return { state with status := "Wait for the current request or press Escape to abort" }
   match cmd with
   | "/quit" => return { state with quit := true }
-  | "/help" => return showMenu state .help "Commands" commandTable
+  | "/help" => return showMenu state .help "Commands" (commands state)
   | "/hotkeys" =>
     let keys := state.config.bindings.filterMap fun (id, keys) =>
       if keys.isEmpty then none else some (id ++ "  " ++ String.intercalate ", " keys.toList)
@@ -264,14 +306,23 @@ private def command (agent : Agent) (work : Work) (stdout : IO.FS.Stream) (state
       return { state with status := "Signed out of OpenAI Codex" }
     catch e => return { state with status := e.toString }
   | "/reload" =>
-    let config ← loadConfig
-    return { state with config, status := if config.warning.isEmpty then "Configuration reloaded" else config.warning }
+    agent.reloadResources none
+    let resources ← resourcesFor agent state.cwd
+    let config ← loadConfig resources.paths
+    return resourceDiagnostics { state with config, resources }
+  | "/trust" => return trustMenu state
   | _ =>
     let status := if commandTable.any (·.id == cmd) then cmd ++ " is unavailable"
       else "Unknown command · " ++ cmd
     return { state with status }
 
-private def useChoice (agent : Agent) (state : State) (kind : OverlayKind) (choice : Choice) : IO State := do
+private def selectTheme (state : State) (name : String) : IO State := do
+  let palette ← loadTheme state.config.themes name
+  saveTheme state.config.dir name
+  return settingsMenu { state with config.theme := name, config.palette := palette }
+
+private def useChoice (agent : Agent) (work : Work) (state : State) (kind : OverlayKind)
+    (choice : Choice) : IO State := do
   let state := { state with overlay := none }
   match kind with
   | .model => switchModel agent state choice.id
@@ -287,11 +338,32 @@ private def useChoice (agent : Agent) (state : State) (kind : OverlayKind) (choi
     updateSession agent { state with editor := state.editor.clear.insert prompt, status := "Forked to new session" }
   | .settings =>
     if choice.id == "theme" then
-      return showMenu state .theme "Theme" (choices (← themeNames state.config.dir))
+      let names := themeNames state.config.themes
+      let automatic : Choice := { id := "/", label := "Automatic (choose light and dark themes)" }
+      let selected := if state.config.theme.contains '/' then "/" else state.config.theme
+      return showMenu state .theme "Theme" ((choices names).push automatic) "" selected
     return settingsMenu { state with config.hideThinking := !state.config.hideThinking }
   | .theme =>
-    let palette ← loadTheme state.config.dir choice.id
-    return settingsMenu { state with config.theme := choice.id, config.palette := palette }
+    if choice.id == "/" then
+      return showMenu state .lightTheme "Light appearance theme" (choices (themeNames state.config.themes)) "" "light"
+    selectTheme state choice.id
+  | .lightTheme =>
+    return showMenu state (.darkTheme choice.id) "Dark appearance theme"
+      (choices (themeNames state.config.themes)) "" "dark"
+  | .darkTheme day => selectTheme state (day ++ "/" ++ choice.id)
+  | .trust =>
+    let trusted := choice.id == "yes" || choice.id == "session"
+    if choice.id == "yes" || choice.id == "no" then
+      let paths := state.resources.paths
+      Settings.setProjectTrust paths.dir paths.cwd trusted
+    agent.reloadResources (some trusted)
+    let resources ← resourcesFor agent state.cwd (some trusted)
+    let config ← loadConfig resources.paths
+    let updated := resourceDiagnostics { state with config, resources, initialPrompt := "" }
+    let updated := { updated with status := if trusted then "Project resources loaded" else "Project resources disabled" }
+    if state.initialPrompt.isEmpty then return updated
+    start work (agent.submit state.initialPrompt)
+    return { updated with running := true }
   | .help => return { state with editor := state.editor.insert (choice.id ++ " ") }
   | .info => return state
 
@@ -309,7 +381,7 @@ private def queryAppend (menu : Menu) (name text : String) : Menu :=
   else menu
 
 private def refreshCompletion (state : State) : IO State :=
-  return { state with completion := ← complete state.editor state.cwd commandTable }
+  return { state with completion := ← complete state.editor state.cwd (commands state) }
 
 private def handleKey (agent : Agent) (work : Work)
     (stdout : IO.FS.Stream) (state : State) (key : Input.Key) : IO State := do
@@ -324,9 +396,11 @@ private def handleKey (agent : Agent) (work : Work)
     | _ => return state
   let binding := binding name
   if let some overlay := state.overlay then
-    if binding "tui.select.cancel" then return { state with overlay := none }
+    if binding "tui.select.cancel" then
+      if overlay.kind == .trust then return ← useChoice agent work state .trust { id := "skip", label := "" }
+      return { state with overlay := none }
     if binding "tui.select.confirm" then
-      if let some choice := overlay.menu.current then return ← useChoice agent state overlay.kind choice
+      if let some choice := overlay.menu.current then return ← useChoice agent work state overlay.kind choice
       return state
     let menu := (selectKey state overlay.menu name).getD (queryAppend overlay.menu name text)
     return { state with overlay := some { overlay with menu } }
@@ -334,7 +408,7 @@ private def handleKey (agent : Agent) (work : Work)
     if binding "tui.select.cancel" && !binding "app.clear" then return { state with completion := none }
     if let some menu := selectKey state completion.menu name then
       return { state with completion := some { completion with menu } }
-    let exact := commandTable.any (·.id == state.editor.value)
+    let exact := (commands state).any (·.id == state.editor.value)
     let confirm := binding "tui.select.confirm" && (completion.file || !exact || completion.menu.selected != 0)
     if (binding "tui.input.tab" || confirm) then
       if let some choice := completion.menu.current then
@@ -394,7 +468,8 @@ private def handleKey (agent : Agent) (work : Work)
   if (binding "tui.input.submit" || followUp) && state.editor.jump.isNone then
     let prompt := state.editor.value.trimAscii.toString
     if prompt.isEmpty then return state
-    if prompt.startsWith "/" then
+    let first := (prompt.takeWhile (fun c : Char => !c.isWhitespace)).toString
+    if commandTable.any (·.id == first) then
       let state := { state with editor := state.editor.submitted prompt, completion := none, status := "" }
       return ← command agent work stdout state prompt
     let cleared := { state with editor := state.editor.submitted prompt, completion := none, scroll := 0 }
@@ -406,7 +481,7 @@ private def handleKey (agent : Agent) (work : Work)
     start work (agent.submit prompt)
     return { cleared with status := "", running := true }
   if binding "tui.input.tab" then
-    if let some completion ← complete state.editor state.cwd commandTable then
+    if let some completion ← complete state.editor state.cwd (commands state) then
       return { state with completion := some completion }
   let editor := state.editor.key (state.columns - 3) state.config.bindings name text
   if editor.text == state.editor.text && editor.cursor == state.editor.cursor then return { state with editor }
@@ -438,6 +513,7 @@ private def runScreen (agent : Agent) (initial : State) (work : Work)
   let mut state := initial
   let mut input : Input.State := .normal
   let mut previous := none
+  let mut watched : Option (System.FilePath × IO.FS.SystemTime) := none
   let started ← IO.monoMsNow
   let mut lastSize := started
   let mut kitty := false
@@ -447,7 +523,17 @@ private def runScreen (agent : Agent) (initial : State) (work : Work)
     if ← Terminal.interrupted then return (130, state)
     let now ← IO.monoMsNow
     let force := now - lastSize >= 250
-    if force then lastSize := now
+    if force then
+      lastSize := now
+      let current ← watchedTheme state.config.dir state.config.themes state.config.theme
+      let stamp := current.map fun (theme, time) => (theme.path, time)
+      if stamp != watched then
+        watched := stamp
+        if let some (theme, _) := current then
+          if let some refreshed ← refreshTheme theme then
+            let themes := state.config.themes.map fun item => if item.name == theme.name then refreshed else item
+            state := { state with config := { state.config with themes, palette := refreshed.palette } }
+            dirty := true
     if let some (columns, rows) ← Input.size force then
       if columns != state.columns || rows != state.rows then
         state := { state with columns, rows }
@@ -489,10 +575,13 @@ private def runScreen (agent : Agent) (initial : State) (work : Work)
         if state.quit || state.login then break
   return (0, state)
 
-def run (agent : Agent) (resume : Bool := false) (prompt : String := "") : IO UInt32 := do
-  let config ← loadConfig
+def run (agent : Agent) (resume : Bool := false) (prompt : String := "")
+    (initialTheme : Option String := none) : IO UInt32 := do
   let info ← agent.sessionInfo
   let cwd ← info.cwd.elim IO.currentDir pure
+  let resources ← resourcesFor agent cwd
+  let config ← loadConfig resources.paths initialTheme
+  for warning in resources.warnings ++ config.warnings do IO.eprintln (Renderer.plain warning)
   let transcript := Transcript.ofMessages (← agent.messages)
   let work : Work := { queue := ← Std.Mutex.new #[], cancelled := ← Std.Mutex.new false, task := ← IO.mkRef none }
   let withWork (action : IO.FS.Stream → (Bool → IO Unit) → IO (UInt32 × State)) :=
@@ -504,9 +593,12 @@ def run (agent : Agent) (resume : Bool := false) (prompt : String := "") : IO UI
         if let some task ← work.task.swap none then
           let _ ← IO.wait task
   let mut result ← withWork fun stdout keyboard => do
-    let state : State := { config, cwd, info, transcript, status := config.warning }
+    let warnings := resources.warnings ++ config.warnings
+    let status := (warnings[0]?.getD "").splitOn "\n" |>.head!
+    let state : State := { config, resources, cwd, info, transcript, status }
     let state ← if resume then pure (showMenu { state with editor := state.editor.insert prompt } .resume
         "Resume session" (← agent.sessions))
+      else if resources.paths.askToTrust then pure (trustMenu { state with initialPrompt := prompt })
       else if prompt.isEmpty then pure state else do
         start work (agent.submit prompt)
         pure { state with running := true }

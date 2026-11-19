@@ -159,12 +159,27 @@ class Mock(http.server.BaseHTTPRequestHandler):
             assert "tools" not in body and "<conversation>" in body["input"][0]["content"][0]["text"]
             self.send_sse(reply_sse(" summary checkpoint"))
             return
-        assert body["instructions"].startswith("You are a coding assistant running inside pi") or (
-            "Fixture system prompt" in body["instructions"]
-        )
         assert body["store"] is False and body["stream"] is True
         prompts = [entry["content"][0]["text"] for entry in body["input"] if entry.get("role") == "user"]
         prompt = prompts[0]
+        if prompt.startswith('<skill name="fixture-manual" '):
+            instructions = body["instructions"]
+            assert instructions.startswith("Fixture trusted resource system")
+            assert [tool["name"] for tool in body["tools"]] == ["read"]
+            assert "<name>fixture-visible</name>" in instructions and "Find &lt;fixtures&gt;." in instructions
+            assert "fixture-manual" not in instructions and "Fixture skill instructions" not in instructions
+            assert prompt.startswith('<skill name="fixture-manual" location="')
+            assert "/.pi/skills/fixture-manual/SKILL.md\">\nReferences are relative to " in prompt
+            assert prompt.endswith("\n\nFixture skill instructions.\n</skill>\n\ninspect demo.txt")
+            if len(prompts) == 1:
+                self.send_sse(reply_sse(" skill received"))
+            else:
+                assert prompts == [prompt, "Review API shape. Remaining: edge cases. Missing: default."]
+                self.send_sse(reply_sse(" template received"))
+            return
+        assert body["instructions"].startswith("You are a coding assistant running inside pi") or (
+            "Fixture system prompt" in body["instructions"]
+        )
         assert [tool["name"] for tool in body["tools"]] == ["read", "bash", "edit", "write"]
         if "summary checkpoint" in prompt and any(e.get("output") == "auto tool data\n" for e in body["input"]):
             assert any(e.get("type") == "function_call" and e.get("name") == "read" for e in body["input"])
@@ -299,12 +314,12 @@ def read_until(master, expected):
 
 
 @contextmanager
-def interactive_terminal(args, cwd, env):
+def interactive_terminal(args, cwd, env, columns=112):
     Terminal = runpy.run_path("tests/tui.py")["Terminal"]
     master, slave = pty.openpty()
     try:
         tty = Terminal(master, slave)
-        tty.resize(112, 36)
+        tty.resize(columns, 36)
         initial = termios.tcgetattr(slave)
         with subprocess.Popen([BIN / "leanpi", *args], cwd=cwd, env=env, stdin=slave, stdout=slave, stderr=slave) as child:
             try:
@@ -336,6 +351,51 @@ def show_screen(title, frame, project):
     print("\n".join(line.replace(str(project), "<fixture cwd>") for line in frame.splitlines() if line), flush=True)
 
 
+def check_resource_commands(directory, env):
+    project = Path(directory).resolve() / "resource-commands"
+    pi = project / ".pi"
+    for name, header, body in (
+        ("fixture-manual", "description: Manual only\ndisable-model-invocation: true", "Fixture skill instructions."),
+        ("fixture-visible", "description: Find <fixtures>.", "Visible instructions remain lazy."),
+    ):
+        skill = pi / "skills" / name / "SKILL.md"
+        skill.parent.mkdir(parents=True)
+        skill.write_text(f"---\nname: {name}\n{header}\n---\n{body}\n")
+    (pi / "prompts").mkdir()
+    (pi / "prompts" / "fixture-review.md").write_text(
+        '---\ndescription: Review a fixture\nargument-hint: "<focus>"\n---\n'
+        'Review $1. Remaining: ${@:2}. Missing: ${3:-default}.\n'
+    )
+    settings = pi / "settings.json"
+    (pi / "SYSTEM.md").write_text("Fixture trusted resource system\n")
+    settings.write_text('{"defaultTools":["read"]}')
+    with interactive_terminal(["--no-session"], project, env, columns=220) as tty:
+        tty.wait("Trust project folder to load its Pi resources?")
+        tty.send("this session\r")
+        tty.wait("Project resources loaded")
+        tty.send("/skill:fix")
+        tty.wait("/skill:fixture-manual")
+        tty.send(b"\x15")
+        settings.write_text('{"defaultTools":["read"],"enableSkillCommands":false}')
+        tty.send("/reload\r")
+        tty.wait("Configuration reloaded")
+        tty.send("/skill:fix")
+        editor = tty.wait("› /skill:fix")
+        assert "/skill:fixture-manual" not in editor, editor
+        tty.send(b"\x15")
+        tty.send("/skill:fixture-manual inspect demo.txt\r")
+        frame = tty.wait("Hi skill received")
+        assert "Fixture skill instructions." in frame and "inspect demo.txt" in frame, frame
+        show_screen("Real TUI expanded /skill:fixture-manual", frame, project)
+
+        tty.send("/fixture-rev")
+        tty.wait("/fixture-review <focus>  Review a fixture")
+        tty.send(b'\t"API shape" "edge cases"\r')
+        frame = tty.wait("Hi template received")
+        assert "Review API shape. Remaining: edge cases. Missing: default." in frame, frame
+        show_screen("Real TUI expanded /fixture-review", frame, project)
+
+
 def check_interactive(directory, env):
     env = {key: value for key, value in env.items() if key != "LEANPI_TEST_TUI"}
     bin_dir = Path(directory) / "bin"
@@ -353,7 +413,9 @@ def check_interactive(directory, env):
     (project / ".pi" / "settings.json").write_text(json.dumps({
         "defaultProvider": "openai-codex", "defaultModel": "gpt-6.1-sol", "defaultThinkingLevel": "high",
     }))
-    (Path(directory) / "trust.json").write_text(json.dumps({str(Path(directory).resolve()): True}))
+    (Path(directory) / "trust.json").write_text(json.dumps({
+        str(project): True, str(Path(directory).resolve() / "auto"): True,
+    }))
     session_dir = Path(directory) / "sessions" / ("--" + str(project)[1:].replace("/", "-") + "--")
     with interactive_terminal([], project, env) as tty:
         tty.wait("thinking high")
@@ -496,6 +558,7 @@ def check_interactive(directory, env):
         tty.send("check compatibility\r")
         tty.wait("Compatibility passed")
     print("Registry OpenAI Responses transport and custom models.json endpoint passed", flush=True)
+    check_resource_commands(directory, env)
 
 
 def run_mock(interactive=False):
@@ -517,6 +580,7 @@ def run_mock(interactive=False):
             env = {
                 **{key: value for key, value in os.environ.items() if key != "LEANPI_TEST_OAUTH_PORT"},
                 "PI_CODING_AGENT_DIR": directory,
+                "HOME": directory,
                 "LEANPI_TEST_PORT": port,
                 "LEANPI_FIXTURE_VALUE": "value",
                 "NO_PROXY": "127.0.0.1",

@@ -28,6 +28,39 @@ def wait_for(predicate):
         time.sleep(0.01)
 
 
+def settings_writes(root, env):
+    agent = Path(env["PI_CODING_AGENT_DIR"])
+    settings = agent / "settings.json"
+    target = root / "theme-target.json"
+    target.write_text('{"keep":{"nested":[1,2]}}')
+    target.chmod(0o640)
+    original_inode = target.stat().st_ino
+    settings.symlink_to(target)
+    lock = settings.with_suffix(".json.lock")
+    target_lock = target.with_suffix(".json.lock")
+    target_lock.mkdir()
+    lock.mkdir()
+    concurrent = {"keep": {"nested": [1, 2]}, "concurrent": {"keep": True}}
+    with subprocess.Popen([BIN / "leanpi-resource-tests", "save-theme", agent, "dark"], cwd=root, env=env,
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as lean:
+        try:
+            assert select.select([lean.stdout], [], [], 5)[0] and lean.stdout.readline() == "ready\n"
+            time.sleep(0.07)
+            assert lean.poll() is None, "LeanPi waits for Pi's lexical settings.json.lock"
+            target.write_text(json.dumps(concurrent))  # Pi writes in place while holding this lock.
+            lock.rmdir()
+            _, stderr = lean.communicate(timeout=5)
+            assert lean.returncode == 0, stderr
+        finally:
+            if lean.poll() is None:
+                lean.kill()
+    assert settings.is_symlink() and target.stat().st_ino == original_inode
+    assert stat.S_IMODE(target.stat().st_mode) == 0o640 and not lock.exists() and target_lock.is_dir()
+    assert target.read_text() == json.dumps({**concurrent, "theme": "dark"}, indent=2, sort_keys=True)
+    settings.unlink()
+    print("Theme write interoperates with Pi's lock and preserves the symlink and concurrent keys", flush=True)
+
+
 def file_limit(size):
     def configure():
         signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
@@ -404,5 +437,6 @@ if __name__ == "__main__":
                if key not in {"LEANPI_TEST_PORT", "LEANPI_TEST_TUI", "LEANPI_TEST_OAUTH_PORT",
                               "PI_CODING_AGENT_SESSION_DIR"}}
         env["PI_CODING_AGENT_DIR"] = str(agent)
+        settings_writes(root, env)
         filesystem(project, env)
         provider_and_sessions(root, project, env)
