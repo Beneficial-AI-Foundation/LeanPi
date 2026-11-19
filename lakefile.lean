@@ -16,7 +16,15 @@ extern_lib libleanpishim pkg := do
   let o ← shim.o.fetch
   buildStaticLib (pkg.staticLibDir / nameToStaticLib "leanpishim") #[o]
 
+private def curlLinkArgs : Array String :=
+  #["-L/Library/Developer/CommandLineTools/SDKs/MacOSX26.5.sdk/usr/lib", "-lcurl"]
+
 @[default_target]
 lean_exe leanpi where
   root := `Main
-  moreLinkArgs := #["-L/Library/Developer/CommandLineTools/SDKs/MacOSX26.5.sdk/usr/lib", "-lcurl"]
+  moreLinkArgs := curlLinkArgs
+
+lean_exe «leanpi-tests» where
+  srcDir := "tests"
+  root := `Tests
+  moreLinkArgs := curlLinkArgs
