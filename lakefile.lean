@@ -1,0 +1,22 @@
+import Lake
+open Lake DSL
+
+package LeanPi
+
+lean_lib LeanPi
+
+target shim.o pkg : System.FilePath := do
+  let src ← inputTextFile <| pkg.dir / "c" / "shim.c"
+  let o := pkg.buildDir / "c" / "shim.o"
+  let sdk := "/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk"
+  let inc := (← getLeanIncludeDir).toString
+  buildO o src #["-I", inc, "-I", sdk ++ "/usr/include", "-fPIC"] #[] "clang"
+
+extern_lib libleanpishim pkg := do
+  let o ← shim.o.fetch
+  buildStaticLib (pkg.staticLibDir / nameToStaticLib "leanpishim") #[o]
+
+@[default_target]
+lean_exe leanpi where
+  root := `Main
+  moreLinkArgs := #["-L/Library/Developer/CommandLineTools/SDKs/MacOSX26.5.sdk/usr/lib", "-lcurl"]
