@@ -10,4 +10,10 @@ abbrev FileIdentity := Identity.type
 @[extern "leanpi_replace_file"] opaque replace (path : @& String) (content : @& ByteArray)
     (original : @& Option (FileIdentity × ByteArray)) : IO Unit
 
+@[extern "leanpi_create_session"] opaque createSession (path : @& String) (content : @& ByteArray) :
+    IO FileIdentity
+
+@[extern "leanpi_append_session"] opaque appendSession (path : @& String) (identity : @& FileIdentity)
+    (record header : @& ByteArray) (unterminatedSize : @& Option Nat) : IO Unit
+
 end LeanPi.FileIO

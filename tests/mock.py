@@ -421,7 +421,7 @@ def check_interactive(directory, env):
 
     entries = read_entries(first)
     branches = [read_entries(path) for path in session_dir.glob("*.jsonl") if path != first]
-    assert len(branches) == 2 and any(branch[0].get("parentSession") == str(first) for branch in branches)
+    assert len(branches) == 1 and branches[0][0].get("parentSession") == str(first)
     ids = {entry["id"] for entry in entries[1:]}
     assert entries[0]["version"] == 3 and entries[0]["cwd"] == str(project)
     assert all(e["parentId"] is None or e["parentId"] in ids for e in entries[1:])

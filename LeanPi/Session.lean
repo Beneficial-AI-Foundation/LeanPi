@@ -1,4 +1,5 @@
 import LeanPi.Types
+import LeanPi.FileIO
 import Std.Time.Format
 import Std.Data.HashMap
 
@@ -40,7 +41,10 @@ structure State where
   header : Json
   entries : Array Json := #[]
   private byId : Std.HashMap String Json := {}
-  private needsNewline : Bool := false
+  private identity : Option FileIO.FileIdentity := none
+  private headerPrefix : ByteArray := ByteArray.empty
+  private unterminatedSize : Option Nat := none
+  private importDir : Option FilePath := none
   leaf : Option String := none
 
 private def insert (session : State) (entry : Json) : Except String State := do
@@ -61,28 +65,68 @@ def create (cwd : FilePath) (dir : Option FilePath := none) : IO State := do
   let header := Json.mkObj [("type", toJson "session"), ("version", toJson (3 : Nat)),
     ("id", toJson id), ("timestamp", toJson timestamp), ("cwd", toJson cwd.toString)]
   let path := dir.map fun dir => dir / s!"{(timestamp.replace ":" "-").replace "." "-"}_{id}.jsonl"
-  if let some path := path then
-    if let some dir := path.parent then IO.FS.createDirAll dir
-    IO.FS.writeFile path (header.compress ++ "\n")
   return { path, header }
 
-def parse (data : String) (path : Option FilePath := none) : Except String State := do
-  let data := if data.startsWith (String.singleton (Char.ofNat 0xfeff)) then (data.drop 1).toString else data
-  let header :: rest := (data.splitOn "\n").filter (! ·.trimAscii.isEmpty) | throw "Empty session"
-  let header ← Json.parse header
-  unless str header "type" == "session" && header.getObjValAs? Nat "version" matches .ok 3 do
-    throw "Expected a Pi v3 session header"
+private def withoutBom (line : String) : String :=
+  (line.dropPrefix (String.singleton (Char.ofNat 0xfeff))).toString
+
+private def headerParts (data : String) : Except String (Json × List String × String) := do
+  let lines := data.splitOn "\n"
+  let blank := lines.takeWhile (· |> withoutBom |> String.trimAscii |>.isEmpty)
+  let line :: rest := lines.drop blank.length | throw "Empty session"
+  let header ← Json.parse (withoutBom line)
+  unless str header "type" == "session" do throw "Expected a Pi session header"
   let _ ← header.getObjValAs? String "id"
+  return (header, rest, String.intercalate "\n" (blank ++ [line]))
+
+private def decode (data : String) : Except String (Json × List String × String) := do
+  let (header, rest, rawHeader) ← headerParts data
   let _ ← header.getObjValAs? String "timestamp"
   let _ ← header.getObjValAs? String "cwd"
-  rest.foldlM (fun session line => Json.parse line >>= insert session)
-    { path, header, needsNewline := !data.endsWith "\n" }
+  return (header, rest.filter (! ·.trimAscii.isEmpty), rawHeader)
 
-def load (path : FilePath) : IO State := do
-  let handle ← IO.FS.Handle.mk path .read
-  handle.lock (exclusive := false)
-  try IO.ofExcept (parse (← handle.readToEnd) (some path))
-  finally handle.unlock
+def parse (data : String) (path : Option FilePath := none) : Except String State := do
+  let (header, rest, _) ← decode data
+  unless header.getObjValAs? Nat "version" matches .ok 3 do throw "Expected a Pi v3 session header"
+  rest.foldlM (fun session line => Json.parse line >>= insert session) { path, header }
+
+private def migrate (header : Json) (version : Nat) (lines : List String) : Except String State := do
+  let entries ← lines.toArray.mapM Json.parse
+  let id (index : Nat) := s!"legacy-{index}"
+  let mut result : State := { path := none, header := header.setObjVal! "version" (toJson (3 : Nat)) }
+  for i in [:entries.size] do
+    let mut entry := entries[i]!
+    let _ ← entry.getObj?
+    if version == 1 then
+      entry := (entry.setObjVal! "id" (toJson (id (i + 1)))).setObjVal! "parentId"
+        (if i == 0 then .null else toJson (id i))
+      if str entry "type" == "compaction" then
+        if let .ok index := entry.getObjValAs? Nat "firstKeptEntryIndex" then
+          if index > 0 && index <= entries.size then
+            entry := entry.setObjVal! "firstKeptEntryId" (toJson (id index))
+    if str entry "type" == "message" && str (get entry "message") "role" == "hookMessage" then
+      entry := entry.setObjVal! "message" ((get entry "message").setObjVal! "role" (toJson "custom"))
+    result ← insert result entry
+  return result
+
+def load (path : FilePath) (importDir : Option FilePath := none) : IO State := do
+  let (identity, bytes) ← FileIO.readRegular path.toString
+  let parsed : Except String State := do
+    let some data := String.fromUTF8? bytes | throw "Invalid UTF-8"
+    let (header, lines, headerPrefix) ← decode data
+    let version ← if (get header "version").isNull then pure 1 else header.getObjValAs? Nat "version"
+    if version == 1 || version == 2 then
+      let result ← migrate header version lines
+      return { result with path := some path, importDir := some (importDir.or path.parent |>.getD ".") }
+    unless version == 3 do throw s!"Unsupported session version {version}"
+    let result ← lines.foldlM (fun session line => Json.parse line >>= insert session) { path := some path, header }
+    return { result with
+      identity := some identity
+      headerPrefix := headerPrefix.toUTF8
+      unterminatedSize := if data.endsWith "\n" then none else some bytes.size }
+  match parsed with
+  | .ok result => return result
+  | .error error => throw (IO.userError s!"Cannot load session {path}: {error}")
 
 def serialize (session : State) : String :=
   String.join ((session.entries.toList.map (fun e => e.compress ++ "\n")).cons (session.header.compress ++ "\n"))
@@ -99,32 +143,51 @@ def recentPaths (dir : FilePath) : IO (Array FilePath) := do
           candidates := candidates.push (info.modified, item.path)
   return (candidates.qsort (fun a b => compare a.1 b.1 == .gt)).map Prod.snd
 
-def latest (dir : FilePath) (cwd : FilePath) : IO (Option State) := do
+def latest (dir cwd : FilePath) (shared : Bool := true) : IO (Option State) := do
   for path in ← recentPaths dir do
-    if let some session ← (try some <$> load path catch _ => pure none) then
-      if str session.header "cwd" == cwd.toString then return some session
+    let header ← try
+      let handle ← IO.FS.Handle.mk path .read
+      let mut line ← handle.getLine
+      while !(line.isEmpty) && (withoutBom line).trimAscii.isEmpty do line ← handle.getLine
+      pure ((headerParts line).toOption.map Prod.fst)
+    catch _ => pure none
+    if header.any (fun h => !shared || str h "cwd" == cwd.toString) then
+      return some (← load path (some dir))
   return none
 
 def branch (session : State) (entry : Option String) : Except String State :=
   if entry.any (!session.byId.contains ·) then .error "Unknown session entry"
   else .ok { session with leaf := entry }
 
+private def persistNew (session : State) : IO State := do
+  let some path := session.path | return session
+  unless session.entries.any (fun e => str e "type" == "message" &&
+    ["user", "assistant"].contains (str (get e "message") "role")) do return session
+  if let some dir := path.parent then IO.FS.createDirAll dir
+  let identity ← FileIO.createSession path.toString (serialize session).toUTF8
+  return { session with identity := some identity, headerPrefix := session.header.compress.toUTF8 }
+
 def append (session : State) (payload : Json) : IO State := do
+  let mut session := session
+  if let some source := session.path then
+    if let some dir := session.importDir then
+      let target ← create ⟨str session.header "cwd"⟩ (some dir)
+      session := { session with
+        path := target.path
+        importDir := none
+        header := target.header.setObjVal! "parentSession" (toJson source.toString) }
   let fields ← IO.ofExcept payload.getObj?
   let mut id := hex (← IO.getRandomBytes 4)
   while session.byId.contains id do id ← uuid
   let entry := Json.mkObj (fields.toList ++ [("id", toJson id), ("parentId", toJson session.leaf),
     ("timestamp", toJson (← isoTime))])
-  let session ← IO.ofExcept (insert session entry)
-  if let some path := session.path then
-    let handle ← IO.FS.Handle.mk path .append
-    handle.lock
-    try
-      let separator := if session.needsNewline then "\n" else ""
-      handle.putStr (separator ++ entry.compress ++ "\n")
-      handle.flush
-    finally handle.unlock
-  return { session with needsNewline := false }
+  session ← IO.ofExcept (insert session entry)
+  if let (some path, some identity) := (session.path, session.identity) then
+    let separator := if session.unterminatedSize.isSome then "\n" else ""
+    FileIO.appendSession path.toString identity (separator ++ entry.compress ++ "\n").toUTF8
+      session.headerPrefix session.unterminatedSize
+    return { session with unterminatedSize := none }
+  persistNew session
 
 def appendMessage (session : State) (message : Message) : IO State :=
   append session (Json.mkObj [("type", toJson "message"), ("message", toJson message)])
@@ -138,9 +201,19 @@ def activeEntries (session : State) : List Json := Id.run do
     next := (entry.getObjValAs? (Option String) "parentId").toOption.join
   return entries
 
-def selectedModel (session : State) : Option (String × String) := do
-  let entry ← (activeEntries session).reverse.find? (fun e => str e "type" == "model_change")
-  return (str entry "provider", str entry "modelId")
+def selectedModel (session : State) : Option (String × String) :=
+  (activeEntries session).reverse.findSome? fun entry =>
+    let msg := get entry "message"
+    let (provider, model) := if str entry "type" == "model_change" then
+        (str entry "provider", str entry "modelId")
+      else if str entry "type" == "message" && str msg "role" == "assistant" then
+        (str msg "provider", str msg "model")
+      else ("", "")
+    if provider.isEmpty || model.isEmpty then none else some (provider, model)
+
+def selectedThinking (session : State) : Option String :=
+  (activeEntries session).reverse.findSome? fun e =>
+    if str e "type" == "thinking_level_change" then some (str e "thinkingLevel") else none
 
 private def storedMessage (entry : Json) : Except String Message := fromJson? (get entry "message")
 
@@ -163,6 +236,7 @@ def projected (session : State) (raw : Bool := false) : Except String (Array (Js
     let timestamp := (parsed.map (fun date => date.toTimestamp.toMillisecondsSinceUnixEpoch.val.toNat)).getD 0
     let replacement := edits[str entry "id"]?
     if replacement == some .null then continue
+    let replacement := replacement.map fun value => (value.getObjVal? "content").toOption.getD value
     match str entry "type" with
     | "message" =>
       if let some value := replacement then
@@ -171,7 +245,10 @@ def projected (session : State) (raw : Bool := false) : Except String (Array (Js
         let value := if (role == "assistant" || role == "toolResult") && value.getStr?.isOk then
           toJson (#[.text { text := value.getStr?.toOption.getD "" }] : Array ContentBlock)
         else value
-        result := result.push (entry, ← fromJson? (message.setObjVal! "content" value))
+        if ["user", "assistant", "toolResult", "custom"].contains role then
+          result := result.push (entry, ← fromJson? (message.setObjVal! "content" value))
+        else
+          result := result.push (entry, ← storedMessage entry)
       else
         result := result.push (entry, ← storedMessage entry)
     | "branch_summary" =>
@@ -197,15 +274,9 @@ def messages (session : State) : Except String (Array Message) :=
   (·.map Prod.snd) <$> projected session
 
 def fork (session : State) (cwd : FilePath) (dir : Option FilePath) : IO State := do
-  let target ← create cwd
+  let target ← create cwd dir
   let header := session.path.elim target.header fun path => target.header.setObjVal! "parentSession" (toJson path.toString)
-  let data := String.join ((activeEntries session).map (fun e => e.compress ++ "\n") |>.cons (header.compress ++ "\n"))
-  let path := dir.map fun dir =>
-    let timestamp := ((str header "timestamp").replace ":" "-").replace "." "-"
-    dir / s!"{timestamp}_{str header "id"}.jsonl"
-  let result ← IO.ofExcept (parse data path)
-  if let some dir := dir then IO.FS.createDirAll dir
-  if let some path := path then IO.FS.writeFile path data
-  return result
+  let result ← IO.ofExcept ((activeEntries session).foldlM insert { target with header })
+  persistNew result
 
 end LeanPi.Session

@@ -115,6 +115,12 @@ fail:
   return file_error("Cannot read regular file", path, err);
 }
 
+static int write_record(int fd, const char *data, size_t size) {
+  ssize_t n;
+  do { n = write(fd, data, size); } while (n < 0 && errno == EINTR);
+  return n < 0 ? errno : (size_t)n == size ? 0 : EIO;
+}
+
 static int matches_prefix(int fd, b_lean_obj_arg bytes) {
   const uint8_t *data = lean_sarray_cptr(bytes);
   size_t size = lean_sarray_size(bytes);
@@ -127,6 +133,70 @@ static int matches_prefix(int fd, b_lean_obj_arg bytes) {
     offset += (size_t)n;
   }
   return 1;
+}
+
+lean_obj_res leanpi_create_session(b_lean_obj_arg name, b_lean_obj_arg records) {
+  const char *path = lean_string_cstr(name);
+  int fd = open(path, O_WRONLY | O_APPEND | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+  if (fd < 0) return file_error("Cannot create session", path, errno);
+  const char *data = (const char *)lean_sarray_cptr(records);
+  size_t size = lean_sarray_size(records);
+  int err = 0;
+  for (size_t offset = 0; offset < size;) {
+    const char *newline = memchr(data + offset, '\n', size - offset);
+    if (!newline) { err = EINVAL; break; }
+    size_t length = (size_t)(newline - (data + offset)) + 1;
+    err = write_record(fd, data + offset, length);
+    if (err) break;
+    offset += length;
+  }
+  if (!err) return ok(file_identity(fd));
+  struct stat info;
+  if (fstat(fd, &info) == 0 && path_names_file(path, &info)) unlink(path);
+  close(fd);
+  return file_error("Cannot write new session", path, err);
+}
+
+lean_obj_res leanpi_append_session(b_lean_obj_arg name, b_lean_obj_arg identity,
+                                  b_lean_obj_arg record, b_lean_obj_arg header,
+                                  b_lean_obj_arg unterminated_size) {
+  const char *path = lean_string_cstr(name);
+  struct stat original, current;
+  int fd = open(path, O_RDWR | O_APPEND | O_CLOEXEC | O_NONBLOCK);
+  int err = fd < 0 ? errno : 0;
+  if (err == ENOENT || err == ENOTDIR) goto conflict;
+  if (err) goto fail;
+  if (flock(fd, LOCK_EX) != 0 || fstat(fd, &current) != 0 ||
+      fstat(identity_fd(identity), &original) != 0) {
+    err = errno;
+    goto fail;
+  }
+  if (!same_file(&current, &original) || current.st_size <= 0 || !path_names_file(path, &current) ||
+      !matches_prefix(fd, header))
+    goto conflict;
+  char last;
+  ssize_t n;
+  do { n = pread(fd, &last, 1, current.st_size - 1); } while (n < 0 && errno == EINTR);
+  if (n != 1) goto conflict;
+  const char *data = (const char *)lean_sarray_cptr(record);
+  size_t size = lean_sarray_size(record);
+  // The caller supplies a leading LF for a valid record that was loaded without one.
+  if (last == '\n') {
+    if (data[0] == '\n') { data++; size--; }
+  } else if (lean_is_scalar(unterminated_size) ||
+             (uintmax_t)current.st_size != lean_usize_of_nat(lean_ctor_get(unterminated_size, 0))) {
+    goto conflict;
+  }
+  err = write_record(fd, data, size);
+  if (err) goto fail;
+  if (!path_names_file(path, &current)) goto conflict;
+  close(fd);
+  return ok(lean_box(0));
+conflict:
+  err = ESTALE;
+fail:
+  if (fd >= 0) close(fd);
+  return file_error(err == ESTALE ? "Session changed or moved" : "Cannot append session record", path, err);
 }
 
 // Resolve the target of a dangling final symlink as well as existing files.

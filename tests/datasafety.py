@@ -8,6 +8,7 @@ import signal
 import stat
 import subprocess
 import tempfile
+import time
 
 BIN = Path(".lake/build/bin").resolve()
 
@@ -68,7 +69,32 @@ def filesystem(project, env):
     assert notice.returncode == 0 and "exceeds 50.0KB limit" in notice.stdout
     assert "Use bash" not in notice.stdout and path.name not in notice.stdout, "S16 long-line notice omits shell syntax"
 
-    print("S3, S4, S15, S16 filesystem regressions passed", flush=True)
+    header = {"type": "session", "version": 3, "id": "shared", "timestamp": "2026-01-01T00:00:00.000Z",
+              "cwd": str(project)}
+    records = project / "concurrent.jsonl"
+    records.write_text(json.dumps(header) + "\n")
+    # This writer follows Pi's unlocked O_APPEND protocol. Each writer uses multi-buffer records.
+    with subprocess.Popen([BIN / "leanpi-agent-tests", "append-safety", records, "32"], env=env,
+                          stderr=subprocess.PIPE) as lean, records.open("ab", buffering=0) as pi:
+        for i in range(32):
+            payload = {"type": "session_info", "id": f"pi-{i}", "timestamp": header["timestamp"],
+                       "parentId": None, "name": "p" * 262144}
+            data = (json.dumps(payload) + "\n").encode()
+            assert pi.write(data) == len(data)
+            time.sleep(0.002)
+        assert lean.wait(5) == 0, lean.stderr.read().decode()
+    lines = [json.loads(line) for line in records.read_text().splitlines()]
+    assert len(lines) == 65 and sum(entry.get("name") == "p" * 262144 for entry in lines) == 32
+    assert sum(entry.get("message", {}).get("content", "").endswith("x" * 262144) for entry in lines) == 32
+    short_path = project / "short.jsonl"
+    short_path.write_text(json.dumps(header) + "\n")
+    short = subprocess.run([BIN / "leanpi-agent-tests", "append-safety", short_path, "1"], env=env,
+                           preexec_fn=file_limit(512), capture_output=True, text=True, timeout=5)
+    assert short.returncode != 0 and "Cannot append session record" in short.stderr, (
+        f"S1 one append per record and checked short writes ({short.returncode}): {short.stderr}"
+    )
+    assert short_path.read_bytes().count(b"\n") == 1
+    print("S1, S3, S4, S15, S16 filesystem regressions passed", flush=True)
 
 
 if __name__ == "__main__":
