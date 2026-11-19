@@ -7,7 +7,7 @@ abbrev FileIdentity := Identity.type
 @[extern "leanpi_read_regular"] opaque readRegular (path : @& String) :
     IO (FileIdentity × ByteArray)
 
-@[extern "leanpi_replace_file"] opaque replace (path : @& String) (content : @& ByteArray)
+@[extern "leanpi_write_in_place"] opaque writeInPlace (path : @& String) (content : @& ByteArray)
     (original : @& Option (FileIdentity × ByteArray)) : IO Unit
 
 @[extern "leanpi_create_session"] opaque createSession (path : @& String) (content : @& ByteArray) :

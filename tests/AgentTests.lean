@@ -152,7 +152,7 @@ private def sessionSafety (cwd : FilePath) : IO Unit := do
   let _ ← Session.appendMessage (← Session.create cwd (some dir)) (newMessage "older")
   let newer := dir / "partial.jsonl"
   IO.sleep 20
-  IO.FS.writeFile newer (pending.header.compress ++ "\n{\"type\":")
+  IO.FS.writeFile newer (pending.header.compress ++ "\n{\"type\":\n{}\n")
   let error ← ioError (Session.latest dir cwd)
   check "S10 continue uses header and imports legacy" (error.contains newer.toString)
   for version in [1, 2] do
@@ -168,6 +168,17 @@ private def sessionSafety (cwd : FilePath) : IO Unit := do
     check "S10 continue uses header and imports legacy" (imported.path != some newer &&
       (← IO.FS.readFile newer) == raw &&
       blockTexts (← IO.ofExcept (Session.messages (← Session.load imported.path.get!))) == #["legacy", "after import"])
+  let transcript ← Session.appendMessage (← Session.create cwd (some dir)) (newMessage "prior")
+  let partialPath := transcript.path.get!
+  let damaged := (Session.serialize transcript).toUTF8 ++ "{\"type\":".toUTF8.push 0xf0
+  IO.FS.writeBinFile partialPath damaged
+  let recovered ← Session.load partialPath
+  check "compat reload skips a malformed final JSONL record"
+    (blockTexts (← IO.ofExcept (Session.messages recovered)) == #["prior"])
+  let recovered ← Session.appendMessage recovered (newMessage "after recovery")
+  check "compat continuation preserves the damaged source and publishes a valid transcript"
+    (recovered.path != transcript.path && (← IO.FS.readBinFile partialPath).data == damaged.data &&
+      blockTexts (← IO.ofExcept (Session.messages (← Session.load recovered.path.get!))) == #["prior", "after recovery"])
   let saved ← Session.appendMessage (← Session.create cwd (some dir)) (newMessage "original")
   let path := saved.path.get!
   let moved := cwd / "moved.jsonl"
@@ -215,6 +226,15 @@ private def editConflict (cwd : FilePath) : IO Unit := do
   IO.println "S2 edit conflict regression passed"
 
 def main : List String → IO Unit
+  | ["create-session-safety", destination, payload] => do
+    let _ ← FileIO.createSession destination (← IO.FS.readBinFile ⟨payload⟩)
+    pure ()
+  | ["write-failure-safety", path] => do
+    let data := (String.ofList (List.replicate 4096 'a')).toUTF8
+    for _ in [:128] do
+      let error ← ioError (FileIO.writeInPlace path data none)
+      check "S21 failed writes release their descriptor" (error.contains "File too large")
+    FileIO.writeInPlace path "closed".toUTF8 none
   | ["tool", cwd, name, args] => do
     let (output, failed) ← Tools.run ⟨cwd⟩
       { id := "data-safety", name, arguments := ← IO.ofExcept (Json.parse args) }

@@ -1,7 +1,6 @@
 #include <lean/lean.h>
 #include <curl/curl.h>
 #include <CoreFoundation/CoreFoundation.h>
-#include <copyfile.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
@@ -42,6 +41,26 @@ static lean_obj_res file_error(const char *action, const char *path, int err) {
   char message[PATH_MAX + 128];
   snprintf(message, sizeof(message), "%s '%s': %s", action, path, strerror(err));
   return failure(message);
+}
+
+lean_obj_res leanpi_bash_read_pipe(b_lean_obj_arg handle) {
+  // Lean 4.36 stores a FILE* in IO.FS.Handle's external object (runtime/io.cpp).
+  int fd = fileno((FILE *)lean_get_external_data(handle));
+  if (fd < 0) return file_error("Cannot access capture pipe", "bash", errno);
+  struct pollfd pipe = {.fd = fd, .events = POLLIN};
+  int ready;
+  do { ready = poll(&pipe, 1, 0); } while (ready < 0 && errno == EINTR);
+  if (ready < 0) return file_error("Cannot poll capture pipe", "bash", errno);
+  if (ready == 0) return ok(lean_box(0));
+  uint8_t buf[16384];
+  ssize_t n;
+  do { n = read(fd, buf, sizeof(buf)); } while (n < 0 && errno == EINTR);
+  if (n < 0) return file_error("Cannot read capture pipe", "bash", errno);
+  lean_object *bytes = lean_alloc_sarray(1, (size_t)n, (size_t)n);
+  if (n > 0) memcpy(lean_sarray_cptr(bytes), buf, (size_t)n);
+  lean_object *result = lean_alloc_ctor(1, 1, 0);
+  lean_ctor_set(result, 0, bytes);
+  return ok(result);
 }
 
 lean_obj_res leanpi_edit_nfkc(b_lean_obj_arg value) {
@@ -121,6 +140,12 @@ static int write_record(int fd, const char *data, size_t size) {
   return n < 0 ? errno : (size_t)n == size ? 0 : EIO;
 }
 
+static int sync_file(int fd) {
+  int result;
+  do { result = fsync(fd); } while (result != 0 && errno == EINTR);
+  return result;
+}
+
 static int matches_prefix(int fd, b_lean_obj_arg bytes) {
   const uint8_t *data = lean_sarray_cptr(bytes);
   size_t size = lean_sarray_size(bytes);
@@ -137,8 +162,14 @@ static int matches_prefix(int fd, b_lean_obj_arg bytes) {
 
 lean_obj_res leanpi_create_session(b_lean_obj_arg name, b_lean_obj_arg records) {
   const char *path = lean_string_cstr(name);
-  int fd = open(path, O_WRONLY | O_APPEND | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
-  if (fd < 0) return file_error("Cannot create session", path, errno);
+  const char *slash = strrchr(path, '/');
+  size_t parent_size = slash ? (size_t)(slash - path + 1) : 0;
+  char staged[PATH_MAX];
+  int length = snprintf(staged, sizeof(staged), "%.*s.leanpi-session-XXXXXX", (int)parent_size, path);
+  if (length < 0 || (size_t)length >= sizeof(staged))
+    return file_error("Cannot stage session", path, ENAMETOOLONG);
+  int fd = mkostemp(staged, O_CLOEXEC);
+  if (fd < 0) return file_error("Cannot stage session", path, errno);
   const char *data = (const char *)lean_sarray_cptr(records);
   size_t size = lean_sarray_size(records);
   int err = 0;
@@ -150,9 +181,10 @@ lean_obj_res leanpi_create_session(b_lean_obj_arg name, b_lean_obj_arg records) 
     if (err) break;
     offset += length;
   }
+  if (!err && sync_file(fd) != 0) err = errno;
+  if (!err && renamex_np(staged, path, RENAME_EXCL) != 0) err = errno;
   if (!err) return ok(file_identity(fd));
-  struct stat info;
-  if (fstat(fd, &info) == 0 && path_names_file(path, &info)) unlink(path);
+  unlink(staged);
   close(fd);
   return file_error("Cannot write new session", path, err);
 }
@@ -199,37 +231,6 @@ fail:
   return file_error(err == ESTALE ? "Session changed or moved" : "Cannot append session record", path, err);
 }
 
-// Resolve the target of a dangling final symlink as well as existing files.
-static int resolve_file(const char *path, char result[PATH_MAX]) {
-  char pending[PATH_MAX];
-  if (strlen(path) >= sizeof(pending)) return ENAMETOOLONG;
-  strcpy(pending, path);
-  for (int depth = 0; depth < 40; depth++) {
-    if (realpath(pending, result)) return 0;
-    if (errno != ENOENT) return errno;
-    char link[PATH_MAX];
-    ssize_t n = readlink(pending, link, sizeof(link) - 1);
-    if (n < 0 && errno != EINVAL && errno != ENOENT) return errno;
-    char *slash = strrchr(pending, '/');
-    if (!slash || !slash[1]) return EINVAL;
-    if (n < 0) {
-      // Resolve the parent before staging so a symlinked directory is followed once.
-      char leaf[PATH_MAX], parent[PATH_MAX];
-      strcpy(leaf, slash + 1);
-      if (slash == pending) slash[1] = '\0'; else *slash = '\0';
-      if (!realpath(pending, parent)) return errno;
-      int length = snprintf(result, PATH_MAX, "%s/%s", parent, leaf);
-      return length >= PATH_MAX ? ENAMETOOLONG : 0;
-    }
-    if ((size_t)n == sizeof(link) - 1) return ENAMETOOLONG;
-    link[n] = '\0';
-    if (link[0] == '/') strcpy(pending, link);
-    else if ((size_t)(slash - pending) + 1 + (size_t)n < sizeof(pending)) strcpy(slash + 1, link);
-    else return ENAMETOOLONG;
-  }
-  return ELOOP;
-}
-
 static int matches_content(int fd, b_lean_obj_arg bytes, const struct stat *before) {
   struct stat end;
   return matches_prefix(fd, bytes) && fstat(fd, &end) == 0 &&
@@ -240,81 +241,47 @@ static int matches_content(int fd, b_lean_obj_arg bytes, const struct stat *befo
       end.st_ctimespec.tv_nsec == before->st_ctimespec.tv_nsec;
 }
 
-static int preserve_permissions(int from, int to, const struct stat *original) {
-  struct stat staged;
-  if (fstat(to, &staged) != 0) return -1;
-  if ((staged.st_uid != original->st_uid || staged.st_gid != original->st_gid) &&
-      fchown(to, original->st_uid, original->st_gid) != 0) return -1;
-  return fcopyfile(from, to, NULL, COPYFILE_ACL) == 0 && fchmod(to, original->st_mode & 0777) == 0 ? 0 : -1;
-}
-
-lean_obj_res leanpi_replace_file(b_lean_obj_arg name, b_lean_obj_arg content, b_lean_obj_arg snapshot) {
+lean_obj_res leanpi_write_in_place(b_lean_obj_arg name, b_lean_obj_arg content, b_lean_obj_arg snapshot) {
   const char *path = lean_string_cstr(name);
-  char target[PATH_MAX], staged[PATH_MAX], current[PATH_MAX];
-  int err = resolve_file(path, target);
-  int fd = -1, original = -1;
   int editing = !lean_is_scalar(snapshot);
-  if (editing && err == ENOENT) err = ESTALE;
-  if (err) goto fail;
-  original = open(target, O_WRONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
-  if (original < 0 && errno != ENOENT) { err = errno; goto fail; }
-  struct stat info, expected;
-  if (original >= 0) {
-    if (flock(original, LOCK_EX | LOCK_NB) != 0) {
-      err = errno == EWOULDBLOCK ? ESTALE : errno;
-      goto fail;
-    }
-    if (fstat(original, &info) != 0) { err = errno; goto fail; }
-    if (!S_ISREG(info.st_mode)) { err = EINVAL; goto fail; }
-  }
-  b_lean_obj_arg pair = editing ? lean_ctor_get(snapshot, 0) : NULL;
-  int read_fd = editing ? identity_fd(lean_ctor_get(pair, 0)) : -1;
-  if (editing && (original < 0 || fstat(read_fd, &expected) != 0 || !same_file(&info, &expected))) {
-    err = ESTALE;
+  int flags = O_WRONLY | O_NONBLOCK | O_CLOEXEC | (editing ? 0 : O_CREAT);
+  int fd = open(path, flags, 0666);
+  int err = fd < 0 ? errno : 0;
+  if (fd < 0) {
+    if (editing && (err == ENOENT || err == ENOTDIR || err == ELOOP)) err = ESTALE;
     goto fail;
   }
-  size_t prefix = (size_t)(strrchr(target, '/') - target + 1);
-  if (prefix + 28 >= sizeof(staged)) { err = ENAMETOOLONG; goto fail; }
-  memcpy(staged, target, prefix);
-  for (int attempt = 0; attempt < 10; attempt++) {
-    snprintf(staged + prefix, sizeof(staged) - prefix, ".leanpi-%08x%08x", arc4random(), arc4random());
-    fd = open(staged, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, original < 0 ? 0666 : 0600);
-    if (fd >= 0 || errno != EEXIST) break;
+  if (flock(fd, LOCK_EX | LOCK_NB) != 0) {
+    err = errno == EWOULDBLOCK ? ESTALE : errno;
+    goto fail;
   }
-  if (fd < 0) { err = errno; goto fail; }
+  struct stat info, expected;
+  if (fstat(fd, &info) != 0) { err = errno; goto fail; }
+  if (!S_ISREG(info.st_mode)) { err = EINVAL; goto fail; }
+  if (editing) {
+    b_lean_obj_arg pair = lean_ctor_get(snapshot, 0);
+    int read_fd = identity_fd(lean_ctor_get(pair, 0));
+    if (fstat(read_fd, &expected) != 0 || !same_file(&info, &expected) ||
+        !matches_content(read_fd, lean_ctor_get(pair, 1), &info) || !path_names_file(path, &info)) {
+      err = ESTALE;
+      goto fail;
+    }
+  }
+  if (ftruncate(fd, 0) != 0) { err = errno; goto fail; }
   const uint8_t *data = lean_sarray_cptr(content);
   size_t size = lean_sarray_size(content);
   for (size_t offset = 0; offset < size;) {
     ssize_t n = write(fd, data + offset, size - offset);
     if (n < 0 && errno == EINTR) continue;
-    if (n <= 0) { err = n < 0 ? errno : EIO; goto discard; }
+    if (n <= 0) { err = n < 0 ? errno : EIO; goto fail; }
     offset += (size_t)n;
   }
-  if ((original >= 0 && preserve_permissions(original, fd, &info) != 0) || fsync(fd) != 0) {
-    err = errno;
-    goto discard;
-  }
-  if (close(fd) != 0) { err = errno; goto discard; }
-  if (resolve_file(path, current) != 0 || strcmp(target, current) != 0 ||
-      (editing && !matches_content(read_fd, lean_ctor_get(pair, 1), &info)) ||
-      (original >= 0 && !path_names_file(target, &info))) {
-    err = ESTALE;
-    goto discard;
-  }
-  // shortcut: pre-rename checks cannot serialize a writer that does not cooperate.
-  if (original >= 0) {
-    if (rename(staged, target) != 0) { err = errno; goto discard; }
-  } else {
-    if (link(staged, target) != 0) { err = errno; goto discard; }
-    unlink(staged);
-  }
-  if (original >= 0) close(original);
+  if (sync_file(fd) != 0) { err = errno; goto fail; }
+  if (close(fd) != 0) return file_error("Cannot close written file", path, errno);
   return ok(lean_box(0));
-discard:
-  unlink(staged);
 fail:
-  if (original >= 0) close(original);
-  return file_error(err == ESTALE ? "File changed during tool operation" : "Cannot replace file", path, err);
+  if (fd >= 0) close(fd);
+  return file_error(err == ESTALE ? "File changed during tool operation" : "Cannot write file", path, err);
 }
 
 static void close_request(struct request *req) {

@@ -30,9 +30,12 @@ private def projectTrusted (dir cwd : FilePath) (global : Json) : IO Bool := do
   let fields ← IO.ofExcept trust.getObj?
   unless fields.toList.all (fun (_, value) => value.isNull || value.getBool?.isOk) do
     throw (IO.userError s!"Invalid project trust decisions in {dir / "trust.json"}")
+  let decisions ← (fields.toList.filterMap fun (key, value) =>
+    if (FilePath.mk key).isAbsolute && !key.contains '\x00' then value.getBool?.toOption.map (key, ·)
+    else none).mapM fun (key, value) => return (← Tools.absolutePath "/" key, value)
   let mut current := some (← (try IO.FS.realPath cwd catch _ => pure cwd))
   while let some path := current do
-    if let .ok decision := trust.getObjValAs? Bool path.toString then return decision
+    if let some decision := decisions.lookup path then return decision
     current := path.parent.filter (· != path)
   -- Pi's default is to ask. LeanPi uses persisted decisions and global policy.
   return (global.getObjValAs? String "defaultProjectTrust").toOption == some "always"
@@ -65,8 +68,9 @@ structure Config where
 
 def load (dir cwd : FilePath) : IO Config := do
   let global ← readSettings (dir / "settings.json")
+  let startupProject ← (readSettings (cwd / ".pi" / "settings.json")).toBaseIO
   let trusted ← projectTrusted dir cwd global
-  let project ← if trusted then readSettings (cwd / ".pi" / "settings.json") else pure (Json.mkObj [])
+  let project ← if trusted then IO.ofExcept startupProject else pure (Json.mkObj [])
   let setting (key : String) :=
     (project.getObjValAs? String key).toOption.or (global.getObjValAs? String key).toOption
   let shellSetting (key : String) : IO (Option String) := do
@@ -83,7 +87,8 @@ def load (dir cwd : FilePath) : IO Config := do
       names := applyTools names entries
   return {
     projectTrusted := trusted
-    sessionDir := setting "sessionDir"
+    sessionDir := (startupProject.toOption.bind fun value =>
+      (value.getObjValAs? String "sessionDir").toOption).or (global.getObjValAs? String "sessionDir").toOption
     shellPath := ← shellSetting "shellPath"
     shellCommandPrefix := ← shellSetting "shellCommandPrefix"
     defaultProvider := setting "defaultProvider"

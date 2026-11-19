@@ -18,7 +18,6 @@ private def nameOf (session : Session.State) : String :=
 
 private def loadLive (opts : AgentPrint.Args) (dir cwd : FilePath) (catalog : ModelCatalog)
     (saved : Session.State) (awaitingSelection : Bool := false) : IO LiveSession := do
-  let cwd ← Tools.absolutePath cwd ((saved.header.getObjValAs? String "cwd").toOption.getD cwd.toString)
   let settings ← Settings.load dir cwd
   let model ← chooseModel opts.provider opts.model settings catalog (Session.selectedModel saved)
   let thinking := model.clamp ((opts.thinking.or ((Session.selectedThinking saved).or settings.defaultThinkingLevel)).getD "medium")
@@ -37,9 +36,9 @@ private def remember (live : LiveSession) : IO LiveSession := do
 
 private def sessionsFor (dir cwd : FilePath) : IO (Array Session.State) := do
   let mut result := #[]
-  for path in ← Session.recentPaths dir do
-    if let some saved ← (try some <$> Session.load path (some dir) catch _ => pure none) then
-      if str saved.header "cwd" == cwd.toString then result := result.push saved
+  for path in ← Session.pathsForCwd dir cwd do
+    if let some saved ← (try some <$> Session.loadForCwd path cwd (some dir) catch _ => pure none) then
+      result := result.push saved
   return result
 
 private def resolveSession (dir cwd path : FilePath) (overrideDir : Option FilePath) : IO Session.State := do
@@ -74,14 +73,15 @@ def providerAgent (opts : AgentPrint.Args) : IO Agent := do
   let saved ← if let some path := opts.session then resolveSession startupSessionDir cwd path overrideDir
     else if awaitingSelection then Session.create cwd
     else if opts.continued then do
-      if let some saved ← Session.latest startupSessionDir cwd overrideDir.isSome then pure saved else createSession cwd
+      if let some saved ← Session.latest startupSessionDir cwd then pure saved else createSession cwd
     else createSession cwd
   let sessionDir := if opts.session.isSome then
       (overrideDir.or (saved.path.bind FilePath.parent)).getD startupSessionDir
     else startupSessionDir
   let persist := if opts.persist then some sessionDir else none
   let newSession (cwd : FilePath) := Session.create cwd persist
-  let current ← IO.mkRef (← loadLive opts dir cwd catalog saved awaitingSelection)
+  let runtimeCwd ← if opts.session.isSome then Tools.absolutePath cwd (str saved.header "cwd") else pure cwd
+  let current ← IO.mkRef (← loadLive opts dir runtimeCwd catalog saved awaitingSelection)
   let queues ← LeanPi.Agent.Queues.create
   let ensure (live : LiveSession) : IO LiveSession := do
     if !live.awaitingSelection then return live
@@ -131,7 +131,7 @@ def providerAgent (opts : AgentPrint.Args) : IO Agent := do
         let title := if name.isEmpty then (message.map label).getD "Empty session" else name
         { id := path.toString, label := title ++ " · " ++ str saved.header "timestamp" }
     resume := fun path => do
-      let saved ← Session.load ⟨path⟩ overrideDir
+      let saved ← Session.loadForCwd ⟨path⟩ (← current.get).cwd overrideDir
       let saved := if opts.persist then saved else { saved with path := none }
       current.set (← loadLive {} dir (← current.get).cwd catalog saved)
     tree := do

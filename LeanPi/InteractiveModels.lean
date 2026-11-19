@@ -8,7 +8,8 @@ namespace LeanPi.Interactive
 open Lean System Provider.Http
 
 def Model.transport (model : Model) : Option Provider :=
-  match model.api with
+  if model.baseUrl.isNone && !["openai-codex", "openai", "anthropic"].contains model.provider then none
+  else match model.api with
   | "openai-codex-responses" => if model.provider == "openai-codex" then some OpenAICodex.provider else none
   | "openai-responses" => some OpenAICodex.responsesProvider
   | "openai-completions" => some OpenAIChat.provider
@@ -76,11 +77,11 @@ def loadModels (dir : FilePath) : IO ModelCatalog := do
       unless id.isEmpty do
         let base := overlay (fallbackModel name id) value
         let model := overlay base entry
-        if model.transport.isSome && (model.baseUrl.isSome || builtins.any (·.provider == name)) then
-          models := (models.filter (·.fullId != model.fullId)).push model
-  return { models := models.filter (·.transport.isSome), providers := get data "providers" }
+        models := (models.filter (·.fullId != model.fullId)).push model
+  return { models, providers := get data "providers" }
 
 def Model.available (model : Model) : IO Bool := do
+  if model.transport.isNone then return false
   let mock := (← IO.getEnv "LEANPI_TEST_PORT").isSome
   if mock && model.api != "openai-codex-responses" then return true
   let provider ← if mock && (← OAuth.testPort).isNone then pure "leanpi-test" else pure model.provider
@@ -111,7 +112,7 @@ private def modelRef (value : String) : String × String :=
   | provider :: id :: rest => (provider, String.intercalate "/" (id :: rest))
   | _ => ("", value)
 
-def chooseModel (explicitProvider explicitModel : Option String) (settings : Settings.Config)
+private def resolveModel (explicitProvider explicitModel : Option String) (settings : Settings.Config)
     (catalog : ModelCatalog) (saved : Option (String × String)) : IO Model := do
   if explicitModel == some "" then throw (IO.userError "Specify a non-empty model ID")
   let explicit := (explicitModel.map modelRef).filter (! ·.2.isEmpty)
@@ -142,6 +143,12 @@ def chooseModel (explicitProvider explicitModel : Option String) (settings : Set
     if ← model.available then return model
   return (find "openai-codex" (defaultModelId "openai-codex")).getD
     (catalog.fallback "openai-codex" (defaultModelId "openai-codex"))
+
+def chooseModel (explicitProvider explicitModel : Option String) (settings : Settings.Config)
+    (catalog : ModelCatalog) (saved : Option (String × String)) : IO Model := do
+  let model ← resolveModel explicitProvider explicitModel settings catalog saved
+  unless model.transport.isSome do throw (IO.userError s!"Unsupported model API for {model.fullId}: {model.api}")
+  return model
 
 def thinkingLevels : Array String := #["off", "minimal", "low", "medium", "high", "xhigh", "max"]
 

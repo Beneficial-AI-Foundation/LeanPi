@@ -134,7 +134,7 @@ def write (cwd : FilePath) (call : ToolCall) (cancelled : BaseIO Bool) : IO (Arr
   checkAbort cancelled
   if let some parent := absolute.parent then IO.FS.createDirAll parent
   checkAbort cancelled
-  FileIO.replace absolute.toString content.toUTF8 none
+  FileIO.writeInPlace absolute.toString content.toUTF8 none
   return text s!"Successfully wrote to {path}"
 
 end LeanPi.Tools

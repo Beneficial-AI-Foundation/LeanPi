@@ -44,7 +44,7 @@ def arguments : List String → Args → Except String Args
 private def loadSession (opts : Args) (dir cwd : FilePath) (overrideDir : Option FilePath) : IO Session.State := do
   if let some path := opts.session then return ← Session.load path overrideDir
   if opts.resume && (← (← IO.getStdin).isTty) then
-    let recent ← Session.recentPaths dir
+    let recent ← Session.pathsForCwd dir cwd
     unless recent.isEmpty do
       let stderr ← IO.getStderr
       for i in [:recent.size] do
@@ -55,9 +55,9 @@ private def loadSession (opts : Args) (dir cwd : FilePath) (overrideDir : Option
       if input.isEmpty then throw (IO.userError "No session selected")
       let some index := input.toNat? | throw (IO.userError "Invalid session number")
       if index == 0 || index > recent.size then throw (IO.userError "Invalid session number")
-      return ← Session.load recent[index - 1]! overrideDir
+      return ← Session.loadForCwd recent[index - 1]! cwd overrideDir
   if opts.continued || opts.resume then
-    if let some session ← Session.latest dir cwd overrideDir.isSome then return session
+    if let some session ← Session.latest dir cwd then return session
   Session.create cwd (if opts.persist then some dir else none)
 
 private def execute (opts : Args) : IO UInt32 := do
@@ -66,7 +66,9 @@ private def execute (opts : Args) : IO UInt32 := do
   let startup ← Settings.load dir cwd
   let overrideDir ← Settings.sessionDirectory startup cwd opts.sessionDir
   let mut saved ← loadSession opts (overrideDir.getD (Session.directory dir cwd)) cwd overrideDir
-  let targetCwd ← Tools.absolutePath cwd ((saved.header.getObjValAs? String "cwd").toOption.getD cwd.toString)
+  let targetCwd ← if opts.session.isSome then
+      Tools.absolutePath cwd ((saved.header.getObjValAs? String "cwd").toOption.getD cwd.toString)
+    else pure cwd
   let settings ← if targetCwd == cwd then pure startup else Settings.load dir targetCwd
   let cwd := targetCwd
   let stored := Session.selectedModel saved

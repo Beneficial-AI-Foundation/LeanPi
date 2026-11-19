@@ -37,11 +37,10 @@ def file_limit(size):
 
 
 def filesystem(project, env):
-    def tool(name, *, limit=None, **args):
+    def tool(name, **args):
         return subprocess.run(
             [BIN / "leanpi-agent-tests", "tool", project, name, json.dumps(args)],
             cwd=project, env=env, capture_output=True, text=True, timeout=5,
-            preexec_fn=file_limit(limit) if limit is not None else None,
         )
 
     target = project / "write-target"
@@ -49,13 +48,27 @@ def filesystem(project, env):
     target.chmod(0o640)
     alias = project / "alias"
     alias.symlink_to(target.name)
-    failed = tool("write", path=alias.name, content="x" * 4096, limit=256)
-    assert failed.returncode != 0 and target.read_text() == "before", "S3 staged writes survive a short write"
-    failed = tool("edit", path=alias.name, oldText="before", newText="x" * 4096, limit=256)
-    assert failed.returncode != 0 and target.read_text() == "before", "S3 staged edits survive a short write"
-    assert not list(project.glob(".leanpi-*")), "S3 staged writes survive a short write"
-    assert tool("write", path=alias.name, content="after").returncode == 0
+    hard_alias = project / "hard-link"
+    os.link(target, hard_alias)
+    os.chflags(target, stat.UF_NODUMP)
+    subprocess.run(["/usr/bin/xattr", "-w", "com.leanpi.fixture", "preserved", target], check=True)
+    assert tool("edit", path=alias.name, oldText="before", newText="after").returncode == 0
+    attribute = subprocess.check_output(["/usr/bin/xattr", "-p", "com.leanpi.fixture", target], text=True).strip()
+    assert attribute == "preserved" and target.stat().st_flags & stat.UF_NODUMP, (
+        "S18 in-place edit preserves xattrs and file flags"
+    )
+    assert hard_alias.read_text() == "after", "S19 in-place edit updates hard-linked aliases"
     assert alias.is_symlink() and target.read_text() == "after" and stat.S_IMODE(target.stat().st_mode) == 0o640
+
+    def limit_writes_and_fds():
+        file_limit(256)()
+        resource.setrlimit(resource.RLIMIT_NOFILE, (64, 64))
+
+    stopped = subprocess.run([BIN / "leanpi-agent-tests", "write-failure-safety", alias], env=env,
+                             preexec_fn=limit_writes_and_fds, capture_output=True, text=True, timeout=5)
+    assert stopped.returncode == 0 and hard_alias.read_text() == "closed", (
+        f"S21 failed writes release their descriptor: {stopped.stderr}"
+    )
     dangling = project / "dangling"
     dangling.symlink_to("new-target")
     assert tool("write", path=dangling.name, content="created").returncode == 0
@@ -77,6 +90,11 @@ def filesystem(project, env):
         assert rejected.returncode != 0 and "must be unique" in rejected.stderr and target.read_text() == data, (
             "S15 overlapping and normalized edits conflict"
         )
+    target.write_text("a \nb")
+    rejected = tool("edit", path=target.name, oldText=" ", newText="changed")
+    assert rejected.returncode != 0 and "empty after normalization" in rejected.stderr and target.read_text() == "a \nb", (
+        "S15 rejects an empty normalized needle"
+    )
 
     path = project / "wide; printf '$x'.txt"
     path.write_text("x" * 52000)
@@ -88,6 +106,17 @@ def filesystem(project, env):
     assert result.returncode == 0, "S8 successful shell preserves background work"
     background = project / "background"
     wait_for(lambda: background.exists() and background.read_text() == "done")
+    inherited = tool("bash", command="""printf 'foreground\n' >&2
+(trap '' PIPE
+ for i in 1 2 3 4; do sleep 0.04; printf 'chunk-%s\n' "$i"; done
+ sleep 0.3
+ if (printf 'too late\n') 2>/dev/null; then echo open > pipe-state; else echo closed > pipe-state; fi
+) &""")
+    assert inherited.returncode == 0 and inherited.stdout.strip().splitlines() == [
+        "foreground", "chunk-1", "chunk-2", "chunk-3", "chunk-4",
+    ], f"S22 inherited output extends the post-exit grace period: {inherited!r}"
+    pipe_state = project / "pipe-state"
+    wait_for(lambda: pipe_state.exists() and pipe_state.read_text() == "closed\n")
 
     header = {"type": "session", "version": 3, "id": "shared", "timestamp": "2026-01-01T00:00:00.000Z",
               "cwd": str(project)}
@@ -114,7 +143,27 @@ def filesystem(project, env):
         f"S1 one append per record and checked short writes ({short.returncode}): {short.stderr}"
     )
     assert short_path.read_bytes().count(b"\n") == 1
-    print("S1, S3, S4, S8, S15, S16 filesystem and shell regressions passed", flush=True)
+
+    payload = project / "session-payload"
+    with payload.open("w") as handle:
+        handle.write(json.dumps(header) + "\n")
+        for i in range(4096):
+            handle.write(json.dumps({"type": "session_info", "id": f"first-{i}", "parentId": None,
+                                     "timestamp": header["timestamp"], "name": "x" * 4096}) + "\n")
+    new_session = project / "new.jsonl"
+    create = [BIN / "leanpi-agent-tests", "create-session-safety", new_session, payload]
+    failed_create = subprocess.run(create, env=env, preexec_fn=file_limit(512), capture_output=True, timeout=5)
+    assert failed_create.returncode != 0 and not new_session.exists() and not list(project.glob(".leanpi-session-*"))
+    size = payload.stat().st_size
+    with subprocess.Popen(create, env=env, stderr=subprocess.PIPE) as publishing:
+        while publishing.poll() is None:
+            if new_session.exists():
+                assert new_session.stat().st_size == size, "S23 published session is complete on first sight"
+            time.sleep(0.0005)
+        assert publishing.returncode == 0, publishing.stderr.read().decode()
+    assert new_session.read_bytes() == payload.read_bytes()
+    assert stat.S_IMODE(new_session.stat().st_mode) == 0o600 and not list(project.glob(".leanpi-session-*"))
+    print("Filesystem, session publication, and inherited shell output regressions passed", flush=True)
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
@@ -181,6 +230,19 @@ def provider_and_sessions(root, project, env):
                 message["content"] for message in body["messages"] if message["role"] == "user"
             ] == ["private first", "private replay"], "S5 print replay uses the configured private endpoint"
 
+            model_file = agent / "models.json"
+            supported = model_file.read_bytes()
+            model_file.write_text(json.dumps({"providers": {"openai": {"models": [{
+                "id": "unsupported", "baseUrl": base + "/private", "api": "unsupported-api",
+            }]}}}))
+            requests = len(server.calls)
+            refused = subprocess.run([BIN / "leanpi", "-p", "--no-session", "--model", "openai/unsupported",
+                                      "do not send"], cwd=project, env=env, capture_output=True, text=True, timeout=5)
+            assert refused.returncode != 0 and "Unsupported model API" in refused.stderr and len(server.calls) == requests, (
+                "S5 unsupported declared models cannot fall back to the public transport"
+            )
+            model_file.write_bytes(supported)
+
             project_config.joinpath("settings.json").write_text('{"defaultTools":["+bash","+write","+edit"]}')
             project_config.joinpath("SYSTEM.md").write_text("Untrusted system text")
             project_config.joinpath("APPEND_SYSTEM.md").write_text("Untrusted addendum")
@@ -188,7 +250,7 @@ def provider_and_sessions(root, project, env):
             settings.write_text('{"defaultProvider":"openai","defaultModel":"private-model","defaultTools":["read"]}')
             outside = root / "outside"
             outside.mkdir()
-            (agent / "trust.json").write_text(json.dumps({str(root): True, str(project): False}))
+            (agent / "trust.json").write_text(json.dumps({str(root): True, str(project) + "/./": False}))
             (session,) = session_dir.glob("*.jsonl")
             prompt("resume untrusted", "--session", str(session), cwd=outside)
             _, body = server.calls[-1]
@@ -203,13 +265,15 @@ def provider_and_sessions(root, project, env):
             assert "Untrusted system text" in body["messages"][0]["content"] and "Untrusted addendum" in body["messages"][0]["content"]
             assert {t["function"]["name"] for t in body["tools"]} == {"read", "bash", "write", "edit"}
 
-            wrapper = project / "fixture-shell"
+            test_home = root / "test-home"
+            test_home.mkdir()
+            wrapper = test_home / "fixture-shell"
             wrapper.write_text('#!/bin/sh\nprintf used > wrapper-used\nexec /bin/bash "$@"\n')
             wrapper.chmod(0o700)
             project_config.joinpath("settings.json").write_text(json.dumps({
-                "defaultTools": ["+bash"], "shellPath": str(wrapper), "shellCommandPrefix": "export SAFETY_PREFIX=yes",
+                "defaultTools": ["+bash"], "shellPath": "~/fixture-shell", "shellCommandPrefix": "export SAFETY_PREFIX=yes",
             }))
-            prompt("shell settings", "--no-session")
+            prompt("shell settings", "--no-session", run_env={**env, "HOME": str(test_home)})
             assert (project / "wrapper-used").read_text() == "used" and (project / "shell-completed").read_text() == "yes", (
                 "S7 bash runs through configured wrapper and prefix"
             )
@@ -257,9 +321,14 @@ def provider_and_sessions(root, project, env):
             )
 
             settings.write_text(json.dumps({"defaultProvider": "openai", "defaultModel": "private-model",
-                                            "sessionDir": "../settings-store"}))
+                                            "sessionDir": "../unused-global-store", "defaultTools": ["read"]}))
+            (agent / "trust.json").write_text(json.dumps({str(project): False}))
+            project_config.joinpath("settings.json").write_text(
+                '{"sessionDir":"../settings-store","defaultTools":["+bash"]}')
             by_settings, by_env, by_cli = (root / name for name in ("settings-store", "env-store", "cli-store"))
             prompt("settings store")
+            assert [tool["function"]["name"] for tool in server.calls[-1][1]["tools"]] == ["read"]
+            assert not (root / "unused-global-store").exists(), "S13 untrusted sessionDir overrides global storage only"
             env_override = {**env, "PI_CODING_AGENT_SESSION_DIR": "../env-store"}
             prompt("environment store", run_env=env_override)
             prompt("command line store", "--session-dir", "../cli-store", run_env=env_override)
@@ -277,7 +346,48 @@ def provider_and_sessions(root, project, env):
             assert len(list(by_env.glob("*.jsonl"))) == 2 and list((agent / "sessions").glob("*/*.jsonl")) == existing, (
                 "S13 CLI, env and settings destinations govern creation, continue and forks"
             )
-            print("S5, S6, S7, S9, S11, S13 local provider and PTY regressions passed", flush=True)
+
+            settings.write_text('{"defaultProvider":"openai","defaultModel":"private-model"}')
+            flat, nested = root / "p-q", root / "p" / "q"
+            flat.mkdir()
+            nested.mkdir(parents=True)
+            prompt("flat history", cwd=flat)
+            collision = agent / "sessions" / ("--" + str(flat)[1:].replace("/", "-") + "--")
+            (flat_session,) = collision.glob("*.jsonl")
+            flat_alias = root / "flat-alias"
+            flat_alias.symlink_to(flat, target_is_directory=True)
+            records = [json.loads(line) for line in flat_session.read_text().splitlines()]
+            records[0]["cwd"] = str(flat_alias) + "/."
+            flat_session.write_text("".join(json.dumps(record) + "\n" for record in records))
+            time.sleep(0.02)
+            prompt("nested history", cwd=nested)
+            (nested_session,) = set(collision.glob("*.jsonl")) - {flat_session}
+            prompt("continue flat", "-c", cwd=flat)
+            flat_users = [m["content"] for m in server.calls[-1][1]["messages"] if m["role"] == "user"]
+            assert flat_users == ["flat history", "continue flat"], "S20 continue compares canonical cwd in default storage"
+            master, slave = pty.openpty()
+            try:
+                picker = bytearray()
+                with subprocess.Popen([BIN / "leanpi", "-p", "-r", "picker flat"], cwd=flat, env=env,
+                                      stdin=slave, stdout=slave, stderr=slave) as picked:
+                    def read_picker():
+                        if select.select([master], [], [], 0.05)[0]:
+                            picker.extend(os.read(master, 4096))
+
+                    try:
+                        wait_for(lambda: read_picker() or b"Session number" in picker)
+                        os.write(master, b"1\r")
+                        wait_for(lambda: read_picker() or picked.poll() is not None)
+                    finally:
+                        if picked.poll() is None:
+                            picked.kill()
+            finally:
+                os.close(master)
+                os.close(slave)
+            assert picked.returncode == 0 and flat_session.name.encode() in picker and nested_session.name.encode() not in picker, (
+                f"S20 print resume picker filters by canonical cwd: {picker!r}"
+            )
+            print("Private routing, trust, shell settings, and session selection regressions passed", flush=True)
         finally:
             server.shutdown()
             thread.join()

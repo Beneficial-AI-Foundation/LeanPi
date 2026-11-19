@@ -1,5 +1,5 @@
 import LeanPi.Types
-import LeanPi.FileIO
+import LeanPi.Tools.Files
 import Std.Time.Format
 import Std.Data.HashMap
 
@@ -109,29 +109,46 @@ private def migrate (header : Json) (version : Nat) (lines : List String) : Exce
     result ← insert result entry
   return result
 
+private def malformedTailStart (bytes : ByteArray) : Option Nat := Id.run do
+  let mut stop := bytes.size
+  while stop > 0 && #[9, 10, 13, 32].contains bytes[stop - 1]! do stop := stop - 1
+  let mut start := stop
+  while start > 0 && bytes[start - 1]! != 10 do start := start - 1
+  if start == 0 then return none
+  let line := String.fromUTF8? (bytes.extract start stop)
+  return if (line.bind (Json.parse · |>.toOption)).isSome then none else some start
+
 def load (path : FilePath) (importDir : Option FilePath := none) : IO State := do
   let (identity, bytes) ← FileIO.readRegular path.toString
+  let malformedTail := malformedTailStart bytes
+  let directory := some (importDir.or path.parent |>.getD ".")
   let parsed : Except String State := do
-    let some data := String.fromUTF8? bytes | throw "Invalid UTF-8"
+    let usable := malformedTail.elim bytes (bytes.extract 0 ·)
+    let some data := String.fromUTF8? usable | throw "Invalid UTF-8"
     let (header, lines, headerPrefix) ← decode data
     let version ← if (get header "version").isNull then pure 1 else header.getObjValAs? Nat "version"
     if version == 1 || version == 2 then
       let result ← migrate header version lines
-      return { result with path := some path, importDir := some (importDir.or path.parent |>.getD ".") }
+      return { result with path := some path, importDir := directory }
     unless version == 3 do throw s!"Unsupported session version {version}"
     let result ← lines.foldlM (fun session line => Json.parse line >>= insert session) { path := some path, header }
+    -- Preserve the damaged file and keep the next append from making its bad line interior.
+    if malformedTail.isSome then return { result with importDir := directory }
     return { result with
       identity := some identity
       headerPrefix := headerPrefix.toUTF8
       unterminatedSize := if data.endsWith "\n" then none else some bytes.size }
   match parsed with
-  | .ok result => return result
+  | .ok result =>
+    if malformedTail.isSome then
+      (← IO.getStderr).putStrLn s!"Warning: skipped malformed final JSONL record in {path}"
+    return result
   | .error error => throw (IO.userError s!"Cannot load session {path}: {error}")
 
 def serialize (session : State) : String :=
   String.join ((session.entries.toList.map (fun e => e.compress ++ "\n")).cons (session.header.compress ++ "\n"))
 
-def recentPaths (dir : FilePath) : IO (Array FilePath) := do
+private def recentPaths (dir : FilePath) : IO (Array FilePath) := do
   let files ← try dir.readDir catch
     | .noFileOrDirectory .. => return #[]
     | err => throw err
@@ -143,16 +160,38 @@ def recentPaths (dir : FilePath) : IO (Array FilePath) := do
           candidates := candidates.push (info.modified, item.path)
   return (candidates.qsort (fun a b => compare a.1 b.1 == .gt)).map Prod.snd
 
-def latest (dir cwd : FilePath) (shared : Bool := true) : IO (Option State) := do
+private def canonicalCwd (cwd : FilePath) : IO FilePath := do
+  let absolute ← Tools.absolutePath "/" cwd.toString
+  try IO.FS.realPath absolute catch _ => pure absolute
+
+private def matchesCwd (header : Json) (cwd : FilePath) : IO Bool := do
+  let stored := FilePath.mk (str header "cwd")
+  if !stored.isAbsolute || stored.toString.contains '\x00' then return false
+  return (← canonicalCwd stored) == cwd
+
+private def pathMatchesCwd (cwd path : FilePath) : IO Bool := do
+  let header ← try
+    let handle ← IO.FS.Handle.mk path .read
+    let mut line ← handle.getLine
+    while !(line.isEmpty) && (withoutBom line).trimAscii.isEmpty do line ← handle.getLine
+    pure ((headerParts line).toOption.map Prod.fst)
+  catch _ => pure none
+  if let some header := header then matchesCwd header cwd else pure false
+
+def pathsForCwd (dir cwd : FilePath) : IO (Array FilePath) := do
+  let cwd ← canonicalCwd cwd
+  (← recentPaths dir).filterM (pathMatchesCwd cwd)
+
+def loadForCwd (path cwd : FilePath) (importDir : Option FilePath := none) : IO State := do
+  let saved ← load path importDir
+  unless ← matchesCwd saved.header (← canonicalCwd cwd) do
+    throw (IO.userError s!"Session belongs to another working directory: {path}")
+  return saved
+
+def latest (dir cwd : FilePath) : IO (Option State) := do
+  let canonical ← canonicalCwd cwd
   for path in ← recentPaths dir do
-    let header ← try
-      let handle ← IO.FS.Handle.mk path .read
-      let mut line ← handle.getLine
-      while !(line.isEmpty) && (withoutBom line).trimAscii.isEmpty do line ← handle.getLine
-      pure ((headerParts line).toOption.map Prod.fst)
-    catch _ => pure none
-    if header.any (fun h => !shared || str h "cwd" == cwd.toString) then
-      return some (← load path (some dir))
+    if ← pathMatchesCwd canonical path then return some (← loadForCwd path cwd (some dir))
   return none
 
 def branch (session : State) (entry : Option String) : Except String State :=

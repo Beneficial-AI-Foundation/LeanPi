@@ -87,6 +87,7 @@ private def replacements (original path : String) (input : Array Replacement) : 
     let target := if input.size == 1 then "oldText" else s!"edits[{i}].oldText"
     if oldText.isEmpty then throw (IO.userError s!"{target} must not be empty in {path}.")
     let fuzzyNeedle ← fuzzyForm oldText
+    if fuzzyNeedle.isEmpty then throw (IO.userError s!"{target} must not be empty after normalization in {path}.")
     if hasSecondMatch normalized oldText || hasSecondMatch fuzzy fuzzyNeedle then
       throw (IO.userError (if input.size == 1 then
         s!"Found multiple occurrences of the text in {path}. The text must be unique. Please provide more context to make it unique."
@@ -135,7 +136,7 @@ def edit (cwd : FilePath) (call : ToolCall) (cancelled : BaseIO Bool) : IO (Arra
     throw (IO.userError s!"Cannot edit a file with invalid UTF-8: {path}")
   let updated ← replacements original path input
   checkAbort cancelled
-  FileIO.replace absolute.toString updated.toUTF8 (some snapshot)
+  FileIO.writeInPlace absolute.toString updated.toUTF8 (some snapshot)
   return text s!"Successfully replaced {input.size} block(s) in {path}."
 
 end LeanPi.Tools
