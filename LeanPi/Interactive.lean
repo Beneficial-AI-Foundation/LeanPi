@@ -358,7 +358,7 @@ private def render (state : State) : Renderer.Frame :=
   }
 
 private def runScreen (agent : Agent) (initial : State) (cancelled : Std.Mutex Bool)
-    (stdout : IO.FS.Stream) : IO UInt32 := do
+    (stdout : IO.FS.Stream) (enableKeyboard : Bool → IO Unit) : IO UInt32 := do
   let queue ← Std.Mutex.new (#[] : Array Pending)
   let mut state := initial
   let mut input : Input.State := .normal
@@ -378,7 +378,7 @@ private def runScreen (agent : Agent) (initial : State) (cancelled : Std.Mutex B
         state := { state with columns, rows }
         dirty := true
     if now - started >= 150 && !kitty && !xterm then
-      Input.write stdout (Renderer.esc ++ ">4;2m")
+      enableKeyboard false
       xterm := true
     let events ← queue.atomically do
       let events ← get
@@ -400,8 +400,7 @@ private def runScreen (agent : Agent) (initial : State) (cancelled : Std.Mutex B
     for key in keys do
       if key == .kitty then
         unless kitty do
-          if xterm then Input.write stdout (Renderer.esc ++ ">4;0m")
-          Input.write stdout (Renderer.esc ++ ">1u")
+          enableKeyboard true
           kitty := true
       else
         state ← try handleKey agent queue cancelled stdout state key catch _ =>

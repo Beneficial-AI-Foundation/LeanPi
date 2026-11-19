@@ -91,6 +91,8 @@ class Terminal:
 
 def run(tty, child):
     tty.wait("fixture/fast")
+    tty.send(b"\x1b[?0u")
+    tty.wait(lambda: b"\x1b[>1u" in tty.raw)
     tty.send("/mo\t\r")
     tty.wait("Select model")
     tty.send("precise\r")
@@ -197,6 +199,7 @@ def main():
             for mode in (b"1049", b"2004", b"2026"):
                 assert tty.raw.rfind(b"\x1b[?" + mode + b"l") > tty.raw.rfind(b"\x1b[?" + mode + b"h") >= 0
             assert tty.raw.rfind(b"\x1b[?25h") > tty.raw.rfind(b"\x1b[?25l") >= 0
+            assert tty.raw.count(b"\x1b[>1u") == tty.raw.count(b"\x1b[<u") == 1
             print("Interactive PTY passed (streaming, tool expansion, resize, Escape, and terminal restoration)")
             print("Captured screen after resize and Escape")
             for line in captured.splitlines():

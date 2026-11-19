@@ -32,7 +32,7 @@ def write (stdout : IO.FS.Stream) (text : String) : IO Unit := do
     stdout.putStr text
     stdout.flush
 
-def withScreen (action : IO.FS.Stream → IO α) : IO α := do
+def withScreen (action : IO.FS.Stream → (Bool → IO Unit) → IO α) : IO α := do
   let stdout ← IO.getStdout
   unless (← (← IO.getStdin).isTty) && (← stdout.isTty) do
     throw (IO.userError "Interactive mode requires a terminal. Use leanpi -p for print mode.")
@@ -45,12 +45,18 @@ def withScreen (action : IO.FS.Stream → IO α) : IO α := do
         stdin := .inherit, stdout := .null, stderr := .null, inheritEnv := false
       } >>= (·.wait)
       unless code == 0 do throw (IO.userError "Could not enter raw terminal mode")
+      let disableKeyboard ← IO.mkRef ""
+      let enableKeyboard (kitty : Bool) : IO Unit := do
+        let disable := if kitty then esc ++ "<u" else esc ++ ">4;0m"
+        let enable := if kitty then esc ++ ">1u" else esc ++ ">4;2m"
+        let previous ← disableKeyboard.swap disable
+        write stdout (previous ++ enable)
       watchResize ()
       try
         write stdout (esc ++ "?1049h" ++ esc ++ "?2004h" ++ esc ++ "?u")
-        action stdout
+        action stdout enableKeyboard
       finally
-        try write stdout (Renderer.syncEnd ++ esc ++ "<u" ++ esc ++ ">4;0m" ++ esc ++
+        try write stdout (Renderer.syncEnd ++ (← disableKeyboard.get) ++ esc ++
             "?2004l" ++ esc ++ "0m" ++ esc ++ "?25h" ++ esc ++ "?1049l")
         finally unwatchResize ()
     finally restoreTerminal ()
