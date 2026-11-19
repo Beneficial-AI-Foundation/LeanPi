@@ -33,8 +33,8 @@ def base64url(data):
     return base64.urlsafe_b64encode(data).decode().rstrip("=")
 
 
-def bearer(label):
-    claim = {"https://api.openai.com/auth": {"chatgpt_account_id": "leanpi-test"}, "fixture": label}
+def bearer(label, account="leanpi-test"):
+    claim = {"https://api.openai.com/auth": {"chatgpt_account_id": account}, "fixture": label}
     return "leanpi-test." + base64url(json.dumps(claim).encode()) + ".invalid"
 
 
@@ -57,6 +57,11 @@ class Mock(http.server.BaseHTTPRequestHandler):
             assert self.headers["chatgpt-account-id"] == "leanpi-test"
             with self.server.guard:
                 self.server.requests.append((prompt, auth))
+            if prompt == "switch account" and auth == "Bearer " + bearer("rejected"):
+                fixture(self.server.directory / "auth.json", "new-account", "fixture-new-account",
+                        4102444800000, account="leanpi-other")
+                self.send(401, b'{"error":"fixture unauthorized"}')
+                return
             if prompt == "reject" and auth == "Bearer " + bearer("rejected"):
                 self.send(401, b'{"error":"fixture unauthorized"}')
             else:
@@ -91,6 +96,8 @@ class Mock(http.server.BaseHTTPRequestHandler):
             if refresh == "fixture-bad-response":
                 self.send(200, b'{"access_token":"fixture-redact-me","refresh_token":"fixture-drop-me"}')
                 return
+            if refresh == "fixture-install-failure":
+                os.chflags(self.server.directory / "auth.json", stat.UF_IMMUTABLE)
             label, refresh = "rotated", refresh + "-rotated"
         token = {"access_token": bearer(label), "refresh_token": refresh, "expires_in": 3600}
         self.send(200, json.dumps(token).encode())
@@ -163,10 +170,10 @@ def load_auth(auth):
     return json.loads(auth.read_text(encoding="utf-8-sig"))
 
 
-def fixture(auth, label, refresh, expires):
+def fixture(auth, label, refresh, expires, account="leanpi-test"):
     auth.write_text("\ufeff" + json.dumps({
         "another-provider": OTHER,
-        "openai-codex": {"type": "oauth", "access": bearer(label), "refresh": refresh,
+        "openai-codex": {"type": "oauth", "access": bearer(label, account), "refresh": refresh,
                          "expires": expires, "extra": ["preserve provider extension"]},
     }), encoding="utf-8")
     auth.chmod(0o600)
@@ -205,7 +212,7 @@ def login_checks(auth, env, server):
     data["another-provider"] = OTHER
     auth.write_text(json.dumps(data), encoding="utf-8")
     old = auth.read_bytes()
-    with tty(["auth", "login", "openai-codex"], env) as (proc, fd):
+    with tty(["--login", "openai-codex"], env) as (proc, fd):
         authorization(fd, server, None)
         os.write(fd, (REDIRECT + "?code=fixture-denied&%73tate=wrong\r").encode())
         assert b"fixture-denied" not in read_until(fd, b"State mismatch")
@@ -214,7 +221,7 @@ def login_checks(auth, env, server):
 
     for mode in ("redirect", "raw code", "code and state", "query"):
         code = "fixture+paste/" + mode
-        with tty(["auth", "login", "openai-codex"], env) as (proc, fd):
+        with tty(["--login", "openai-codex"], env) as (proc, fd):
             state, _ = authorization(fd, server, code)
             query = urlencode({"state": state, "code": code})
             value = {"redirect": REDIRECT + "?" + query, "raw code": code,
@@ -237,8 +244,7 @@ def login_checks(auth, env, server):
         read_until(fd, b"\x1b[?1049l")
         assert proc.wait(5) == 0
     assert load_auth(auth) == {"another-provider": OTHER}
-    for args in (["--logout", "openai-codex"], ["auth", "logout", "openai-codex"]):
-        subprocess.run([CLI, *args], env=env, timeout=5, check=True, capture_output=True)
+    subprocess.run([CLI, "--logout", "openai-codex"], env=env, timeout=5, check=True, capture_output=True)
     assert load_auth(auth) == {"another-provider": OTHER}
     print("Pasted redirect and code, mismatched pasted state, TUI login/logout, and repeated CLI logout passed.",
           flush=True)
@@ -300,6 +306,14 @@ def refresh_checks(auth, env, server):
     assert server.refreshes == ["fixture-concurrent", "fixture-near-expiry", "fixture-401"]
     print("Expired and near-expiry refresh, 401 replay, stale lock, and concurrent rotation passed.", flush=True)
 
+    fixture(auth, "rejected", "fixture-switch-account", 4102444800000)
+    requests, refreshes = len(server.requests), len(server.refreshes)
+    result = run("switch account")
+    assert result.returncode == 1 and not result.stdout and b"Codex account changed" in result.stderr
+    assert server.requests[requests:] == [("switch account", "Bearer " + bearer("rejected"))]
+    assert len(server.refreshes) == refreshes
+    print("401 does not replay a prompt after an account switch.", flush=True)
+
     fixture(auth, "old", "fixture-bad-response", 1)
     old = auth.read_bytes()
     result = run("malformed response")
@@ -312,6 +326,34 @@ def refresh_checks(auth, env, server):
         assert auth.read_text(encoding="utf-8") == malformed
     assert not list(auth.parent.glob(".auth.*"))
     print("Malformed auth.json and token responses preserve the original file and redact errors.", flush=True)
+
+    fixture(auth, "old", "fixture-install-failure", 1)
+    auth.chmod(0o640)
+    old = auth.read_bytes()
+    try:
+        result = run("install failure")
+    finally:
+        os.chflags(auth, 0)
+    recovery, = auth.parent.glob(".auth.*/auth.json")
+    assert result.returncode == 1 and not result.stdout
+    assert str(recovery.resolve()).encode() in result.stderr and b"fixture-" not in result.stderr
+    assert auth.read_bytes() == old and not lock.exists()
+    assert stat.S_IMODE(recovery.stat().st_mode) == 0o600
+    assert load_auth(recovery)["openai-codex"]["refresh"] == "fixture-install-failure-rotated"
+    print("Failed atomic install retains the rotated credential in a private recovery file.", flush=True)
+
+
+def logout_permission_check(auth, env):
+    fixture(auth, "old", "fixture-logout", 4102444800000)
+    logout_env = {key: value for key, value in env.items() if key != "LEANPI_TEST_OAUTH_PORT"}
+    auth.parent.chmod(0o600)
+    try:
+        result = subprocess.run([CLI, "--logout", "openai-codex"], env=logout_env, capture_output=True, timeout=5)
+    finally:
+        auth.parent.chmod(0o700)
+    assert result.returncode == 1 and not result.stdout and result.stderr
+    assert load_auth(auth)["openai-codex"]["refresh"] == "fixture-logout"
+    print("Logout reports an inaccessible auth.json without removing the credential.", flush=True)
 
 
 def main():
@@ -331,6 +373,7 @@ def main():
             try:
                 login_checks(auth, env, server)
                 refresh_checks(auth, env, server)
+                logout_permission_check(auth, env)
                 assert not server.challenges
             finally:
                 server.shutdown()

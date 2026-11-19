@@ -299,6 +299,8 @@ private def connect (prompt : String) (rejected : Option Auth.OAuthCredentials)
     | .apiKey (some key) => pure (key, none)
     | .apiKey none => throw (IO.userError "Codex API key is unavailable")
   let some account := OAuth.accountId bearer | throw (IO.userError "Codex credential has no account ID")
+  if rejected.any (fun old => OAuth.accountId old.access != some account) then
+    throw (IO.userError "Codex account changed after HTTP 401. Submit the prompt again to use the new account.")
   if mockPort.isSome && !OAuth.syntheticBearer bearer account then
     throw (IO.userError "Mock mode requires a synthetic credential")
   if ← cancelled then throw (IO.userError "Request aborted")

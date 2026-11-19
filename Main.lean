@@ -52,8 +52,8 @@ private def authCommand (login : Bool) : IO UInt32 := do
 def main : List String → IO UInt32
   | [] => interactive
   | ["-p", prompt] => printPrompt prompt
-  | ["--login", "openai-codex"] | ["auth", "login", "openai-codex"] => authCommand true
-  | ["--logout", "openai-codex"] | ["auth", "logout", "openai-codex"] => authCommand false
+  | ["--login", "openai-codex"] => authCommand true
+  | ["--logout", "openai-codex"] => authCommand false
   | _ => do
     (← IO.getStderr).putStrLn "Usage: leanpi [-p \"<prompt>\" | --login openai-codex | --logout openai-codex]"
     return 2

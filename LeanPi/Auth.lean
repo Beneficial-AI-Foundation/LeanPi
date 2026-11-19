@@ -147,10 +147,10 @@ private def withLock (path : System.FilePath) (cancelled : BaseIO Bool)
     renew
     action renew
   finally
-    if (← mtime.get).isSome && (← modified lock) == (← mtime.get) then
-      try IO.FS.removeDir lock catch
-        | .noFileOrDirectory .. => pure ()
-        | _ => throw (IO.userError "Could not release auth.json lock")
+    try
+      if (← mtime.get).isSome && (← modified lock) == (← mtime.get) then
+        IO.FS.removeDir lock
+    catch _ => pure ()
 
 /-- Read one provider credential. Errors omit file contents and provider-supplied values. -/
 def read (provider : String) : IO (Option Credential) := do
@@ -166,18 +166,23 @@ def readLocked (provider : String) (cancelled : BaseIO Bool) : IO (Option Creden
   withLock path cancelled fun _ => do
     credentialAt (← readEntries path) provider
 
-private def withStagingFile (parent : System.FilePath) (action : System.FilePath → IO α) : IO α := do
+private def withStagingFile (parent : System.FilePath)
+    (action : System.FilePath → BaseIO Unit → IO α) : IO α := do
   let out ← IO.Process.output {
     cmd := "/usr/bin/mktemp", args := #["-d", (parent / ".auth.XXXXXXXX").toString] }
   unless out.exitCode == 0 do throw (IO.userError "Could not stage auth.json")
   let dir : System.FilePath := ⟨out.stdout.trimAscii.toString⟩
   let stage := dir / "auth.json"
-  try action stage
+  let retain ← IO.mkRef false
+  try
+    runQuiet "/bin/chmod" #["-N", dir.toString]
+    action stage (retain.set true)
   finally
-    try IO.FS.removeFile stage catch
-      | .noFileOrDirectory .. => pure ()
-      | _ => throw (IO.userError "Could not remove staged auth.json")
-    IO.FS.removeDir dir
+    unless ← retain.get do
+      try IO.FS.removeFile stage catch
+        | .noFileOrDirectory .. => pure ()
+        | _ => throw (IO.userError "Could not remove staged auth.json")
+      IO.FS.removeDir dir
 
 private def ensureAuthFile : IO System.FilePath := do
   let dir ← agentDir
@@ -186,7 +191,7 @@ private def ensureAuthFile : IO System.FilePath := do
   let dir ← IO.FS.realPath dir
   let path := dir / "auth.json"
   unless ← path.pathExists do
-    withStagingFile dir fun stage => do
+    withStagingFile dir fun stage _ => do
       IO.FS.writeFile stage "{}"
       IO.setAccessRights stage { user := { read := true, write := true } }
       try IO.FS.hardLink stage path catch
@@ -196,15 +201,25 @@ private def ensureAuthFile : IO System.FilePath := do
 
 private def writeEntries (path : System.FilePath) (renew : IO Unit) (next : IO (Json × α)) : IO α := do
   let some parent := path.parent | throw (IO.userError "Invalid auth.json path")
-  withStagingFile parent fun stage => do
+  withStagingFile parent fun stage retain => do
     -- Preserve existing mode and ACLs inside the private staging directory.
     runQuiet "/bin/cp" #["-p", path.toString, stage.toString]
     let h ← IO.FS.Handle.mk stage .write
     let (entries, result) ← next
     h.putStr (entries.pretty)
     h.flush
-    renew
-    IO.FS.rename stage path
+    try
+      renew
+      IO.FS.rename stage path
+    catch _ =>
+      -- A refresh may have invalidated the only token in the installed file.
+      retain
+      try
+        IO.setAccessRights stage { user := { read := true, write := true } }
+        runQuiet "/bin/chmod" #["-N", stage.toString]
+      catch _ =>
+        throw (IO.userError s!"Could not install auth.json or set recovery file permissions. Recovery file is in a private directory at {stage}")
+      throw (IO.userError s!"Could not install auth.json. Recovery file retained at {stage}")
     return result
 
 private def oauthFields (credential : OAuthCredentials) : List (String × Json) := [
@@ -220,8 +235,12 @@ def storeOAuth (provider : String) (credential : OAuthCredentials) : IO Unit := 
 
 def remove (provider : String) : IO Unit := do
   let path := (← agentDir) / "auth.json"
-  unless ← path.pathExists do return
-  let path ← IO.FS.realPath path
+  let path ← try
+    discard path.metadata
+    IO.FS.realPath path
+  catch
+    | .noFileOrDirectory .. => return
+    | e => throw e
   withLock path (pure false) fun renew => do
     let entries ← readEntries path
     let .ok members := entries.getObj? | throw (IO.userError "Invalid auth.json")
