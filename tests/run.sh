@@ -5,6 +5,7 @@ lake build leanpi leanpi-tests leanpi-tui-tests leanpi-agent-tests leanpi-oauth-
 .lake/build/bin/leanpi-tui-tests
 .lake/build/bin/leanpi-agent-tests
 .lake/build/bin/leanpi-oauth-tests
+python3 -I tests/datasafety.py
 python3 -I tests/mock.py
 python3 -I tests/oauth.py
 python3 -I tests/tui.py

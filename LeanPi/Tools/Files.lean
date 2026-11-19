@@ -1,15 +1,22 @@
 import LeanPi.Tools.Definitions
+import LeanPi.FileIO
 
 namespace LeanPi.Tools
 open Lean System
 
-def resolvePath (cwd : FilePath) (path : String) : IO FilePath := do
+def absolutePath (cwd : FilePath) (path : String) : IO FilePath := do
   if path.contains '\x00' then throw (IO.userError "Invalid path")
-  let path := if path.startsWith "@" then (path.drop 1).toString else path
+  let mut path := path
   if path == "~" || path.startsWith "~/" then
     if let some home ← IO.getEnv "HOME" then
-      return (⟨home⟩ : FilePath) / (path.drop 2).toString
-  return cwd / path
+      path := (FilePath.mk home / (path.drop 2).toString).toString
+  let parts := ((cwd / path).toString.splitOn "/").foldl (init := []) fun parts part =>
+    if part == ".." then parts.drop 1
+    else if part.isEmpty || part == "." then parts else part :: parts
+  return ⟨"/" ++ String.intercalate "/" parts.reverse⟩
+
+def resolvePath (cwd : FilePath) (path : String) : IO FilePath :=
+  absolutePath cwd (if path.startsWith "@" then (path.drop 1).toString else path)
 
 private def withReadError (path : FilePath) (action : IO α) : IO α := do
   try action catch
@@ -111,7 +118,7 @@ def read (cwd : FilePath) (call : ToolCall) (cancelled : BaseIO Bool) : IO (Arra
         truncated := ""
   let startLine := start + 1
   if !truncated.isEmpty && firstLineBytes > 0 then
-    return text s!"[Line {startLine} is {formatSize firstLineBytes}, exceeds 50.0KB limit. Use bash: sed -n '{startLine}p' {path} | head -c 51200]"
+    return text s!"[Line {startLine} is {formatSize firstLineBytes}, exceeds 50.0KB limit.]"
   let output := String.intercalate "\n" lines.toList
   if !truncated.isEmpty then
     let reason := if truncated == "bytes" then " (50.0KB limit)" else ""
@@ -127,7 +134,7 @@ def write (cwd : FilePath) (call : ToolCall) (cancelled : BaseIO Bool) : IO (Arr
   checkAbort cancelled
   if let some parent := absolute.parent then IO.FS.createDirAll parent
   checkAbort cancelled
-  IO.FS.writeFile absolute content
+  FileIO.replace absolute.toString content.toUTF8 none
   return text s!"Successfully wrote to {path}"
 
 end LeanPi.Tools

@@ -1,13 +1,19 @@
 #include <lean/lean.h>
 #include <curl/curl.h>
+#include <CoreFoundation/CoreFoundation.h>
+#include <copyfile.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <limits.h>
 #include <poll.h>
 #include <pthread.h>
 #include <signal.h>
 #include <stdatomic.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/file.h>
+#include <sys/stat.h>
 #include <termios.h>
 #include <time.h>
 #include <unistd.h>
@@ -30,6 +36,215 @@ static lean_obj_res ok(lean_obj_arg value) {
 
 static lean_obj_res failure(const char *message) {
   return lean_io_result_mk_error(lean_mk_io_user_error(lean_mk_string(message)));
+}
+
+static lean_obj_res file_error(const char *action, const char *path, int err) {
+  char message[PATH_MAX + 128];
+  snprintf(message, sizeof(message), "%s '%s': %s", action, path, strerror(err));
+  return failure(message);
+}
+
+lean_obj_res leanpi_edit_nfkc(b_lean_obj_arg value) {
+  CFStringRef input = CFStringCreateWithBytes(NULL, (const UInt8 *)lean_string_cstr(value),
+      (CFIndex)lean_string_size(value) - 1, kCFStringEncodingUTF8, false);
+  if (!input) return failure("Could not read Unicode edit text");
+  CFMutableStringRef text = CFStringCreateMutableCopy(NULL, 0, input);
+  CFRelease(input);
+  if (!text) return failure("Could not allocate Unicode edit text");
+  CFStringNormalize(text, kCFStringNormalizationFormKC);
+  CFRange range = CFRangeMake(0, CFStringGetLength(text));
+  CFIndex size = 0;
+  CFStringGetBytes(text, range, kCFStringEncodingUTF8, 0, false, NULL, 0, &size);
+  lean_object *bytes = lean_alloc_sarray(1, size, size);
+  CFStringGetBytes(text, range, kCFStringEncodingUTF8, 0, false, lean_sarray_cptr(bytes), size, NULL);
+  CFRelease(text);
+  return ok(bytes);
+}
+
+// Keep the original inode pinned so its identity cannot be recycled after unlink.
+static pthread_once_t identity_once = PTHREAD_ONCE_INIT;
+static lean_external_class *identity_class;
+
+static void close_identity(void *data) { close((int)(intptr_t)data); }
+static void visit_identity(void *data, b_lean_obj_arg visit) { (void)data; (void)visit; }
+static void init_identity(void) {
+  identity_class = lean_register_external_class(close_identity, visit_identity);
+}
+static lean_object *file_identity(int fd) {
+  pthread_once(&identity_once, init_identity);
+  return lean_alloc_external(identity_class, (void *)(intptr_t)fd);
+}
+static int identity_fd(b_lean_obj_arg identity) {
+  return (int)(intptr_t)lean_get_external_data(identity);
+}
+static int same_file(const struct stat *a, const struct stat *b) {
+  return a->st_dev == b->st_dev && a->st_ino == b->st_ino;
+}
+static int path_names_file(const char *path, const struct stat *file) {
+  struct stat current;
+  return stat(path, &current) == 0 && same_file(file, &current);
+}
+
+lean_obj_res leanpi_read_regular(b_lean_obj_arg name) {
+  const char *path = lean_string_cstr(name);
+  int fd = open(path, O_RDONLY | O_CLOEXEC | O_NONBLOCK);
+  if (fd < 0) return file_error("Cannot read", path, errno);
+  struct stat info;
+  int err = EINVAL;
+  if (fstat(fd, &info) != 0) { err = errno; goto fail; }
+  if (!S_ISREG(info.st_mode) || info.st_size < 0 || (uintmax_t)info.st_size > SIZE_MAX / 2)
+    goto fail;
+  size_t size = (size_t)info.st_size;
+  lean_object *bytes = lean_alloc_sarray(1, size, size);
+  for (size_t offset = 0; offset < size;) {
+    ssize_t n = read(fd, lean_sarray_cptr(bytes) + offset, size - offset);
+    if (n < 0 && errno == EINTR) continue;
+    if (n <= 0) {
+      err = n < 0 ? errno : EIO;
+      lean_dec(bytes);
+      goto fail;
+    }
+    offset += (size_t)n;
+  }
+  lean_object *pair = lean_alloc_ctor(0, 2, 0);
+  lean_ctor_set(pair, 0, file_identity(fd));
+  lean_ctor_set(pair, 1, bytes);
+  return ok(pair);
+fail:
+  close(fd);
+  return file_error("Cannot read regular file", path, err);
+}
+
+static int matches_prefix(int fd, b_lean_obj_arg bytes) {
+  const uint8_t *data = lean_sarray_cptr(bytes);
+  size_t size = lean_sarray_size(bytes);
+  uint8_t buf[16384];
+  for (size_t offset = 0; offset < size;) {
+    size_t count = size - offset < sizeof(buf) ? size - offset : sizeof(buf);
+    ssize_t n = pread(fd, buf, count, (off_t)offset);
+    if (n < 0 && errno == EINTR) continue;
+    if (n <= 0 || memcmp(buf, data + offset, (size_t)n) != 0) return 0;
+    offset += (size_t)n;
+  }
+  return 1;
+}
+
+// Resolve the target of a dangling final symlink as well as existing files.
+static int resolve_file(const char *path, char result[PATH_MAX]) {
+  char pending[PATH_MAX];
+  if (strlen(path) >= sizeof(pending)) return ENAMETOOLONG;
+  strcpy(pending, path);
+  for (int depth = 0; depth < 40; depth++) {
+    if (realpath(pending, result)) return 0;
+    if (errno != ENOENT) return errno;
+    char link[PATH_MAX];
+    ssize_t n = readlink(pending, link, sizeof(link) - 1);
+    if (n < 0 && errno != EINVAL && errno != ENOENT) return errno;
+    char *slash = strrchr(pending, '/');
+    if (!slash || !slash[1]) return EINVAL;
+    if (n < 0) {
+      // Resolve the parent before staging so a symlinked directory is followed once.
+      char leaf[PATH_MAX], parent[PATH_MAX];
+      strcpy(leaf, slash + 1);
+      if (slash == pending) slash[1] = '\0'; else *slash = '\0';
+      if (!realpath(pending, parent)) return errno;
+      int length = snprintf(result, PATH_MAX, "%s/%s", parent, leaf);
+      return length >= PATH_MAX ? ENAMETOOLONG : 0;
+    }
+    if ((size_t)n == sizeof(link) - 1) return ENAMETOOLONG;
+    link[n] = '\0';
+    if (link[0] == '/') strcpy(pending, link);
+    else if ((size_t)(slash - pending) + 1 + (size_t)n < sizeof(pending)) strcpy(slash + 1, link);
+    else return ENAMETOOLONG;
+  }
+  return ELOOP;
+}
+
+static int matches_content(int fd, b_lean_obj_arg bytes, const struct stat *before) {
+  struct stat end;
+  return matches_prefix(fd, bytes) && fstat(fd, &end) == 0 &&
+      (uintmax_t)end.st_size == lean_sarray_size(bytes) &&
+      end.st_mtimespec.tv_sec == before->st_mtimespec.tv_sec &&
+      end.st_mtimespec.tv_nsec == before->st_mtimespec.tv_nsec &&
+      end.st_ctimespec.tv_sec == before->st_ctimespec.tv_sec &&
+      end.st_ctimespec.tv_nsec == before->st_ctimespec.tv_nsec;
+}
+
+static int preserve_permissions(int from, int to, const struct stat *original) {
+  struct stat staged;
+  if (fstat(to, &staged) != 0) return -1;
+  if ((staged.st_uid != original->st_uid || staged.st_gid != original->st_gid) &&
+      fchown(to, original->st_uid, original->st_gid) != 0) return -1;
+  return fcopyfile(from, to, NULL, COPYFILE_ACL) == 0 && fchmod(to, original->st_mode & 0777) == 0 ? 0 : -1;
+}
+
+lean_obj_res leanpi_replace_file(b_lean_obj_arg name, b_lean_obj_arg content, b_lean_obj_arg snapshot) {
+  const char *path = lean_string_cstr(name);
+  char target[PATH_MAX], staged[PATH_MAX], current[PATH_MAX];
+  int err = resolve_file(path, target);
+  int fd = -1, original = -1;
+  int editing = !lean_is_scalar(snapshot);
+  if (editing && err == ENOENT) err = ESTALE;
+  if (err) goto fail;
+  original = open(target, O_WRONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+  if (original < 0 && errno != ENOENT) { err = errno; goto fail; }
+  struct stat info, expected;
+  if (original >= 0) {
+    if (flock(original, LOCK_EX | LOCK_NB) != 0) {
+      err = errno == EWOULDBLOCK ? ESTALE : errno;
+      goto fail;
+    }
+    if (fstat(original, &info) != 0) { err = errno; goto fail; }
+    if (!S_ISREG(info.st_mode)) { err = EINVAL; goto fail; }
+  }
+  b_lean_obj_arg pair = editing ? lean_ctor_get(snapshot, 0) : NULL;
+  int read_fd = editing ? identity_fd(lean_ctor_get(pair, 0)) : -1;
+  if (editing && (original < 0 || fstat(read_fd, &expected) != 0 || !same_file(&info, &expected))) {
+    err = ESTALE;
+    goto fail;
+  }
+  size_t prefix = (size_t)(strrchr(target, '/') - target + 1);
+  if (prefix + 28 >= sizeof(staged)) { err = ENAMETOOLONG; goto fail; }
+  memcpy(staged, target, prefix);
+  for (int attempt = 0; attempt < 10; attempt++) {
+    snprintf(staged + prefix, sizeof(staged) - prefix, ".leanpi-%08x%08x", arc4random(), arc4random());
+    fd = open(staged, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, original < 0 ? 0666 : 0600);
+    if (fd >= 0 || errno != EEXIST) break;
+  }
+  if (fd < 0) { err = errno; goto fail; }
+  const uint8_t *data = lean_sarray_cptr(content);
+  size_t size = lean_sarray_size(content);
+  for (size_t offset = 0; offset < size;) {
+    ssize_t n = write(fd, data + offset, size - offset);
+    if (n < 0 && errno == EINTR) continue;
+    if (n <= 0) { err = n < 0 ? errno : EIO; goto discard; }
+    offset += (size_t)n;
+  }
+  if ((original >= 0 && preserve_permissions(original, fd, &info) != 0) || fsync(fd) != 0) {
+    err = errno;
+    goto discard;
+  }
+  if (close(fd) != 0) { err = errno; goto discard; }
+  if (resolve_file(path, current) != 0 || strcmp(target, current) != 0 ||
+      (editing && !matches_content(read_fd, lean_ctor_get(pair, 1), &info)) ||
+      (original >= 0 && !path_names_file(target, &info))) {
+    err = ESTALE;
+    goto discard;
+  }
+  // shortcut: pre-rename checks cannot serialize a writer that does not cooperate.
+  if (original >= 0) {
+    if (rename(staged, target) != 0) { err = errno; goto discard; }
+  } else {
+    if (link(staged, target) != 0) { err = errno; goto discard; }
+    unlink(staged);
+  }
+  if (original >= 0) close(original);
+  return ok(lean_box(0));
+discard:
+  unlink(staged);
+fail:
+  if (original >= 0) close(original);
+  return file_error(err == ESTALE ? "File changed during tool operation" : "Cannot replace file", path, err);
 }
 
 static void close_request(struct request *req) {

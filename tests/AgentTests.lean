@@ -130,7 +130,41 @@ private def testSession : IO Unit := do
     check "append repairs a missing final line terminator" ((← Session.load path).entries.size == fixture.entries.size + 1)
   IO.println "Pi v3 session fixture round trip, context edit, model, and branch passed"
 
+private def ioError (action : IO α) : IO String := do
+  try
+    let _ ← action
+    return ""
+  catch error => return error.toString
+
+private def editConflict (cwd : FilePath) : IO Unit := do
+  let path := cwd / "edit-conflict"
+  let edit := call "edit" [("path", toJson "edit-conflict"), ("oldText", toJson "old"), ("newText", toJson "ours")]
+  let before := "old\noriginal\n"
+  let concurrent := "old\nfrom the editor\n"
+  for replaceInode in [false, true] do
+    IO.FS.writeFile path before
+    let checks ← IO.mkRef 0
+    let changed ← IO.mkRef false
+    let cancelled : BaseIO Bool := do
+      checks.modify (· + 1)
+      if (← checks.get) == 2 then
+        let result ← EIO.toBaseIO do
+          if replaceInode then IO.FS.rename path (cwd / "old-inode")
+          IO.FS.writeFile path concurrent
+        changed.set result.isOk
+      return false
+    let error ← ioError (Tools.edit cwd edit cancelled)
+    check "S2 edit detects content and inode changes" (error.contains "File changed" && (← changed.get) &&
+      (← IO.FS.readFile path) == concurrent)
+  IO.println "S2 edit conflict regression passed"
+
 def main : List String → IO Unit
+  | ["tool", cwd, name, args] => do
+    let (output, failed) ← Tools.run ⟨cwd⟩
+      { id := "data-safety", name, arguments := ← IO.ofExcept (Json.parse args) }
+      (pure false) (fun _ => pure ())
+    if failed then throw (IO.userError (ContentBlock.texts output))
+    IO.println (ContentBlock.texts output)
   | ["parse", path] => do
     let saved ← Session.load ⟨path⟩
     let messages ← IO.ofExcept (Session.messages saved)
@@ -141,4 +175,5 @@ def main : List String → IO Unit
     IO.FS.withTempDir fun dir => do
       testAgent dir
       testTools dir
-  | _ => throw (IO.userError "Expected no arguments or parse <session>")
+      editConflict dir
+  | _ => throw (IO.userError "Unknown agent test mode")

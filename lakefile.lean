@@ -24,7 +24,8 @@ extern_lib libleanpishim pkg := do
   buildStaticLib (pkg.staticLibDir / nameToStaticLib "leanpishim") #[o, tui]
 
 private def curlLinkArgs : Array String :=
-  #["-L/Library/Developer/CommandLineTools/SDKs/MacOSX26.5.sdk/usr/lib", "-lcurl"]
+  #["-L/Library/Developer/CommandLineTools/SDKs/MacOSX26.5.sdk/usr/lib", "-lcurl",
+    "-F/Library/Developer/CommandLineTools/SDKs/MacOSX26.5.sdk/System/Library/Frameworks", "-framework", "CoreFoundation"]
 
 @[default_target]
 lean_exe leanpi where
@@ -44,6 +45,7 @@ lean_exe «leanpi-tui-tests» where
 lean_exe «leanpi-agent-tests» where
   srcDir := "tests"
   root := `AgentTests
+  moreLinkArgs := curlLinkArgs
 
 lean_exe «leanpi-oauth-tests» where
   srcDir := "tests"
