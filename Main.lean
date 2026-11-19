@@ -1,4 +1,6 @@
 import LeanPi.Providers.OpenAICodex
+import LeanPi.InteractiveFixture
+import LeanPi.InteractiveProvider
 import LeanPi.Terminal
 import Std.Sync.Mutex
 
@@ -28,8 +30,19 @@ private def printPrompt (prompt : String) : IO UInt32 := do
     if ← wrote.get then stdout.putStrLn ""
     exitCode.get
 
+private def interactive : IO UInt32 := do
+  try
+    let agent ← if (← IO.getEnv "LEANPI_TEST_TUI") == some "1" then
+      Interactive.fixtureAgent
+    else Interactive.providerAgent OpenAICodex.provider ("openai-codex/" ++ OpenAICodex.model)
+    Interactive.run agent
+  catch e =>
+    (← IO.getStderr).putStrLn e.toString
+    return 1
+
 def main : List String → IO UInt32
+  | [] => interactive
   | ["-p", prompt] => printPrompt prompt
   | _ => do
-    (← IO.getStderr).putStrLn "Usage: leanpi -p \"<prompt>\""
+    (← IO.getStderr).putStrLn "Usage: leanpi [-p \"<prompt>\"]"
     return 2
