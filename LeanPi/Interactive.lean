@@ -1,4 +1,5 @@
 import LeanPi.Terminal
+import LeanPi.OAuth
 import LeanPi.Tui.Input
 import LeanPi.Tui.Completion
 import Std.Sync.Mutex
@@ -83,6 +84,7 @@ private structure State where
   lastCtrlC : Option Nat := none
   lastEscape : Option Nat := none
   quit : Bool := false
+  login : Bool := false
 
 private def nowMs : IO Nat :=
   return (← Std.Time.Timestamp.now).toMillisecondsSinceUnixEpoch.val.toNat
@@ -178,7 +180,7 @@ private def treeMenu (agent : Agent) (state : State) : IO State := do
 private def command (agent : Agent) (stdout : IO.FS.Stream) (state : State) (text : String) : IO State := do
   let cmd : String := (text.takeWhile (fun c : Char => !c.isWhitespace)).toString
   let args : String := (text.drop cmd.length).trimAscii.toString
-  if state.running && #[ "/new", "/resume", "/tree", "/model", "/name" ].contains cmd then
+  if state.running && #[ "/new", "/resume", "/tree", "/model", "/name", "/login", "/logout" ].contains cmd then
     return { state with status := "Wait for the current request or press Escape to abort" }
   match cmd with
   | "/quit" => return { state with quit := true }
@@ -204,6 +206,14 @@ private def command (agent : Agent) (stdout : IO.FS.Stream) (state : State) (tex
     agent.nameSession args
     return { state with info := ← agent.sessionInfo, status := "Session renamed" }
   | "/copy" => copyReply stdout state
+  | "/login" | "/logout" =>
+    if !args.isEmpty && args != OAuth.providerId then
+      return { state with status := s!"Usage {cmd} {OAuth.providerId}" }
+    if cmd == "/login" then return { state with login := true }
+    try
+      OAuth.logout
+      return { state with status := "Signed out of OpenAI Codex" }
+    catch e => return { state with status := e.toString }
   | "/reload" =>
     let config ← loadConfig
     return { state with config, status := if config.warning.isEmpty then "Configuration reloaded" else config.warning }
@@ -358,7 +368,7 @@ private def render (state : State) : Renderer.Frame :=
   }
 
 private def runScreen (agent : Agent) (initial : State) (cancelled : Std.Mutex Bool)
-    (stdout : IO.FS.Stream) (enableKeyboard : Bool → IO Unit) : IO UInt32 := do
+    (stdout : IO.FS.Stream) (enableKeyboard : Bool → IO Unit) : IO (UInt32 × State) := do
   let queue ← Std.Mutex.new (#[] : Array Pending)
   let mut state := initial
   let mut input : Input.State := .normal
@@ -368,8 +378,8 @@ private def runScreen (agent : Agent) (initial : State) (cancelled : Std.Mutex B
   let mut kitty := false
   let mut xterm := false
   let mut dirty := true
-  while !state.quit do
-    if ← Terminal.interrupted then return 130
+  while !state.quit && !state.login do
+    if ← Terminal.interrupted then return (130, state)
     let now ← IO.monoMsNow
     let force := now - lastSize >= 250
     if force then lastSize := now
@@ -406,8 +416,8 @@ private def runScreen (agent : Agent) (initial : State) (cancelled : Std.Mutex B
         state ← try handleKey agent queue cancelled stdout state key catch _ =>
           pure { state with status := "Action failed", overlay := none }
         dirty := true
-        if state.quit then break
-  return 0
+        if state.quit || state.login then break
+  return (0, state)
 
 def run (agent : Agent) : IO UInt32 := do
   let config ← loadConfig
@@ -415,8 +425,16 @@ def run (agent : Agent) : IO UInt32 := do
   let info ← agent.sessionInfo
   let transcript := Transcript.ofMessages (← agent.messages)
   let cancelled ← Std.Mutex.new false
+  let mut state := { config, cwd, info, transcript, status := config.warning : State }
   try
-    Input.withScreen (runScreen agent { config, cwd, info, transcript, status := config.warning } cancelled)
+    repeat
+      let (code, next) ← Input.withScreen (runScreen agent state cancelled)
+      unless next.login do return code
+      let status ← try
+        OAuth.login
+        pure "Signed in to OpenAI Codex"
+      catch e => pure e.toString
+      state := { next with login := false, status }
   finally
     cancelled.atomically (set true)
     try agent.abort catch _ => pure ()

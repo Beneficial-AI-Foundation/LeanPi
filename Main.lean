@@ -40,9 +40,20 @@ private def interactive : IO UInt32 := do
     (← IO.getStderr).putStrLn e.toString
     return 1
 
+private def authCommand (login : Bool) : IO UInt32 := do
+  try
+    if login then OAuth.login else OAuth.logout
+    IO.println (if login then "Signed in to OpenAI Codex" else "Signed out of OpenAI Codex")
+    return 0
+  catch e =>
+    (← IO.getStderr).putStrLn e.toString
+    return 1
+
 def main : List String → IO UInt32
   | [] => interactive
   | ["-p", prompt] => printPrompt prompt
+  | ["--login", "openai-codex"] | ["auth", "login", "openai-codex"] => authCommand true
+  | ["--logout", "openai-codex"] | ["auth", "logout", "openai-codex"] => authCommand false
   | _ => do
-    (← IO.getStderr).putStrLn "Usage: leanpi [-p \"<prompt>\"]"
+    (← IO.getStderr).putStrLn "Usage: leanpi [-p \"<prompt>\" | --login openai-codex | --logout openai-codex]"
     return 2
