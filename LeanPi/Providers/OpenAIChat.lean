@@ -47,6 +47,7 @@ private def body (request : ModelRequest) : Json :=
     else #[role "system" (toJson request.systemPrompt)] ++ messages
   let fields := if request.tools.isEmpty then [] else
     [("tools", toJson (request.tools.map fun tool => typed "function" [("function", toJson tool)]))]
+  let fields := fields ++ request.thinking.toList.map fun level => ("reasoning_effort", toJson level)
   Json.mkObj ([("model", toJson request.model), ("stream", toJson true), ("messages", .arr messages),
     ("stream_options", Json.mkObj [("include_usage", toJson true)])] ++ fields)
 
@@ -71,20 +72,26 @@ private structure PendingCall where
 private def stream (request : ModelRequest) (emit : Emit) (cancelled : BaseIO Bool) : IO Unit := do
   let initial : AssistantMessage := {
     api := "openai-completions"
-    provider := "openai"
+    provider := request.providerName.getD "openai"
     model := request.model
     timestamp := ← nowMs }
   let message ← IO.mkRef initial
   let pending ← IO.mkRef (#[] : Array PendingCall)
   let textIndex ← IO.mkRef (none : Option Nat)
+  let thinkingIndex ← IO.mkRef (none : Option Nat)
   let openRequest := do
-    let (url, key) ← urlAndKey "openai" "OPENAI_API_KEY" "OPENAI_BASE_URL" "https://api.openai.com/v1" "/chat/completions"
-    Curl.openRequest "POST" url #[("authorization", "Bearer " ++ key),
-      ("content-type", "application/json"), ("accept", "text/event-stream")] (body request).compress.toUTF8
+    let (url, key) ← urlAndKey "openai" "OPENAI_API_KEY" "OPENAI_BASE_URL" "https://api.openai.com/v1" "/chat/completions" request
+    let headers ← requestHeaders #[("authorization", "Bearer " ++ key),
+      ("content-type", "application/json"), ("accept", "text/event-stream")] request.headers
+    Curl.openRequest "POST" url headers (body request).compress.toUTF8
   receive openRequest message emit cancelled fun data => do
     if data.trimAscii.toString == "[DONE]" then
       let reason := stopReason ((← message.get).rawStopReason.getD "")
       if reason == .error then return ← stop message emit .error "Invalid OpenAI finish reason"
+      if let some index ← thinkingIndex.get then
+        let current ← message.get
+        if let some (.thinking block) := current.content[index]? then
+          emit (.thinkingEnd index block.thinking current)
       if let some index ← textIndex.get then
         let current ← message.get
         if let some (.text block) := current.content[index]? then
@@ -108,6 +115,17 @@ private def stream (request : ModelRequest) (emit : Emit) (cancelled : BaseIO Bo
     if let .ok reason := choice.getObjValAs? String "finish_reason" then
       message.modify fun current => { current with rawStopReason := some reason }
     let delta := get choice "delta"
+    let reasoning := (delta.getObjValAs? String "reasoning_content").toOption.getD (str delta "reasoning")
+    unless reasoning.isEmpty do
+      let index ← match ← thinkingIndex.get with
+        | some index => pure index
+        | none => do
+          let (index, current) ← push message (.thinking { thinking := "" })
+          thinkingIndex.set (some index)
+          emit (.thinkingStart index current)
+          pure index
+      if let some (.thinking block) := (← message.get).content[index]? then
+        emit (.thinkingDelta index reasoning (← put message index (.thinking { block with thinking := block.thinking ++ reasoning })))
     let value := str delta "content"
     unless value.isEmpty do
       let index ← match ← textIndex.get with

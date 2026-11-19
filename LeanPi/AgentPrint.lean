@@ -8,22 +8,24 @@ import LeanPi.Terminal
 namespace LeanPi.AgentPrint
 open Lean System
 
-private structure Args where
+structure Args where
   continued : Bool := false
   resume : Bool := false
   persist : Bool := true
   session : Option FilePath := none
   model : Option String := none
   provider : Option String := none
+  thinking : Option String := none
   text : List String := []
 
 private def validate (opts : Args) : Except String Args :=
   if !opts.persist && (opts.continued || opts.resume || opts.session.isSome) then
     .error "--no-session cannot be combined with session selection"
-  else if opts.text.isEmpty then .error "Specify a prompt for -p"
+  else if opts.thinking.any (fun level => !["off", "minimal", "low", "medium", "high", "xhigh", "max"].contains level) then
+    .error "Unknown thinking level"
   else .ok { opts with text := opts.text.reverse }
 
-private def arguments : List String → Args → Except String Args
+def arguments : List String → Args → Except String Args
   | [], opts => validate opts
   | "-p" :: rest, opts | "--print" :: rest, opts => arguments rest opts
   | "-c" :: rest, opts | "--continue" :: rest, opts =>
@@ -34,6 +36,7 @@ private def arguments : List String → Args → Except String Args
   | "--session" :: path :: rest, opts => arguments rest { opts with session := some ⟨path⟩ }
   | "--model" :: model :: rest, opts => arguments rest { opts with model := some model }
   | "--provider" :: provider :: rest, opts => arguments rest { opts with provider := some provider }
+  | "--thinking" :: level :: rest, opts => arguments rest { opts with thinking := some level }
   | "--" :: rest, opts => validate { opts with text := rest.reverse ++ opts.text }
   | arg :: rest, opts => if arg.startsWith "-" then .error s!"Unknown or incomplete option {arg}"
     else arguments rest { opts with text := arg :: opts.text }
@@ -101,7 +104,9 @@ private def execute (opts : Args) : IO UInt32 := do
       provider
       providerName
       cwd
-      request := { model := modelId, systemPrompt := Prompt.render parts, messages := history, tools := settings.tools }
+      request := {
+        model := modelId, systemPrompt := Prompt.render parts, messages := history, tools := settings.tools
+        thinking := opts.thinking.filter (· != "off") }
       steeringMode := settings.steeringMode
       followUpMode := settings.followUpMode
       cancelled := Terminal.interrupted } queue (String.intercalate " " opts.text) fun event => do
@@ -126,8 +131,12 @@ def run (args : List String) : IO UInt32 := do
   | .error error =>
     (← IO.getStderr).putStrLn error
     return 2
-  | .ok opts => try execute opts catch error =>
-    (← IO.getStderr).putStrLn error.toString
-    return 1
+  | .ok opts =>
+    if opts.text.isEmpty then
+      (← IO.getStderr).putStrLn "Specify a prompt for -p"
+      return 2
+    try execute opts catch error =>
+      (← IO.getStderr).putStrLn error.toString
+      return 1
 
 end LeanPi.AgentPrint

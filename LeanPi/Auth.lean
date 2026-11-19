@@ -57,6 +57,9 @@ private partial def expandKey (env : Json) (chars : List Char) (result : String)
     else expandKey env (first :: rest) (result.push '$')
   | first :: rest => expandKey env rest (result.push first)
 
+def resolveConfigValue (value : String) : IO (Option String) :=
+  if value.startsWith "!" then pure none else expandKey .null value.toList ""
+
 private def decode (value : Json) : IO Credential := do
   let invalid := IO.userError "Invalid credential in auth.json"
   match value.getObjValAs? String "type" with

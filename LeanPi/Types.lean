@@ -77,6 +77,10 @@ structure Usage where
   cost : Cost := {}
   deriving FromJson, ToJson, BEq, Inhabited
 
+def Usage.contextTokens (usage : Usage) : Nat :=
+  if usage.totalTokens > 0 then usage.totalTokens
+  else usage.input + usage.output + usage.cacheRead + usage.cacheWrite
+
 inductive StopReason where
   | pending | stop | length | toolUse | error | aborted | deferred
   deriving FromJson, ToJson, BEq, Inhabited
@@ -193,6 +197,7 @@ structure CompactionSummaryMessage where
   summary : String
   tokensBefore : Nat
   timestamp : Nat
+  usage : Option Usage := none
   deriving FromJson, ToJson, BEq
 
 inductive Message where
@@ -267,6 +272,13 @@ structure ModelRequest where
   systemPrompt : String
   messages : Array Message
   tools : Array ToolDeclaration := #[]
+  thinking : Option String := none
+  adaptiveThinking : Bool := false
+  maxTokens : Option Nat := none
+  providerName : Option String := none
+  baseUrl : Option String := none
+  apiKey : Option String := none
+  headers : Array (String × String) := #[]
 
 structure Provider where
   stream : (prompt : String) → (emit : AgentEvent → IO Unit) →

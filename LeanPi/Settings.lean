@@ -41,6 +41,8 @@ private def applyTools (base entries : Array String) : Array String := Id.run do
 structure Config where
   defaultProvider : Option String := none
   defaultModel : Option String := none
+  defaultThinkingLevel : Option String := none
+  compaction : Array Json := #[]
   steeringMode : Agent.QueueMode := .oneAtATime
   followUpMode : Agent.QueueMode := .oneAtATime
   tools : Array ToolDeclaration := #[]
@@ -58,6 +60,8 @@ def load (dir cwd : FilePath) : IO Config := do
   return {
     defaultProvider := setting "defaultProvider"
     defaultModel := setting "defaultModel"
+    defaultThinkingLevel := setting "defaultThinkingLevel"
+    compaction := #[global, project].filterMap fun value => (value.getObjVal? "compaction").toOption
     steeringMode := queueMode ((setting "steeringMode").or (setting "queueMode"))
     followUpMode := queueMode (setting "followUpMode")
     tools := names.filterMap Tools.declaration }

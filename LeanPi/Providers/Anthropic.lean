@@ -43,8 +43,18 @@ private def body (request : ModelRequest) : Json :=
   let tools := request.tools.map fun tool => Json.mkObj [("name", toJson tool.name),
     ("description", toJson tool.description), ("input_schema", tool.parameters)]
   let fields := if tools.isEmpty then [] else [("tools", toJson tools)]
+  let maxTokens := request.maxTokens.getD 8192
+  let thinking := match request.thinking with
+    | none => []
+    | some level => if request.adaptiveThinking then
+        [("thinking", typed "adaptive" []), ("output_config", Json.mkObj [("effort", toJson level)])]
+      else
+        let budget := match level with
+          | "minimal" => 1024 | "low" => 2048 | "medium" => 8192 | _ => 16384
+        if maxTokens <= 1024 then [] else
+          [("thinking", typed "enabled" [("budget_tokens", toJson (min (maxTokens - 1) budget))])]
   Json.mkObj ([("model", toJson request.model), ("system", toJson request.systemPrompt),
-    ("max_tokens", toJson (8192 : Nat)), ("stream", toJson true), ("messages", .arr (messages request))] ++ fields)
+    ("max_tokens", toJson maxTokens), ("stream", toJson true), ("messages", .arr (messages request))] ++ fields ++ thinking)
 
 private def stopReason : String → StopReason
   | "end_turn" | "stop_sequence" => .stop
@@ -63,16 +73,17 @@ private def usage (prior : Usage) (json : Json) : Usage :=
 private def stream (request : ModelRequest) (emit : Emit) (cancelled : BaseIO Bool) : IO Unit := do
   let initial : AssistantMessage := {
     api := "anthropic-messages"
-    provider := "anthropic"
+    provider := request.providerName.getD "anthropic"
     model := request.model
     timestamp := ← nowMs }
   let message ← IO.mkRef initial
   let slots ← IO.mkRef (#[] : Array (Nat × Nat))
   let pending ← IO.mkRef (#[] : Array (Nat × String))
   let openRequest := do
-    let (url, key) ← urlAndKey "anthropic" "ANTHROPIC_API_KEY" "ANTHROPIC_BASE_URL" "https://api.anthropic.com" "/v1/messages"
-    Curl.openRequest "POST" url #[("x-api-key", key), ("anthropic-version", "2023-06-01"),
-      ("content-type", "application/json"), ("accept", "text/event-stream")] (body request).compress.toUTF8
+    let (url, key) ← urlAndKey "anthropic" "ANTHROPIC_API_KEY" "ANTHROPIC_BASE_URL" "https://api.anthropic.com" "/v1/messages" request
+    let headers ← requestHeaders #[("x-api-key", key), ("anthropic-version", "2023-06-01"),
+      ("content-type", "application/json"), ("accept", "text/event-stream")] request.headers
+    Curl.openRequest "POST" url headers (body request).compress.toUTF8
   receive openRequest message emit cancelled fun data => do
     let .ok event := Json.parse data | return ← stop message emit .error "Invalid Anthropic SSE JSON"
     let kind := str event "type"
