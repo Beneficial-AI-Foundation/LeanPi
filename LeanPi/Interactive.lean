@@ -49,7 +49,7 @@ structure Agent where
   clearPending : IO Unit := pure ()
   clipboard : Option (String → IO Unit) := none
   resources : Option (IO Templates.Catalog) := none
-  reloadResources : Option Bool → IO Unit := fun _ => pure ()
+  reloadResources : Option Bool → (startupTrust : Bool) → IO Unit := fun _ _ => pure ()
 
 private def commandTable : Array Choice :=
   #[
@@ -68,9 +68,13 @@ private def commandTable : Array Choice :=
     ("/bug", "Prepare a bug report"), ("/changelog", "Show changelog entries")
   ].map fun (id, description) => { id, label := id ++ "  " ++ description }
 
+private inductive TrustMenu where
+  | startup | question | management
+  deriving BEq
+
 private inductive OverlayKind where
-  | model | resume | tree | fork | thinking | settings | theme | lightTheme
-  | darkTheme (light : String) | trust (initial : Bool) | help | info
+  | model | resume (startup : Bool) | tree | fork | thinking | settings | theme | lightTheme
+  | darkTheme (light : String) | trust (mode : TrustMenu) | help | info
   deriving BEq
 
 private structure Overlay where
@@ -173,8 +177,8 @@ private def resourcesFor (agent : Agent) (cwd : System.FilePath) (trust : Option
     let dir ← Settings.agentDir
     Templates.discover dir cwd (← Settings.load dir cwd trust))
 
-private def trustMenu (state : State) (initial : Bool) : State :=
-  showMenu state (.trust initial) "Trust project folder to load its Pi resources?" #[
+private def trustMenu (state : State) (mode : TrustMenu) : State :=
+  showMenu state (.trust mode) "Trust project folder to load its Pi resources?" #[
     { id := "yes", label := "Trust" },
     { id := "session", label := "Trust (this session only)" },
     { id := "no", label := "Do not trust" }] "" "no"
@@ -208,7 +212,7 @@ private def settingsMenu (state : State) : State :=
     { id := "theme", label := "Theme · " ++ state.config.theme },
     { id := "thinking", label := "Hide thinking · " ++ (if state.config.hideThinking then "yes" else "no") }]
 
-private def updateSession (agent : Agent) (state : State) : IO State := do
+private def updateSession (agent : Agent) (state : State) (startup : Bool := false) : IO State := do
   let info ← agent.sessionInfo
   let cwd := info.cwd.getD state.cwd
   let resources ← resourcesFor agent cwd
@@ -216,7 +220,7 @@ private def updateSession (agent : Agent) (state : State) : IO State := do
   let updated := { state with
     info, cwd, resources, config
     transcript := Transcript.ofMessages (← agent.messages), scroll := 0 }
-  return if resources.paths.askToTrust then trustMenu updated true else updated
+  return if resources.paths.askToTrust then trustMenu updated (if startup then .startup else .question) else updated
 
 private def sessionLines (state : State) : Array String :=
   let (tokens, cost, _) := state.transcript.used
@@ -275,7 +279,7 @@ private def command (agent : Agent) (work : Work) (stdout : IO.FS.Stream) (state
     let forks ← agent.forks
     if forks.isEmpty then return { state with status := "No messages to fork from" }
     return showMenu state .fork "Fork from prompt" forks
-  | "/resume" => return showMenu state .resume "Resume session" (← agent.sessions)
+  | "/resume" => return showMenu state (.resume false) "Resume session" (← agent.sessions)
   | "/new" =>
     agent.newSession
     updateSession agent { state with status := "Started a new session" }
@@ -306,11 +310,11 @@ private def command (agent : Agent) (work : Work) (stdout : IO.FS.Stream) (state
       return { state with status := "Signed out of OpenAI Codex" }
     catch e => return { state with status := e.toString }
   | "/reload" =>
-    agent.reloadResources none
+    agent.reloadResources none false
     let resources ← resourcesFor agent state.cwd
     let config ← loadConfig resources.paths
     return resourceDiagnostics { state with config, resources }
-  | "/trust" => return trustMenu state false
+  | "/trust" => return trustMenu state .management
   | _ =>
     let status := if commandTable.any (·.id == cmd) then cmd ++ " is unavailable"
       else "Unknown command · " ++ cmd
@@ -327,9 +331,9 @@ private def useChoice (agent : Agent) (work : Work) (state : State) (kind : Over
   match kind with
   | .model => switchModel agent state choice.id
   | .thinking => switchThinking agent state choice.id
-  | .resume =>
+  | .resume startup =>
     agent.resume choice.id
-    updateSession agent { state with status := "Resumed session" }
+    updateSession agent { state with status := "Resumed session" } startup
   | .tree =>
     agent.navigate choice.id
     updateSession agent state
@@ -351,12 +355,12 @@ private def useChoice (agent : Agent) (work : Work) (state : State) (kind : Over
     return showMenu state (.darkTheme choice.id) "Dark appearance theme"
       (choices (themeNames state.config.themes)) "" "dark"
   | .darkTheme day => selectTheme state (day ++ "/" ++ choice.id)
-  | .trust _ =>
+  | .trust mode =>
     let trusted := choice.id == "yes" || choice.id == "session"
     if choice.id == "yes" || choice.id == "no" then
       let paths := state.resources.paths
       Settings.setProjectTrust paths.dir paths.cwd trusted
-    agent.reloadResources (some trusted)
+    agent.reloadResources (some trusted) (mode == .startup)
     let resources ← resourcesFor agent state.cwd (some trusted)
     let config ← loadConfig resources.paths
     let updated := resourceDiagnostics { state with config, resources, info := ← agent.sessionInfo, initialPrompt := "" }
@@ -397,7 +401,8 @@ private def handleKey (agent : Agent) (work : Work)
   let binding := binding name
   if let some overlay := state.overlay then
     if binding "tui.select.cancel" then
-      if overlay.kind == .trust true then return ← useChoice agent work state overlay.kind { id := "skip", label := "" }
+      if let .trust mode := overlay.kind then
+        if mode != .management then return ← useChoice agent work state overlay.kind { id := "skip", label := "" }
       return { state with overlay := none }
     if binding "tui.select.confirm" then
       if let some choice := overlay.menu.current then return ← useChoice agent work state overlay.kind choice
@@ -596,9 +601,9 @@ def run (agent : Agent) (resume : Bool := false) (prompt : String := "")
     let warnings := resources.warnings ++ config.warnings
     let status := (warnings[0]?.getD "").splitOn "\n" |>.head!
     let state : State := { config, resources, cwd, info, transcript, status }
-    let state ← if resume then pure (showMenu { state with editor := state.editor.insert prompt } .resume
+    let state ← if resume then pure (showMenu { state with editor := state.editor.insert prompt } (.resume true)
         "Resume session" (← agent.sessions))
-      else if resources.paths.askToTrust then pure (trustMenu { state with initialPrompt := prompt } true)
+      else if resources.paths.askToTrust then pure (trustMenu { state with initialPrompt := prompt } .startup)
       else if prompt.isEmpty then pure state else do
         start work (agent.submit prompt)
         pure { state with running := true }

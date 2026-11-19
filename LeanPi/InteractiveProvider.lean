@@ -119,10 +119,10 @@ def providerAgent (opts : AgentPrint.Args) : IO Agent := do
     messages := do
       return (← IO.ofExcept (Session.projected (← current.get).saved true)).map Prod.snd
     resources := some do return (← current.get).resources
-    reloadResources := fun decision => do
+    reloadResources := fun decision startupTrust => do
       let live ← current.get
       let trust := decision.or (← trustFor live.cwd)
-      let updated ← if live.settings.askToTrust && decision == some true then
+      let updated ← if startupTrust && live.settings.askToTrust && decision == some true then
         loadLive { opts with resourceTrust := trust } dir live.cwd catalog live.saved live.awaitingSelection
       else do
         let settings ← Settings.load dir live.cwd trust

@@ -329,6 +329,32 @@ def provider_and_sessions(root, project, env):
                                    "/private", "private-model")
             prompt("stored model", "--no-approve", "--model", "openai/private-model", cwd=startup)
             approve_initial_prompt("continued startup", ["-c"], "/private", "private-model")
+
+            for provider in ("launch", "later"):
+                models["providers"][provider] = {
+                    "baseUrl": base + "/" + provider, "api": "openai-completions", "apiKey": "local-fixture",
+                    "models": [{"id": "sample"}],
+                }
+            model_file.write_text(json.dumps(models))
+            management = root / "management-trust"
+            management.mkdir()
+            with interactive(["--no-session", "--model", "launch/sample"], management, env) as tty:
+                tty.wait("launch/sample")
+                tty.send("/model later/sample\r")
+                tty.wait("later/sample")
+                (management / ".pi").mkdir()
+                (management / ".pi" / "settings.json").write_text('{"defaultTools":["read"]}')
+                tty.send("/reload\r")
+                tty.wait("Configuration reloaded")
+                tty.send("/trust\r")
+                tty.wait("Trust project folder to load its Pi resources?")
+                tty.send("this session\r")
+                tty.wait("Project resources loaded")
+                tty.send("management trust\r")
+                tty.wait("Safety reply for management trust")
+            sent, body = server.calls[-1]
+            assert sent == "/later/chat/completions", f"S28 /trust must keep later/sample after /reload, got {sent}"
+            assert [tool["function"]["name"] for tool in body["tools"]] == ["read"]
             model_file.write_bytes(supported)
 
             project_config.joinpath("settings.json").write_text('{"defaultTools":["+bash","+write","+edit"]}')
