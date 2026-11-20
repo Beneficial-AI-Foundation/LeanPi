@@ -108,10 +108,29 @@ class Mock(http.server.BaseHTTPRequestHandler):
                 {"type": "message_stop"},
             ]
         else:
-            assert body["tools"][0]["function"]["parameters"]["required"] == ["path"]
             messages = body["messages"]
-            assert messages[0]["role"] == "system" and messages[1]["content"] == "check compatibility"
-            if len(messages) == 2:
+            assert messages[0]["role"] in ("system", "developer")
+            last_user = next(message["content"] for message in reversed(messages) if message["role"] == "user")
+            if isinstance(last_user, list):
+                last_user = last_user[0]["text"]
+            if last_user.startswith("<conversation>"):
+                assert not body.get("tools")
+                deltas, reason = [{"content": "fixture summary"}], "stop"
+            elif last_user.startswith("resume"):
+                assert any(message["role"] == "tool" and message["content"] == "after\n" for message in messages)
+                deltas, reason = [{"content": "Resumed fixture"}], "stop"
+            elif last_user == "retry fixture" and not getattr(self.server, "retried", False):
+                self.server.retried = True
+                self.headers_for(503, 0)
+                return
+            elif last_user == "slow fixture":
+                time.sleep(0.35)
+                deltas, reason = [{"content": "Finished fixture"}], "stop"
+            elif last_user != "check compatibility":
+                deltas, reason = [{"content": "Finished fixture"}], "stop"
+            elif len(messages) == 2:
+                read_tool = next(tool for tool in body["tools"] if tool["function"]["name"] == "read")
+                assert read_tool["function"]["parameters"]["required"] == ["path"]
                 deltas = [{"tool_calls": [{"index": 0, "id": "read-1", "type": "function",
                                            "function": {"name": "read", "arguments": '{"path":'}}]},
                           {"tool_calls": [{"index": 0, "function": {"arguments": '"demo.txt"}'}}]}]
@@ -121,16 +140,25 @@ class Mock(http.server.BaseHTTPRequestHandler):
                 assert messages[3] == {"role": "tool", "tool_call_id": "read-1", "content": "after\n"}
                 deltas = [{"content": "Compatibility passed"}]
                 reason = "stop"
-            events = [{"id": "completion-fixture", "choices": [{"index": 0, "delta": delta}]} for delta in deltas]
+            events = [{"id": "completion-fixture", "object": "chat.completion.chunk",
+                       "created": 0, "model": "wire-fixture",
+                       "choices": [{"index": 0, "delta": delta}]} for delta in deltas]
             events += [
                 {"choices": [{"index": 0, "delta": {}, "finish_reason": reason}]},
                 {"choices": [], "usage": {"prompt_tokens": 5, "completion_tokens": 4, "total_tokens": 9}},
             ]
-        data = "".join("data: " + json.dumps(event) + "\n\n" for event in events).encode()
+        frames = [("data: " + json.dumps(event) + "\n\n").encode() for event in events]
         if not anthropic:
-            data += b"data: [DONE]\n\n"
-        self.headers_for(200, len(data), "text/event-stream")
-        self.wfile.write(data)
+            frames.append(b"data: [DONE]\n\n")
+        self.headers_for(200, sum(map(len, frames)), "text/event-stream")
+        try:
+            for frame in frames:
+                if not anthropic:
+                    # Let both readers observe each provider snapshot before the next chunk changes it.
+                    time.sleep(0.025)
+                self.wfile.write(frame)
+        except (BrokenPipeError, ConnectionResetError):
+            pass  # The abort tests can close a streamed response between frames.
 
     def do_POST(self):
         if self.path in ("/v1/messages", "/chat/completions"):
