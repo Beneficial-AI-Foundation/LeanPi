@@ -166,6 +166,7 @@ structure ToolResultMessage where
   usage : Option Usage := none
   nestedCalls : Option NestedToolCalls := none
   isError : Bool
+  durationMs : Option Float := none
   timestamp : Nat
   deriving FromJson, ToJson, BEq
 

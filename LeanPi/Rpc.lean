@@ -148,11 +148,18 @@ private def handle (rt : Runtime) (jobs : Jobs) (cmd : Command) : IO (Option Jso
       | "all" => pure .all
       | "one-at-a-time" => pure .oneAtATime
       | _ => throw (IO.userError "Invalid queue mode")
+    let key := if cmd.kind == "set_steering_mode" then "steeringMode" else "followUpMode"
+    Resources.updateJson (rt.dir / "settings.json") [field key (modeName mode)]
     rt.modes.modify fun (steering, followUp) =>
       if cmd.kind == "set_steering_mode" then (mode, followUp) else (steering, mode)
     return none
-  | "set_auto_compaction" => rt.autoCompact.set (some (← cmd.require "enabled")); return none
-  | "set_auto_retry" => rt.autoRetry.set (some (← cmd.require "enabled")); return none
+  | "set_auto_compaction" | "set_auto_retry" =>
+    let enabled : Bool ← cmd.require "enabled"
+    let isCompaction := cmd.kind == "set_auto_compaction"
+    Resources.updateJsonField (rt.dir / "settings.json") (if isCompaction then "compaction" else "retry")
+      "enabled" (toJson enabled)
+    (if isCompaction then rt.autoCompact else rt.autoRetry).set (some enabled)
+    return none
   | "abort_retry" =>
     if ← rt.retrying.get then rt.retryAborted.set true
     return none
@@ -195,7 +202,7 @@ private def handle (rt : Runtime) (jobs : Jobs) (cmd : Command) : IO (Option Jso
     jobs.stopShells
     jobs.stop rt
     let live ← rt.snapshot
-    let dir := if rt.opts.persist then some (Session.directory rt.dir live.cwd) else none
+    let dir := if rt.opts.persist then some (rt.opts.sessionDirectory rt.dir live.cwd) else none
     let mut selected : Option String := none
     let saved ← match cmd.kind with
       | "new_session" => Session.create live.cwd dir path

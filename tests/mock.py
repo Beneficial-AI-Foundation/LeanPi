@@ -115,6 +115,10 @@ class Mock(http.server.BaseHTTPRequestHandler):
                 last_user = last_user[0]["text"]
             if last_user.startswith("<conversation>"):
                 assert not body.get("tools")
+                if "retry summaries" in last_user and not getattr(self.server, "retried_summary", False):
+                    self.server.retried_summary = True
+                    self.headers_for(503, 0)
+                    return
                 deltas, reason = [{"content": "fixture summary"}], "stop"
             elif last_user.startswith("resume"):
                 assert any(message["role"] == "tool" and message["content"] == "after\n" for message in messages)

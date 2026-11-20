@@ -15,6 +15,8 @@ structure Args where
   resume : Bool := false
   persist : Bool := true
   session : Option FilePath := none
+  sessionDir : Option FilePath := none
+  sessionName : Option String := none
   model : Option String := none
   provider : Option String := none
   thinking : Option String := none
@@ -27,6 +29,8 @@ private def validate (opts : Args) : Except String Args :=
     .error "--no-session cannot be combined with session selection"
   else if opts.thinking.any (fun level => !["off", "minimal", "low", "medium", "high", "xhigh", "max"].contains level) then
     .error "Unknown thinking level"
+  else if opts.sessionName.any (·.trimAscii.isEmpty) then
+    .error "Session name cannot be empty"
   else .ok { opts with text := opts.text.reverse }
 
 def arguments : List String → Args → Except String Args
@@ -41,6 +45,8 @@ def arguments : List String → Args → Except String Args
       arguments rest { opts with resume := true }
   | "--no-session" :: rest, opts => arguments rest { opts with persist := false }
   | "--session" :: path :: rest, opts => arguments rest { opts with session := some ⟨path⟩ }
+  | "--session-dir" :: path :: rest, opts => arguments rest { opts with sessionDir := some ⟨path⟩ }
+  | "--name" :: name :: rest, opts => arguments rest { opts with sessionName := some name.trimAscii.toString }
   | "--model" :: model :: rest, opts => arguments rest { opts with model := some model }
   | "--provider" :: provider :: rest, opts => arguments rest { opts with provider := some provider }
   | "--thinking" :: level :: rest, opts => arguments rest { opts with thinking := some level }
@@ -53,9 +59,16 @@ def arguments : List String → Args → Except String Args
   | arg :: rest, opts => if arg.startsWith "-" then .error s!"Unknown or incomplete option {arg}"
     else arguments rest { opts with text := arg :: opts.text }
 
+def Args.sessionDirectory (opts : Args) (agentDir cwd : FilePath) : FilePath :=
+  (opts.sessionDir.map (cwd / ·)).getD (Session.directory agentDir cwd)
+
+def Args.nameSession (opts : Args) (saved : Session.State) : IO Session.State :=
+  opts.sessionName.elim (pure saved) fun name =>
+    Session.append saved (Json.mkObj [("type", toJson "session_info"), ("name", toJson name)])
+
 private def loadSession (opts : Args) (agentDir cwd : FilePath) : IO Session.State := do
   if let some path := opts.session then return ← Session.load path
-  let dir := Session.directory agentDir cwd
+  let dir := opts.sessionDirectory agentDir cwd
   if opts.resume && (← (← IO.getStdin).isTty) then
     let recent ← Session.recentPaths dir
     unless recent.isEmpty do
@@ -81,7 +94,7 @@ private def providers : List (String × (String × Provider)) :=
 private def execute (opts : Args) : IO UInt32 := do
   let dir ← Settings.agentDir
   let cwd ← IO.Process.getCurrentDir
-  let saved ← loadSession opts dir cwd
+  let saved ← opts.nameSession (← loadSession opts dir cwd)
   let cwd := ⟨(saved.header.getObjValAs? String "cwd").toOption.getD cwd.toString⟩
   let settings ← Settings.load dir cwd
   let resources ← Templates.discover dir cwd opts.resourceTrust

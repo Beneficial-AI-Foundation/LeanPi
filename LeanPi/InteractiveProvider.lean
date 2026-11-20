@@ -85,7 +85,7 @@ def remember (live : LiveSession) : IO LiveSession := do
 
 private def sessionsFor (dir cwd : FilePath) : IO (Array Session.State) := do
   let mut result := #[]
-  for path in ← Session.recentPaths (Session.directory dir cwd) do
+  for path in ← Session.recentPaths dir do
     if let some saved ← (try some <$> Session.load path catch _ => pure none) then
       if str saved.header "cwd" == cwd.toString then result := result.push saved
   return result
@@ -115,15 +115,16 @@ def providerAgent (opts : AgentPrint.Args) : IO Agent := do
   let dir ← Settings.agentDir
   let cwd ← IO.currentDir
   let catalog ← loadModels dir
-  let persist (cwd : FilePath) := if opts.persist then some (Session.directory dir cwd) else none
+  let sessionDir (cwd : FilePath) := opts.sessionDirectory dir cwd
+  let persist (cwd : FilePath) := if opts.persist then some (sessionDir cwd) else none
   let newSession (cwd : FilePath) := Session.create cwd (persist cwd)
   let awaitingSelection := opts.resume && opts.session.isNone
-  let saved ← if let some path := opts.session then resolveSession dir cwd path
+  let saved ← if let some path := opts.session then resolveSession (sessionDir cwd) cwd path
     else if awaitingSelection then Session.create cwd
     else if opts.continued then do
-      if let some saved ← Session.latest (Session.directory dir cwd) cwd then pure saved else newSession cwd
+      if let some saved ← Session.latest (sessionDir cwd) cwd then pure saved else newSession cwd
     else newSession cwd
-  let current ← IO.mkRef (← loadLive opts dir cwd catalog saved awaitingSelection)
+  let current ← IO.mkRef (← loadLive opts dir cwd catalog (← opts.nameSession saved) awaitingSelection)
   let trustOverrides ← IO.mkRef ([] : List (FilePath × Bool))
   let trustFor (cwd : FilePath) : IO (Option Bool) := do
     return ((← trustOverrides.get).lookup cwd).or opts.resourceTrust
@@ -175,7 +176,7 @@ def providerAgent (opts : AgentPrint.Args) : IO Agent := do
       current.set { live with saved }
     sessions := do
       let live ← current.get
-      let sessions ← sessionsFor dir live.cwd
+      let sessions ← sessionsFor (sessionDir live.cwd) live.cwd
       return sessions.filterMap fun saved => saved.path.map fun path =>
         let first := saved.entries.find? (fun e => str (get e "message") "role" == "user")
         let message := first.map (fun e => (fromJson? (α := Message) (get e "message")).toOption) |>.join

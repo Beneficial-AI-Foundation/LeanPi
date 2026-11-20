@@ -137,20 +137,24 @@ private def reply (config : Config) (request : ModelRequest) (emit : AgentEvent 
 private def execute (config : Config) (call : ToolCall) (reason : StopReason)
     (emit : AgentEvent → IO Unit) (cancelled : BaseIO Bool) : IO ToolResultMessage := do
   emit (.toolExecutionStart call)
+  let started ← IO.mkRef (none : Option Nat)
   let (content, isError) ← try
     if reason == .length then
       throw (IO.userError s!"Tool call \"{call.name}\" was not executed: the response hit the output token limit, so its arguments may be truncated. Re-issue the tool call with complete arguments.")
     Tools.checkAbort cancelled
     unless config.request.tools.any (·.name == call.name) && call.«namespace».isNone do
       throw (IO.userError s!"Tool {call.name} not found")
+    started.set (some (← IO.monoMsNow))
     Tools.run config.cwd call cancelled (fun delta => emit (.toolExecutionUpdate call delta))
   catch error =>
     pure (Tools.text error.toString, true)
+  let durationMs ← (← started.get).mapM fun start => return ((← IO.monoMsNow) - start).toFloat
   let result : ToolResultMessage := {
     toolCallId := call.id
     toolName := call.name
     content
     isError
+    durationMs
     timestamp := ← nowMs }
   emit (.toolExecutionEnd call result)
   return result

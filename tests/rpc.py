@@ -163,7 +163,10 @@ def tool_rpc(cli, cwd, env, *args):
 
 
 def check_rpc_commands(root, project, env):
-    with Rpc().open(LEAN, project, env) as rpc:
+    session_dir = root / "rpc-sessions"
+    with Rpc().open(LEAN, project, env, "--session-dir", str(session_dir), "--name", "Startup name") as rpc:
+        initial = rpc.call("get_state")
+        assert initial["sessionName"] == "Startup name" and Path(initial["sessionFile"]).parent == session_dir
         rpc.write(b"{\r\n")
         assert rpc.read()["command"] == "parse"
         rpc.write(b'{"type":"extension_ui_response","id":"ignored"}\n')
@@ -227,15 +230,25 @@ def check_rpc_commands(root, project, env):
         assert rpc.call("get_tree")["leafId"] == leaf
         exported = Path(rpc.call("export_html", outputPath=str(root / "test.html"))["path"])
         assert "retry fixture" in exported.read_text()
-        result = rpc.call("compact", customInstructions="keep fixture facts")
+        compact = rpc.send("compact", customInstructions="retry summaries")
+        events = rpc.until(lambda e: e.get("id") == compact and e["type"] == "response")
+        assert [e["type"] for e in events] == [
+            "compaction_start", "summarization_retry_scheduled", "summarization_retry_attempt_start",
+            "summarization_retry_finished", "compaction_end", "response",
+        ], events
+        result = events[-1]["data"]
         assert "fixture summary" in result["summary"] and result["estimatedTokensAfter"] > 0, result
         assert rpc.call("clone") == {"cancelled": False}
         assert rpc.call("fork", entryId=fork["messages"][0]["entryId"]) == {"text": "retry fixture", "cancelled": False}
         assert rpc.call("new_session", parentSession=state["sessionFile"]) == {"cancelled": False}
         child_file = Path(rpc.call("get_state")["sessionFile"])
+        assert child_file.parent == session_dir
         assert records(child_file.read_bytes())[0]["parentSession"] == state["sessionFile"]
         assert rpc.call("switch_session", sessionPath=state["sessionFile"]) == {"cancelled": False}
         assert rpc.call("get_state")["sessionName"] == name
+    with Rpc().open(LEAN, project, env, "--no-session") as rpc:
+        state = rpc.call("get_state")
+        assert state["steeringMode"] == state["followUpMode"] == "all" and not state["autoCompactionEnabled"]
 
 
 def check_resources(project, env):

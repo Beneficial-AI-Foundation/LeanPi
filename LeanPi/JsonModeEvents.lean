@@ -77,7 +77,6 @@ private def toolFields (call : ToolCall) : List (String × Json) :=
 
 def events (emit : Json → IO Unit) (willRetry : BaseIO Bool := pure false) :
     IO (AgentEvent → IO Unit) := do
-  let running ← IO.mkRef ({} : Std.HashMap String Nat)
   let partials ← IO.mkRef ({} : Std.HashMap String String)
   let started ← IO.mkRef false
   return fun event => do
@@ -109,8 +108,6 @@ def events (emit : Json → IO Unit) (willRetry : BaseIO Bool := pure false) :
     | .toolCallEnd i call message => emit (update "toolcall_end" i message [
       ("toolCall", blockJson (.toolCall call))])
     | .toolExecutionStart call =>
-      let start ← IO.monoMsNow
-      running.modify (·.insert call.id start)
       emit (typed "tool_execution_start" (toolFields call ++ [("args", call.arguments)]))
     | .toolExecutionUpdate call delta =>
       let text := (← partials.get)[call.id]?.getD "" ++ delta
@@ -118,8 +115,6 @@ def events (emit : Json → IO Unit) (willRetry : BaseIO Bool := pure false) :
       emit (typed "tool_execution_update" (toolFields call ++ [("args", call.arguments),
         ("partialResult", Json.mkObj [("content", toJson ((Tools.text text).map blockJson))])]))
     | .toolExecutionEnd call result =>
-      let duration ← (← running.get)[call.id]?.mapM fun start => return (← IO.monoMsNow) - start
-      running.modify (·.erase call.id)
       partials.modify (·.erase call.id)
       let fields := [("content", toJson (result.content.map blockJson))] ++ result.details.toList.map ("details", ·)
       let fields := if call.name == "read" && !result.isError then
@@ -129,7 +124,7 @@ def events (emit : Json → IO Unit) (willRetry : BaseIO Bool := pure false) :
         fields ++ [("structuredContent", structured)]
       else fields
       emit (typed "tool_execution_end" (toolFields call ++ [("result", Json.mkObj fields),
-        ("isError", toJson result.isError)] ++ duration.toList.map ("durationMs", toJson ·)))
+        ("isError", toJson result.isError)] ++ result.durationMs.toList.map ("durationMs", toJson ·)))
     | .start _ | .done _ | .error _ => pure ()
 
 end LeanPi.JsonMode

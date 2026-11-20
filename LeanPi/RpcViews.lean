@@ -127,10 +127,14 @@ private def escape (text : String) : String :=
   (((text.replace "&" "&amp;").replace "<" "&lt;").replace ">" "&gt;").replace "\"" "&quot;"
 
 def exportHtml (live : LiveSession) (output : Option String) : IO Json := do
-  let default := live.saved.path.map (·.withExtension "html") |>.getD
-    (live.cwd / ("pi-session-" ++ str live.saved.header "id" ++ ".html"))
-  let path := output.map FilePath.mk |>.getD default
-  let path := if path.isAbsolute then path else live.cwd / path
+  let some sessionFile := live.saved.path | throw (IO.userError "Cannot export in-memory session to HTML")
+  unless (← sessionFile.pathExists) && live.saved.entries.any (fun entry => str entry "type" == "message") do
+    throw (IO.userError "Nothing to export yet - start a conversation first")
+  let default := "pi-session-" ++ sessionFile.fileStem.getD "" ++ ".html"
+  let path := output.filter (! ·.isEmpty) |>.getD default
+  let path ← if path == "~" || path.startsWith "~/" then
+    Tools.resolvePath "" path
+    else pure (FilePath.mk path)
   let history ← IO.ofExcept (Session.projected live.saved true)
   let name := nameOf live.saved
   let title := escape (if name.isEmpty then "Pi session" else name)

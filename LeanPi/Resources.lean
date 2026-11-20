@@ -10,7 +10,7 @@ def readJson (path : FilePath) : IO Json := do
 @[extern "leanpi_private_config_file"]
 private opaque createPrivate (path : @& String) : IO Unit
 
-def updateJson (path : FilePath) (changes : List (String × Json)) : IO Unit := do
+private def editJson (path : FilePath) (update : Json → List (String × Json)) : IO Unit := do
   if let some parent := path.parent then IO.FS.createDirAll parent
   let lock := FilePath.mk (path.toString ++ ".lock")
   try IO.FS.createDir lock catch _ =>
@@ -19,6 +19,7 @@ def updateJson (path : FilePath) (changes : List (String × Json)) : IO Unit := 
   try
     let json ← readJson path
     let entries ← IO.ofExcept json.getObj?
+    let changes := update json
     let entries := entries.toList.filter (fun (key, _) => (changes.lookup key).isNone)
     createPrivate staging.toString
     IO.FS.writeFile staging ((Json.mkObj (changes ++ entries)).pretty ++ "\n")
@@ -26,6 +27,15 @@ def updateJson (path : FilePath) (changes : List (String × Json)) : IO Unit := 
   finally
     if ← staging.pathExists then IO.FS.removeFile staging
     IO.FS.removeDir lock
+
+def updateJson (path : FilePath) (changes : List (String × Json)) : IO Unit :=
+  editJson path (fun _ => changes)
+
+def updateJsonField (path : FilePath) (object key : String) (value : Json) : IO Unit :=
+  editJson path fun json =>
+    let current := ((json.getObjVal? object).toOption.getD .null).getObj?.toOption
+    let current := current.map (·.toList.filter (·.1 != key)) |>.getD []
+    [(object, Json.mkObj ((key, value) :: current))]
 
 def ancestors (cwd : FilePath) : List FilePath := Id.run do
   let mut path := some cwd

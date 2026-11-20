@@ -26,13 +26,13 @@ def Runtime.openSession (opts : AgentPrint.Args) (emit : Json → IO Unit) : IO 
   let dir ← Settings.agentDir
   let cwd ← IO.currentDir
   let catalog ← loadModels dir
-  let sessionDir := Session.directory dir cwd
-  let saved ← if let some path := opts.session then resolveSession dir cwd path
+  let sessionDir := opts.sessionDirectory dir cwd
+  let saved ← if let some path := opts.session then resolveSession sessionDir cwd path
     else if opts.continued || opts.resume then do
       if let some saved ← Session.latest sessionDir cwd then pure saved
       else Session.create cwd (if opts.persist then some sessionDir else none)
     else Session.create cwd (if opts.persist then some sessionDir else none)
-  let live ← remember (← loadLive opts dir cwd catalog saved)
+  let live ← remember (← loadLive opts dir cwd catalog (← opts.nameSession saved))
   return {
     dir, opts, catalog, live := ← Std.Mutex.new live, queues := ← LeanPi.Agent.Queues.create, emit
     lifecycle := ← Std.Mutex.new (), pendingBash := ← IO.mkRef #[]
@@ -85,6 +85,82 @@ def Runtime.abort (rt : Runtime) : BaseIO Unit := do
   rt.retryAborted.set true
   rt.queues.abort
 
+structure RetrySettings where
+  enabled : Bool := true
+  maxRetries : Nat := 3
+  baseDelayMs : Nat := 2000
+  maxDelayMs : Nat := 60000
+
+private def RetrySettings.delay (settings : RetrySettings) (attempt : Nat) : Nat :=
+  min settings.maxDelayMs (settings.baseDelayMs * 2 ^ min (attempt - 1) 32)
+
+def Runtime.retrySettings (rt : Runtime) (cwd : FilePath) : IO RetrySettings := do
+  let read (path : FilePath) : IO Json := do
+    let raw ← Settings.readOptional path
+    return raw.bind (Json.parse · |>.toOption) |>.getD .null
+  let layers := #[get (← read (rt.dir / "settings.json")) "retry",
+    get (← read (cwd / ".pi" / "settings.json")) "retry"]
+  let config := layers.foldl (init := ({} : RetrySettings)) fun old layer => {
+    enabled := (layer.getObjValAs? Bool "enabled").toOption.getD old.enabled
+    maxRetries := (layer.getObjValAs? Nat "maxRetries").toOption.getD old.maxRetries
+    baseDelayMs := (layer.getObjValAs? Nat "baseDelayMs").toOption.getD old.baseDelayMs
+    maxDelayMs := (layer.getObjValAs? Nat "maxAgentDelayMs").toOption.getD old.maxDelayMs }
+  return { config with enabled := (← rt.autoRetry.get).getD config.enabled }
+
+private def overflowError (text : String) : Bool :=
+  #["context_length_exceeded", "context window", "context length", "prompt is too long"].any
+    fun fragment => (text.toLower.splitOn fragment).length > 1
+
+private def overflow (message : AssistantMessage) : Bool :=
+  message.stopReason == .error && message.errorMessage.any overflowError
+
+private def retryableError (text : String) : Bool :=
+  let text := text.toLower
+  !overflowError text &&
+    (#["429", "500", "502", "503", "504", "529", "overload", "rate limit", "transfer failed",
+       "ended before a terminal response"].any fun fragment => (text.splitOn fragment).length > 1)
+
+private def retryable (message : AssistantMessage) : Bool :=
+  message.stopReason == .error && message.errorMessage.any retryableError
+
+private def waitRetry (rt : Runtime) (delay : Nat) (scheduled : IO Unit) : IO Bool := do
+  let deadline := (← IO.monoMsNow) + delay
+  rt.retryAborted.set false
+  rt.retrying.set true
+  try
+    scheduled
+    repeat
+      if (← rt.retryAborted.get) || (← rt.cancelled.get) then return false
+      let left := deadline - (← IO.monoMsNow)
+      if left == 0 then return true
+      IO.sleep (min left 25).toUInt32
+  finally
+    rt.retrying.set false
+
+private def Runtime.summarize (rt : Runtime) (cwd : FilePath) (reason : String)
+    (action : IO α) : IO α := do
+  let retry ← rt.retrySettings cwd
+  let mut attempt := 0
+  let retried ← IO.mkRef false
+  try
+    repeat
+      let result ← try Except.ok <$> action catch error => pure (Except.error error)
+      match result with
+      | .ok value => return value
+      | .error error =>
+        unless retry.enabled && attempt < retry.maxRetries && retryableError error.toString && !(← rt.cancelled.get) do
+          throw error
+        attempt := attempt + 1
+        retried.set true
+        let delay := retry.delay attempt
+        let resume ← waitRetry rt delay do
+          rt.emit (typed "summarization_retry_scheduled" [("attempt", toJson attempt),
+            ("maxAttempts", toJson retry.maxRetries), ("delayMs", toJson delay), ("errorMessage", toJson error.toString)])
+        unless resume do throw error
+        rt.emit (typed "summarization_retry_attempt_start" [("source", toJson "compaction"), ("reason", toJson reason)])
+  finally
+    if ← retried.get then rt.emit (typed "summarization_retry_finished" [])
+
 def Runtime.compact (rt : Runtime) (reason : String) (focus : Option String)
     (willRetry : Bool := false) : IO (Option Json) := do
   let live ← rt.snapshot
@@ -100,9 +176,11 @@ def Runtime.compact (rt : Runtime) (reason : String) (focus : Option String)
   try
     rt.emit (typed "compaction_start" [("reason", toJson reason)])
     let result ← try
+      if reason == "manual" && live.saved.entries.back?.any (fun entry => str entry "type" == "compaction") then
+        throw (IO.userError "Already compacted")
       let focus := if reason == "overflow" then some "" else focus
-      let some (saved, summary) ← compactSession live.saved live.model live.thinking settings parts focus rt.cancelled.get
-          (some rt.appendEntry) |
+      let some (saved, summary) ← rt.summarize live.cwd reason
+          (compactSession live.saved live.model live.thinking settings parts focus rt.cancelled.get (some rt.appendEntry)) |
         throw (IO.userError "Nothing to compact (session too small)")
       let entry := saved.entries.back!
       let after ← IO.ofExcept (Session.projected saved)
@@ -112,59 +190,17 @@ def Runtime.compact (rt : Runtime) (reason : String) (focus : Option String)
         ("details", get entry "details")] ++ summary.usage.toList.map ("usage", JsonMode.usageJson ·)))
     catch error =>
       let aborted ← rt.cancelled.get
-      rt.emit (typed "compaction_end" [("reason", toJson reason), ("aborted", toJson aborted),
-        ("willRetry", toJson false), ("errorMessage", toJson error.toString)])
+      rt.compacting.set false
+      let fields := [("reason", toJson reason), ("aborted", toJson aborted), ("willRetry", toJson false)]
+      rt.emit (typed "compaction_end" (fields ++ if aborted then [] else
+        [("errorMessage", toJson ("Compaction failed: " ++ error.toString))]))
       if reason == "manual" then throw error else return none
+    rt.compacting.set false
     rt.emit (typed "compaction_end" [("reason", toJson reason), ("result", result),
       ("aborted", toJson false), ("willRetry", toJson willRetry)])
     return some result
   finally
     rt.compacting.set false
-
-structure RetrySettings where
-  enabled : Bool := true
-  maxRetries : Nat := 3
-  baseDelayMs : Nat := 2000
-  maxDelayMs : Nat := 60000
-
-def Runtime.retrySettings (rt : Runtime) (cwd : FilePath) : IO RetrySettings := do
-  let read (path : FilePath) : IO Json := do
-    let raw ← Settings.readOptional path
-    return raw.bind (Json.parse · |>.toOption) |>.getD .null
-  let layers := #[get (← read (rt.dir / "settings.json")) "retry",
-    get (← read (cwd / ".pi" / "settings.json")) "retry"]
-  let config := layers.foldl (init := ({} : RetrySettings)) fun old layer => {
-    enabled := (layer.getObjValAs? Bool "enabled").toOption.getD old.enabled
-    maxRetries := (layer.getObjValAs? Nat "maxRetries").toOption.getD old.maxRetries
-    baseDelayMs := (layer.getObjValAs? Nat "baseDelayMs").toOption.getD old.baseDelayMs
-    maxDelayMs := (layer.getObjValAs? Nat "maxAgentDelayMs").toOption.getD old.maxDelayMs }
-  return { config with enabled := (← rt.autoRetry.get).getD config.enabled }
-
-private def overflow (message : AssistantMessage) : Bool :=
-  let text := (message.errorMessage.getD "").toLower
-  message.stopReason == .error &&
-    (#["context_length_exceeded", "context window", "context length", "prompt is too long"].any
-      fun fragment => (text.splitOn fragment).length > 1)
-
-private def retryable (message : AssistantMessage) : Bool :=
-  let text := (message.errorMessage.getD "").toLower
-  message.stopReason == .error && !overflow message &&
-    (#["429", "500", "502", "503", "504", "529", "overload", "rate limit", "transfer failed",
-       "ended before a terminal response"].any fun fragment => (text.splitOn fragment).length > 1)
-
-private def waitRetry (rt : Runtime) (delay : Nat) (scheduled : IO Unit) : IO Bool := do
-  let deadline := (← IO.monoMsNow) + delay
-  rt.retryAborted.set false
-  rt.retrying.set true
-  try
-    scheduled
-    repeat
-      if (← rt.retryAborted.get) || (← rt.cancelled.get) then return false
-      let left := deadline - (← IO.monoMsNow)
-      if left == 0 then return true
-      IO.sleep (min left 25).toUInt32
-  finally
-    rt.retrying.set false
 
 def Runtime.userMessage (rt : Runtime) (prompt : String) (images : Array ImageContent) : IO UserMessage := do
   let prompt ← (← rt.snapshot).resources.expand prompt
@@ -227,7 +263,7 @@ def Runtime.submit (rt : Runtime) (user : UserMessage) : IO Unit := do
       if (← rt.compact "overflow" none true).isSome then continue
     if !wasAborted && retry.enabled && attempt < retry.maxRetries && retryable result then
       attempt := attempt + 1
-      let delay := min retry.maxDelayMs (retry.baseDelayMs * 2 ^ min (attempt - 1) 32)
+      let delay := retry.delay attempt
       let resumed ← waitRetry rt delay do
         rt.emit (typed "auto_retry_start" [("attempt", toJson attempt), ("maxAttempts", toJson retry.maxRetries),
           ("delayMs", toJson delay), ("errorMessage", toJson (result.errorMessage.getD "Unknown error"))])
