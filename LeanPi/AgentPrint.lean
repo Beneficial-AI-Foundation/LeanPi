@@ -9,6 +9,7 @@ namespace LeanPi.AgentPrint
 open Lean System
 
 structure Args where
+  mode : String := "interactive"
   continued : Bool := false
   resume : Bool := false
   persist : Bool := true
@@ -27,7 +28,10 @@ private def validate (opts : Args) : Except String Args :=
 
 def arguments : List String → Args → Except String Args
   | [], opts => validate opts
-  | "-p" :: rest, opts | "--print" :: rest, opts => arguments rest opts
+  | "-p" :: rest, opts | "--print" :: rest, opts =>
+      arguments rest (if opts.mode == "interactive" then { opts with mode := "text" } else opts)
+  | "--mode" :: mode :: rest, opts => if ["text", "json", "rpc"].contains mode then
+      arguments rest { opts with mode } else .error s!"Unknown mode {mode}"
   | "-c" :: rest, opts | "--continue" :: rest, opts =>
       arguments rest { opts with continued := true }
   | "-r" :: rest, opts | "--resume" :: rest, opts =>
@@ -126,17 +130,12 @@ private def execute (opts : Args) : IO UInt32 := do
       | .error | .deferred => 1
       | _ => 0
 
-def run (args : List String) : IO UInt32 := do
-  match arguments args {} with
-  | .error error =>
-    (← IO.getStderr).putStrLn error
+def run (opts : Args) : IO UInt32 := do
+  if opts.text.isEmpty then
+    (← IO.getStderr).putStrLn "Specify a prompt for -p"
     return 2
-  | .ok opts =>
-    if opts.text.isEmpty then
-      (← IO.getStderr).putStrLn "Specify a prompt for -p"
-      return 2
-    try execute opts catch error =>
-      (← IO.getStderr).putStrLn error.toString
-      return 1
+  try execute opts catch error =>
+    (← IO.getStderr).putStrLn error.toString
+    return 1
 
 end LeanPi.AgentPrint

@@ -5,7 +5,7 @@ import LeanPi.InteractiveCompaction
 namespace LeanPi.Interactive
 open Lean System Provider.Http Tui
 
-private structure LiveSession where
+structure LiveSession where
   saved : Session.State
   cwd : FilePath
   settings : Settings.Config
@@ -13,7 +13,7 @@ private structure LiveSession where
   thinking : String
   awaitingSelection : Bool := false
 
-private def nameOf (session : Session.State) : String :=
+def nameOf (session : Session.State) : String :=
   (session.entries.findRev? (fun e => str e "type" == "session_info")).map (str · "name") |>.getD ""
 
 private def defaultModelId (provider : String) : String :=
@@ -62,7 +62,7 @@ private def chooseModel (opts : AgentPrint.Args) (settings : Settings.Config)
 private def selectedThinking (saved : Session.State) : Option String :=
   ((Session.activeEntries saved).reverse.find? (fun e => str e "type" == "thinking_level_change")).map (str · "thinkingLevel")
 
-private def loadLive (opts : AgentPrint.Args) (dir cwd : FilePath) (catalog : Array Model)
+def loadLive (opts : AgentPrint.Args) (dir cwd : FilePath) (catalog : Array Model)
     (saved : Session.State) (awaitingSelection : Bool := false) : IO LiveSession := do
   let cwd := FilePath.mk ((saved.header.getObjValAs? String "cwd").toOption.getD cwd.toString)
   let settings ← Settings.load dir cwd
@@ -70,7 +70,7 @@ private def loadLive (opts : AgentPrint.Args) (dir cwd : FilePath) (catalog : Ar
   let thinking := model.clamp ((opts.thinking.or ((selectedThinking saved).or settings.defaultThinkingLevel)).getD "medium")
   return { saved, cwd, settings, model, thinking, awaitingSelection }
 
-private def remember (live : LiveSession) : IO LiveSession := do
+def remember (live : LiveSession) : IO LiveSession := do
   let mut saved := live.saved
   let model := live.model
   if Session.selectedModel saved != some (model.provider, model.id) then
@@ -88,7 +88,7 @@ private def sessionsFor (dir cwd : FilePath) : IO (Array Session.State) := do
       if str saved.header "cwd" == cwd.toString then result := result.push saved
   return result
 
-private def resolveSession (dir cwd path : FilePath) : IO Session.State := do
+def resolveSession (dir cwd path : FilePath) : IO Session.State := do
   if path.toString.isEmpty then throw (IO.userError "Specify a session path or ID")
   if ← path.pathExists then return ← Session.load path
   let candidates := (← sessionsFor dir cwd).filter (fun saved => (str saved.header "id").startsWith path.toString)

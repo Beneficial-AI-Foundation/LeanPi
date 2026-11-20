@@ -55,11 +55,12 @@ private def insert (session : State) (entry : Json) : Except String State := do
     byId := session.byId.insert id entry
     leaf := some id }
 
-def create (cwd : FilePath) (dir : Option FilePath := none) : IO State := do
+def create (cwd : FilePath) (dir : Option FilePath := none) (parent : Option String := none) : IO State := do
   let id ← uuid
   let timestamp ← isoTime
   let header := Json.mkObj [("type", toJson "session"), ("version", toJson (3 : Nat)),
     ("id", toJson id), ("timestamp", toJson timestamp), ("cwd", toJson cwd.toString)]
+  let header := parent.elim header fun path => header.setObjVal! "parentSession" (toJson path)
   let path := dir.map fun dir => dir / s!"{(timestamp.replace ":" "-").replace "." "-"}_{id}.jsonl"
   if let some path := path then
     if let some dir := path.parent then IO.FS.createDirAll dir

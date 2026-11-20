@@ -64,6 +64,7 @@ structure Cost where
   cacheRead : Float := 0
   cacheWrite : Float := 0
   total : Float := 0
+  totalFromProvider : Option Bool := none
   deriving FromJson, ToJson, BEq, Inhabited
 
 structure Usage where

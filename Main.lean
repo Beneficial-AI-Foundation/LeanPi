@@ -1,24 +1,17 @@
 import LeanPi.InteractiveFixture
 import LeanPi.InteractiveProvider
 import LeanPi.OAuth
+import LeanPi.JsonMode
+import LeanPi.Rpc
 
 open LeanPi
 
-private def interactive (args : List String) : IO UInt32 := do
-  match AgentPrint.arguments args {} with
-  | .error error =>
-    (← IO.getStderr).putStrLn error
-    return 2
-  | .ok opts =>
-    try
-      if (← IO.getEnv "LEANPI_TEST_TUI") == some "1" then
-        Interactive.run (← Interactive.fixtureAgent)
-      else
-        Interactive.run (← Interactive.providerAgent opts) (opts.resume && opts.session.isNone)
-          (String.intercalate " " opts.text)
-    catch error =>
-      (← IO.getStderr).putStrLn error.toString
-      return 1
+private def interactive (opts : AgentPrint.Args) : IO UInt32 := do
+  if (← IO.getEnv "LEANPI_TEST_TUI") == some "1" then
+    Interactive.run (← Interactive.fixtureAgent)
+  else
+    Interactive.run (← Interactive.providerAgent opts) (opts.resume && opts.session.isNone)
+      (String.intercalate " " opts.text)
 
 private def authCommand (login : Bool) : IO UInt32 := do
   try
@@ -32,6 +25,18 @@ private def authCommand (login : Bool) : IO UInt32 := do
 def main (args : List String) : IO UInt32 := do
   if args == ["--login", "openai-codex"] then authCommand true
   else if args == ["--logout", "openai-codex"] then authCommand false
-  else if args.contains "-p" || args.contains "--print" then
-    AgentPrint.run args
-  else interactive args
+  else
+    match AgentPrint.arguments args {} with
+    | .error error =>
+      (← IO.getStderr).putStrLn error
+      return 2
+    | .ok opts =>
+      try
+        match opts.mode with
+        | "text" => AgentPrint.run opts
+        | "json" => JsonMode.run opts
+        | "rpc" => Rpc.run opts
+        | _ => interactive opts
+      catch error =>
+        (← IO.getStderr).putStrLn error.toString
+        return 1

@@ -76,16 +76,18 @@ def update (history : Array Message) (parts : List (String × String)) (tools : 
   let changes := (parts.filter (fun (key, value) => oldSections.lookup key != some (toJson value))).map
     (fun (key, value) => (key, toJson value))
   let removed := (oldSections.filter fun (key, _) => !(parts.any (·.1 == key))).map fun (key, _) => (key, Json.null)
-  let addedTools := (tools.filter fun tool => oldTools.lookup tool.name != some (toJson tool)).map toJson
+  let declared := fun (tool : ToolDeclaration) => (toJson tool).setObjVal! "constrainedSampling"
+    (Json.mkObj [("type", toJson "json_schema"), ("strict", toJson "prefer")])
+  let addedTools := (tools.filter fun tool => oldTools.lookup tool.name != some (declared tool)).map declared
   let removedTools := oldTools.filterMap fun (name, _) =>
     if tools.any (·.name == name) then none else some (Json.mkObj [("name", toJson name)])
   if changes.isEmpty && removed.isEmpty && addedTools.isEmpty && removedTools.isEmpty && oldContent.isEmpty then
     return none
   return some {
     content := .text ""
-    sections := some (Json.mkObj (changes ++ removed))
-    toolsAdded := some addedTools
-    toolsRemoved := some removedTools.toArray
+    sections := if changes.isEmpty && removed.isEmpty then none else some (Json.mkObj (changes ++ removed))
+    toolsAdded := if addedTools.isEmpty then none else some addedTools
+    toolsRemoved := if removedTools.isEmpty then none else some removedTools.toArray
     timestamp := ← nowMs }
 
 end LeanPi.Prompt

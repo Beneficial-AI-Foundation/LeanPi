@@ -104,7 +104,8 @@ private def sumUsage (a b : Usage) : Usage :=
       total := a.cost.total + b.cost.total } }
 
 def compactSession (session : Session.State) (model : Model) (level : String) (settings : Settings.Config)
-    (parts : List (String × String)) (focus : Option String) (cancelled : BaseIO Bool) :
+    (parts : List (String × String)) (focus : Option String) (cancelled : BaseIO Bool)
+    (commit : Option (Json → IO Session.State) := none) :
     IO (Option (Session.State × CompactionSummaryMessage)) := do
   let projected ← IO.ofExcept (Session.projected session)
   let tokensBefore := contextSize session (Prompt.render parts) projected
@@ -159,7 +160,7 @@ def compactSession (session : Session.State) (model : Model) (level : String) (s
     ("details", Json.mkObj [("readFiles", toJson readFiles), ("modifiedFiles", toJson modifiedFiles)])]
   let fields := checkpoint.elim fields (fun m => fields ++ [("systemMessage", toJson (Message.system m))])
   if ← cancelled then throw (IO.userError "Compaction aborted")
-  let saved ← Session.append session (Json.mkObj fields)
+  let saved ← (commit.getD (Session.append session)) (Json.mkObj fields)
   return some (saved, { summary, tokensBefore, timestamp := ← nowMs, usage := some usage })
 
 end LeanPi.Interactive

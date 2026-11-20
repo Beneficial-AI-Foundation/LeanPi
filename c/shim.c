@@ -235,12 +235,11 @@ lean_obj_res leanpi_curl_abort(b_lean_obj_arg handle) {
 
 static volatile sig_atomic_t interrupted;
 static atomic_flag catching_signals = ATOMIC_FLAG_INIT;
-static struct sigaction old_int, old_term, old_pipe;
+static struct sigaction old_int, old_term, old_hup, old_pipe;
 static struct termios saved_terminal;
 
 static void request_interrupt(int signal_number) {
-  (void)signal_number;
-  interrupted = 1;
+  interrupted = signal_number;
 }
 
 lean_obj_res leanpi_terminal_catch_signals(lean_obj_arg unit) {
@@ -251,10 +250,13 @@ lean_obj_res leanpi_terminal_catch_signals(lean_obj_arg unit) {
   interrupted = 0;
   if (sigaction(SIGINT, &action, &old_int) != 0) goto fail;
   if (sigaction(SIGTERM, &action, &old_term) != 0) goto restore_int;
+  if (sigaction(SIGHUP, &action, &old_hup) != 0) goto restore_term;
   action.sa_handler = SIG_IGN;
-  if (sigaction(SIGPIPE, &action, &old_pipe) != 0) goto restore_term;
+  if (sigaction(SIGPIPE, &action, &old_pipe) != 0) goto restore_hup;
   return ok(lean_box(0));
 
+restore_hup:
+  sigaction(SIGHUP, &old_hup, NULL);
 restore_term:
   sigaction(SIGTERM, &old_term, NULL);
 restore_int:
@@ -267,6 +269,7 @@ fail:
 lean_obj_res leanpi_terminal_restore_signals(lean_obj_arg unit) {
   (void)unit;
   sigaction(SIGPIPE, &old_pipe, NULL);
+  sigaction(SIGHUP, &old_hup, NULL);
   sigaction(SIGTERM, &old_term, NULL);
   sigaction(SIGINT, &old_int, NULL);
   atomic_flag_clear(&catching_signals);
@@ -276,6 +279,28 @@ lean_obj_res leanpi_terminal_restore_signals(lean_obj_arg unit) {
 uint8_t leanpi_terminal_interrupted(lean_obj_arg unit) {
   (void)unit;
   return interrupted != 0;
+}
+
+uint32_t leanpi_terminal_exit_code(lean_obj_arg unit) {
+  (void)unit;
+  return interrupted ? 128 + (uint32_t)interrupted : 0;
+}
+
+lean_obj_res leanpi_rpc_read_stdin(lean_obj_arg unit) {
+  (void)unit;
+  struct pollfd fd = {.fd = STDIN_FILENO, .events = POLLIN};
+  int ready = poll(&fd, 1, 100);
+  if (ready == 0 || (ready < 0 && errno == EINTR))
+    return some_bytes(lean_alloc_sarray(1, 0, 0));
+  if (ready < 0) return failure("Could not poll RPC stdin");
+  unsigned char data[16384];
+  ssize_t count = read(fd.fd, data, sizeof(data));
+  if (count < 0 && errno == EINTR) return some_bytes(lean_alloc_sarray(1, 0, 0));
+  if (count < 0) return failure("Could not read RPC stdin");
+  if (count == 0) return ok(lean_box(0));
+  lean_object *bytes = lean_alloc_sarray(1, (size_t)count, (size_t)count);
+  memcpy(lean_sarray_cptr(bytes), data, (size_t)count);
+  return some_bytes(bytes);
 }
 
 lean_obj_res leanpi_terminal_save(lean_obj_arg unit) {

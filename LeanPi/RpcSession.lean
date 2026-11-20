@@ -1,0 +1,253 @@
+import LeanPi.InteractiveProvider
+import LeanPi.JsonModeEvents
+
+namespace LeanPi.Rpc
+open Lean System Interactive Provider.Http
+
+structure Runtime where
+  dir : FilePath
+  opts : AgentPrint.Args
+  catalog : Array Model
+  live : Std.Mutex LiveSession
+  queues : LeanPi.Agent.Queues
+  emit : Json → IO Unit
+  lifecycle : Std.Mutex Unit
+  busy : IO.Ref Bool
+  compacting : IO.Ref Bool
+  cancelled : IO.Ref Bool
+  retrying : IO.Ref Bool
+  retryAborted : IO.Ref Bool
+  autoCompact : IO.Ref (Option Bool)
+  autoRetry : IO.Ref (Option Bool)
+  modes : IO.Ref (LeanPi.Agent.QueueMode × LeanPi.Agent.QueueMode)
+
+def Runtime.openSession (opts : AgentPrint.Args) (emit : Json → IO Unit) : IO Runtime := do
+  let dir ← Settings.agentDir
+  let cwd ← IO.currentDir
+  let catalog ← loadModels dir
+  let sessionDir := Session.directory dir cwd
+  let saved ← if let some path := opts.session then resolveSession dir cwd path
+    else if opts.continued || opts.resume then do
+      if let some saved ← Session.latest sessionDir cwd then pure saved
+      else Session.create cwd (if opts.persist then some sessionDir else none)
+    else Session.create cwd (if opts.persist then some sessionDir else none)
+  let live ← remember (← loadLive opts dir cwd catalog saved)
+  return {
+    dir, opts, catalog, live := ← Std.Mutex.new live, queues := ← LeanPi.Agent.Queues.create, emit
+    lifecycle := ← Std.Mutex.new ()
+    busy := ← IO.mkRef false, compacting := ← IO.mkRef false, cancelled := ← IO.mkRef false
+    retrying := ← IO.mkRef false, retryAborted := ← IO.mkRef false
+    autoCompact := ← IO.mkRef none, autoRetry := ← IO.mkRef none
+    modes := ← IO.mkRef (live.settings.steeringMode, live.settings.followUpMode) }
+
+def Runtime.snapshot (rt : Runtime) : BaseIO LiveSession := rt.live.atomically get
+
+def Runtime.appendEntry (rt : Runtime) (entry : Json) : IO Session.State :=
+  rt.live.atomically do
+    let live ← get
+    let saved ← Session.append live.saved entry
+    set { live with saved }
+    return saved
+
+def Runtime.append (rt : Runtime) (message : Message) : IO Unit :=
+  discard (rt.appendEntry (typed "message" [("message", JsonMode.messageJson message)]))
+
+def Runtime.models (rt : Runtime) : IO (Array Model) := do
+  let model := (← rt.snapshot).model
+  let catalog := if rt.catalog.any (·.fullId == model.fullId) then rt.catalog else rt.catalog.push model
+  catalog.filterM Model.available
+
+def Runtime.settings (rt : Runtime) (live : LiveSession) : IO Settings.Config := do
+  if let some enabled ← rt.autoCompact.get then
+    let config : Json := Json.mkObj [("enabled", toJson enabled)]
+    return { live.settings with compaction := live.settings.compaction.push config }
+  return live.settings
+
+def Runtime.compactionEnabled (rt : Runtime) (live : LiveSession) : IO Bool := do
+  return (← rt.autoCompact.get).getD (compactionSettings live.settings live.model).enabled
+
+def queueFields (queues : Array String × Array String) : List (String × Json) :=
+  [("steering", toJson queues.1), ("followUp", toJson queues.2)]
+
+def Runtime.queueUpdate (rt : Runtime) : IO Unit := do
+  rt.emit (typed "queue_update" (queueFields (← rt.queues.pending)))
+
+def Runtime.reset (rt : Runtime) (live : LiveSession) : IO Unit := do
+  rt.live.atomically (set live)
+  rt.queues.clear
+  rt.modes.set (live.settings.steeringMode, live.settings.followUpMode)
+
+def Runtime.abort (rt : Runtime) : BaseIO Unit := do
+  rt.cancelled.set true
+  rt.retryAborted.set true
+  rt.queues.abort
+
+def Runtime.compact (rt : Runtime) (reason : String) (focus : Option String)
+    (willRetry : Bool := false) : IO (Option Json) := do
+  let live ← rt.snapshot
+  let settings ← rt.settings live
+  let parts ← Prompt.sections rt.dir live.cwd settings.tools
+  let before ← IO.ofExcept (Session.projected live.saved)
+  let config := compactionSettings settings live.model
+  if reason == "threshold" then
+    unless (← rt.compactionEnabled live) &&
+        contextSize live.saved (Prompt.render parts) before > live.model.contextWindow - config.reserveTokens do
+      return none
+  rt.compacting.set true
+  try
+    rt.emit (typed "compaction_start" [("reason", toJson reason)])
+    let result ← try
+      let focus := if reason == "overflow" then some "" else focus
+      let some (saved, summary) ← compactSession live.saved live.model live.thinking settings parts focus rt.cancelled.get
+          (some rt.appendEntry) |
+        throw (IO.userError "Nothing to compact (session too small)")
+      let entry := saved.entries.back!
+      let after ← IO.ofExcept (Session.projected saved)
+      let estimated := contextSize saved (Prompt.render parts) after
+      pure (Json.mkObj ([("summary", toJson summary.summary), ("firstKeptEntryId", get entry "firstKeptEntryId"),
+        ("tokensBefore", toJson summary.tokensBefore), ("estimatedTokensAfter", toJson estimated),
+        ("details", get entry "details")] ++ summary.usage.toList.map ("usage", JsonMode.usageJson ·)))
+    catch error =>
+      let aborted ← rt.cancelled.get
+      rt.emit (typed "compaction_end" [("reason", toJson reason), ("aborted", toJson aborted),
+        ("willRetry", toJson false), ("errorMessage", toJson error.toString)])
+      if reason == "manual" then throw error else return none
+    rt.emit (typed "compaction_end" [("reason", toJson reason), ("result", result),
+      ("aborted", toJson false), ("willRetry", toJson willRetry)])
+    return some result
+  finally
+    rt.compacting.set false
+
+structure RetrySettings where
+  enabled : Bool := true
+  maxRetries : Nat := 3
+  baseDelayMs : Nat := 2000
+  maxDelayMs : Nat := 60000
+
+def Runtime.retrySettings (rt : Runtime) (cwd : FilePath) : IO RetrySettings := do
+  let read (path : FilePath) : IO Json := do
+    let raw ← Settings.readOptional path
+    return raw.bind (Json.parse · |>.toOption) |>.getD .null
+  let layers := #[get (← read (rt.dir / "settings.json")) "retry",
+    get (← read (cwd / ".pi" / "settings.json")) "retry"]
+  let config := layers.foldl (init := ({} : RetrySettings)) fun old layer => {
+    enabled := (layer.getObjValAs? Bool "enabled").toOption.getD old.enabled
+    maxRetries := (layer.getObjValAs? Nat "maxRetries").toOption.getD old.maxRetries
+    baseDelayMs := (layer.getObjValAs? Nat "baseDelayMs").toOption.getD old.baseDelayMs
+    maxDelayMs := (layer.getObjValAs? Nat "maxAgentDelayMs").toOption.getD old.maxDelayMs }
+  return { config with enabled := (← rt.autoRetry.get).getD config.enabled }
+
+private def overflow (message : AssistantMessage) : Bool :=
+  let text := (message.errorMessage.getD "").toLower
+  message.stopReason == .error &&
+    (#["context_length_exceeded", "context window", "context length", "prompt is too long"].any
+      fun fragment => (text.splitOn fragment).length > 1)
+
+private def retryable (message : AssistantMessage) : Bool :=
+  let text := (message.errorMessage.getD "").toLower
+  message.stopReason == .error && !overflow message &&
+    (#["429", "500", "502", "503", "504", "529", "overload", "rate limit", "transfer failed",
+       "ended before a terminal response"].any fun fragment => (text.splitOn fragment).length > 1)
+
+private def waitRetry (rt : Runtime) (delay : Nat) (scheduled : IO Unit) : IO Bool := do
+  let deadline := (← IO.monoMsNow) + delay
+  rt.retryAborted.set false
+  rt.retrying.set true
+  try
+    scheduled
+    repeat
+      if (← rt.retryAborted.get) || (← rt.cancelled.get) then return false
+      let left := deadline - (← IO.monoMsNow)
+      if left == 0 then return true
+      IO.sleep (min left 25).toUInt32
+  finally
+    rt.retrying.set false
+
+def userMessage (prompt : String) (images : Array ImageContent) : IO UserMessage := do
+  let content := .blocks (#[.text { text := prompt }] ++ images.map ContentBlock.image)
+  return { content, timestamp := ← nowMs }
+
+def Runtime.preflight (rt : Runtime) : IO Unit := do
+  let live ← rt.snapshot
+  unless ← live.model.available do
+    throw (IO.userError s!"No API key found for \"{live.model.provider}\".")
+
+def Runtime.submit (rt : Runtime) (user : UserMessage) : IO Unit := do
+  let mut initial := #[Message.user user]
+  let mut attempt := 0
+  let mut overflowHandled := false
+  let mut wasAborted := false
+  let mut retryError : Option String := none
+  repeat
+    let live ← rt.snapshot
+    let parts ← Prompt.sections rt.dir live.cwd live.settings.tools
+    let history ← IO.ofExcept (Session.messages live.saved)
+    let update ← if initial.isEmpty then pure none else Prompt.update history parts live.settings.tools
+    let prompts := (update.toArray.map Message.system) ++ initial
+    let model := live.model
+    let request ← model.request live.thinking (Prompt.render parts) history live.settings.tools
+    let some transport := model.transport | throw (IO.userError "Unsupported model API")
+    let retry ← rt.retrySettings live.cwd
+    let stream (request : ModelRequest) (emit : Emit) (cancelled : BaseIO Bool) :=
+      model.stream request (fun event => emit (match event with
+        | .done message => .done { message with thinkingLevel := some live.thinking }
+        | .error message => .error { message with thinkingLevel := some live.thinking }
+        | other => other)) cancelled
+    let provider := { transport with streamContext := some stream }
+    let last ← IO.mkRef (none : Option AssistantMessage)
+    let lastId ← IO.mkRef (none : Option String)
+    let willRetry : BaseIO Bool := do
+      let some reply ← last.get | return false
+      return !(← rt.cancelled.get) && ((retry.enabled && attempt < retry.maxRetries && retryable reply) ||
+        (!overflowHandled && (← rt.autoCompact.get).getD (compactionSettings live.settings model).enabled && overflow reply))
+    let emit ← JsonMode.events rt.emit willRetry
+    let cancelled : BaseIO Bool := do return (← rt.cancelled.get) || (← Terminal.interrupted)
+    let result ← LeanPi.Agent.runMessages {
+      provider, providerName := model.provider, request, cwd := live.cwd, cancelled
+      queueModes := some <$> rt.modes.get, onDequeue := rt.queueUpdate
+      prepareMessages := fun _ => do
+        unless ← rt.cancelled.get do discard (rt.compact "threshold" none)
+        IO.ofExcept (Session.messages (← rt.snapshot).saved)
+    } rt.queues prompts fun event => do
+      if let .messageEnd message := event then
+        let saved ← rt.appendEntry (typed "message" [("message", JsonMode.messageJson message)])
+        if let .assistant reply := message then
+          last.set (some reply)
+          lastId.set saved.leaf
+      emit event
+    initial := #[]
+    wasAborted := wasAborted || result.stopReason == .aborted || (← rt.cancelled.get)
+    retryError := result.errorMessage
+    if !wasAborted && !overflowHandled && overflow result && (← rt.compactionEnabled live) then
+      overflowHandled := true
+      if (← rt.compact "overflow" none true).isSome then continue
+    if !wasAborted && retry.enabled && attempt < retry.maxRetries && retryable result then
+      attempt := attempt + 1
+      let delay := min retry.maxDelayMs (retry.baseDelayMs * 2 ^ min (attempt - 1) 32)
+      let resumed ← waitRetry rt delay do
+        rt.emit (typed "auto_retry_start" [("attempt", toJson attempt), ("maxAttempts", toJson retry.maxRetries),
+          ("delayMs", toJson delay), ("errorMessage", toJson (result.errorMessage.getD "Unknown error"))])
+        if let some target ← lastId.get then
+          discard (rt.appendEntry (typed "context_edit" [("targetId", toJson target), ("replacement", Json.null)]))
+      if resumed then continue
+      retryError := some "Retry cancelled"
+    let (shouldContinue, followUp) ← rt.lifecycle.atomically do
+      let (steering, followUp) ← rt.queues.pending
+      if !(steering.isEmpty && followUp.isEmpty) && !(← Terminal.interrupted) then
+        rt.cancelled.set false
+        let messages ← if steering.isEmpty then rt.queues.drain (← rt.modes.get).2 false else pure #[]
+        unless messages.isEmpty do rt.queueUpdate
+        return (true, messages)
+      if attempt > 0 then
+        let fields := [("attempt", toJson attempt), ("success", toJson retryError.isNone)]
+        rt.emit (typed "auto_retry_end" (fields ++ retryError.toList.map ("finalError", toJson ·)))
+      let aborted := wasAborted || (← cancelled)
+      rt.busy.set false
+      rt.emit (JsonMode.settled aborted)
+      return (false, #[])
+    if shouldContinue then
+      initial := followUp
+      continue
+    break
+
+end LeanPi.Rpc

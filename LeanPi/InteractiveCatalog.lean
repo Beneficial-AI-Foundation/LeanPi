@@ -14,6 +14,8 @@ structure Model where
   contextWindow : Nat := 128000
   maxTokens : Nat := 16384
   reasoning : Bool := false
+  input : Array String := #["text", "image"]
+  compat : Option Json := none
   adaptiveThinking : Bool := false
   thinkingMap : Array (String × Option String) := #[]
   rates : Option Cost := none

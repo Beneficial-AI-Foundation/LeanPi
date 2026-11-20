@@ -49,6 +49,8 @@ private def overlay (model : Model) (value : Json) : Model :=
     contextWindow := jsonField value "contextWindow" model.contextWindow
     maxTokens := jsonField value "maxTokens" model.maxTokens
     reasoning := jsonField value "reasoning" model.reasoning
+    input := jsonField value "input" model.input
+    compat := (value.getObjVal? "compat").toOption.or model.compat
     adaptiveThinking := jsonField (get value "compat") "forceAdaptiveThinking" model.adaptiveThinking
     thinkingMap := model.thinkingMap.filter (fun (k, _) => !thinking.any (·.1 == k)) ++ thinking.toArray
     rates := if cost.isNull then model.rates else some (mergeRates (model.rates.getD {}) cost)
@@ -66,7 +68,7 @@ def loadModels (dir : FilePath) : IO (Array Model) := do
     for entry in array value "models" do
       let id := str entry "id"
       unless id.isEmpty do
-        let base := overlay (fallbackModel name id) value
+        let base := overlay { fallbackModel name id with input := #["text"] } value
         let model := overlay base entry
         if model.transport.isSome && (model.baseUrl.isSome || builtins.any (·.provider == name)) then
           models := (models.filter (·.fullId != model.fullId)).push model
@@ -136,7 +138,10 @@ def Model.cost (model : Model) (usage : Usage) : Usage :=
     let cacheRead := estimate usage.cacheRead rates.cacheRead
     let longWrite := usage.cacheWrite1h.getD 0
     let cacheWrite := estimate (usage.cacheWrite - longWrite) rates.cacheWrite + estimate longWrite (2 * rates.input)
-    { usage with cost := { input, output, cacheRead, cacheWrite, total := input + output + cacheRead + cacheWrite } }
+    let cost : Cost := {
+      input, output, cacheRead, cacheWrite, total := input + output + cacheRead + cacheWrite
+      totalFromProvider := usage.cost.totalFromProvider }
+    { usage with cost := cost }
 
 def Model.stream (model : Model) (request : ModelRequest) (emit : AgentEvent → IO Unit)
     (cancelled : BaseIO Bool) : IO Unit := do

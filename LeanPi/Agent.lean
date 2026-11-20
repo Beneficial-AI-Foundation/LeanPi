@@ -21,18 +21,27 @@ structure Queues where
 def Queues.create : IO Queues := do
   return ⟨← Std.Mutex.new {}⟩
 
+def Queues.enqueue (queues : Queues) (followUp : Bool) (message : UserMessage) : BaseIO Unit :=
+  queues.state.atomically (modify fun state => if followUp then
+    { state with followUp := state.followUp.push message }
+    else { state with steering := state.steering.push message })
+
 def Queues.steer (queues : Queues) (text : String) : IO Unit := do
-  let message : UserMessage := { content := .text text, timestamp := ← nowMs }
-  queues.state.atomically (modify fun state => { state with steering := state.steering.push message })
+  queues.enqueue false { content := .text text, timestamp := ← nowMs }
 
 def Queues.followUp (queues : Queues) (text : String) : IO Unit := do
-  let message : UserMessage := { content := .text text, timestamp := ← nowMs }
-  queues.state.atomically (modify fun state => { state with followUp := state.followUp.push message })
+  queues.enqueue true { content := .text text, timestamp := ← nowMs }
+
+def Queues.pending (queues : Queues) (clear : Bool := false) : BaseIO (Array String × Array String) :=
+  queues.state.atomically do
+    let state ← get
+    if clear then set { state with steering := #[], followUp := #[] }
+    return (state.steering.map (·.content.textValue), state.followUp.map (·.content.textValue))
 
 def Queues.abort (queues : Queues) : BaseIO Unit :=
   queues.state.atomically (modify fun state => { state with cancelled := true })
 
-private def Queues.drain (queues : Queues) (mode : QueueMode) (steering : Bool) : BaseIO (Array Message) :=
+def Queues.drain (queues : Queues) (mode : QueueMode) (steering : Bool) : BaseIO (Array Message) :=
   queues.state.atomically do
     let state ← get
     let pending := if steering then state.steering else state.followUp
@@ -47,7 +56,7 @@ def Queues.nextPrompt (queues : Queues) : BaseIO (Option String) := do
   return pending[0]?.bind fun | .user message => some message.content.textValue | _ => none
 
 def Queues.clear (queues : Queues) : BaseIO Unit :=
-  queues.state.atomically (modify fun state => { state with steering := #[], followUp := #[] })
+  discard (queues.pending true)
 
 structure Config where
   provider : Provider
@@ -58,6 +67,8 @@ structure Config where
   followUpMode : QueueMode := .oneAtATime
   cancelled : BaseIO Bool := pure false
   prepareMessages : Array Message → IO (Array Message) := pure
+  queueModes : BaseIO (Option (QueueMode × QueueMode)) := pure none
+  onDequeue : IO Unit := pure ()
 
 private def toolCalls (message : AssistantMessage) : Array ToolCall :=
   message.content.filterMap fun
@@ -143,8 +154,7 @@ private def execute (config : Config) (call : ToolCall) (reason : StopReason)
   emit (.toolExecutionEnd call result)
   return result
 
-/-- Run a prompt with optional conversation history in `request.messages`. -/
-def run (config : Config) (queues : Queues) (prompt : String)
+def runMessages (config : Config) (queues : Queues) (initial : Array Message)
     (emit : AgentEvent → IO Unit := fun _ => pure ()) : IO AssistantMessage := do
   let alreadyRunning ← queues.state.atomically do
     let state ← get
@@ -156,9 +166,14 @@ def run (config : Config) (queues : Queues) (prompt : String)
     let cancelled : BaseIO Bool := do
       return (← config.cancelled) || (← queues.state.atomically (return (← get).cancelled))
     let mut added := #[]
-    let user : Message := .user { content := .text prompt, timestamp := ← nowMs }
-    let mut pending := #[user] ++ (← queues.drain config.steeringMode true)
+    let drain (steering : Bool) : IO (Array Message) := do
+      let (steeringMode, followUpMode) := (← config.queueModes).getD (config.steeringMode, config.followUpMode)
+      let pending ← queues.drain (if steering then steeringMode else followUpMode) steering
+      unless pending.isEmpty do config.onDequeue
+      return pending
+    let mut pending := initial
     emit .agentStart
+    pending := pending ++ (← drain true)
     repeat
       emit .turnStart
       for message in pending do
@@ -186,13 +201,18 @@ def run (config : Config) (queues : Queues) (prompt : String)
         emit (.error aborted)
         emit (.agentEnd added)
         return aborted
-      pending ← queues.drain config.steeringMode true
+      pending ← drain true
       if results.isEmpty && pending.isEmpty then
-        pending ← queues.drain config.followUpMode false
+        pending ← drain false
         if pending.isEmpty then
           emit (.agentEnd added)
           return message
   finally
     queues.state.atomically (modify fun state => { state with running := false })
+
+/-- Run a prompt with optional conversation history in `request.messages`. -/
+def run (config : Config) (queues : Queues) (prompt : String)
+    (emit : AgentEvent → IO Unit := fun _ => pure ()) : IO AssistantMessage := do
+  runMessages config queues #[.user { content := .text prompt, timestamp := ← nowMs }] emit
 
 end LeanPi.Agent
