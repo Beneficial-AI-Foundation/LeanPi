@@ -10,10 +10,17 @@ inductive Key where
 @[extern "leanpi_terminal_catch_signals"] private opaque catchSignals : Unit → IO Unit
 @[extern "leanpi_terminal_restore_signals"] private opaque restoreSignals : Unit → IO Unit
 @[extern "leanpi_terminal_interrupted"] private opaque signalPending : Unit → BaseIO Bool
+@[extern "leanpi_terminal_exit_code"] private opaque signalExitCode : Unit → BaseIO UInt32
 @[extern "leanpi_terminal_save"] private opaque saveTerminal : Unit → IO Unit
 @[extern "leanpi_terminal_restore"] private opaque restoreTerminal : Unit → IO Unit
 
 def interrupted : BaseIO Bool := signalPending ()
+
+def exitCode : BaseIO UInt32 := signalExitCode ()
+
+def withSignals (action : IO α) : IO α := do
+  catchSignals ()
+  try action finally restoreSignals ()
 
 @[extern "leanpi_terminal_read_byte"] private opaque readByte (timeoutMs : UInt32) : IO UInt32
 
@@ -84,19 +91,16 @@ private def readKeys (emit : Key → IO Unit) : IO Unit := do
     if byte < 256 then emit (← decodeKey byte.toUInt8 pending)
 
 /-- Scope the signal handlers and raw mode around an action. Only a terminal gets a key reader. -/
-def withKeys (emit : Key → IO Unit) (action : IO α) : IO α := do
-  catchSignals ()
+def withKeys (emit : Key → IO Unit) (action : IO α) : IO α := withSignals do
+  if !(← (← IO.getStdin).isTty) then return ← action
+  saveTerminal ()
   try
-    if !(← (← IO.getStdin).isTty) then return ← action
-    saveTerminal ()
-    try
-      let _ ← stty #["raw", "-echo", "opost"]
-      let keys ← IO.asTask (readKeys emit) .dedicated
-      try action
-      finally
-        IO.cancel keys
-        IO.ofExcept (← IO.wait keys)
-    finally restoreTerminal ()
-  finally restoreSignals ()
+    let _ ← stty #["raw", "-echo", "opost"]
+    let keys ← IO.asTask (readKeys emit) .dedicated
+    try action
+    finally
+      IO.cancel keys
+      IO.ofExcept (← IO.wait keys)
+  finally restoreTerminal ()
 
 end LeanPi.Terminal

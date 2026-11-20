@@ -21,7 +21,7 @@ private def wireMessage (message : Message) : Array Json :=
   | .branchSummary msg => #[role "user" (toJson msg.summary)]
   | .compactionSummary msg => #[role "user" (toJson msg.summary)]
   | .bashExecution msg => if msg.excludeFromContext == some true then #[] else
-      #[role "user" (toJson s!"$ {msg.command}\n{msg.output}")]
+      #[role "user" (toJson msg.contextText)]
   | .assistant msg =>
     if !replay msg then #[] else
       let tools := msg.content.filterMap fun
@@ -61,7 +61,9 @@ private def usage (json : Json) : Usage :=
   let cacheRead := nat (get json "prompt_tokens_details") "cached_tokens"
   let input := nat json "prompt_tokens" - cacheRead
   let output := nat json "completion_tokens"
-  { input, output, cacheRead, totalTokens := nat json "total_tokens" }
+  { input, output, cacheRead, totalTokens := nat json "total_tokens"
+    reasoning := some (nat (get json "completion_tokens_details") "reasoning_tokens")
+    cost := { totalFromProvider := some false } }
 
 private structure PendingCall where
   wireIndex : Nat
@@ -109,7 +111,8 @@ private def stream (request : ModelRequest) (emit : Emit) (cancelled : BaseIO Bo
     if !(get event "error").isNull then return ← stop message emit .error
     message.modify fun current => { current with
       responseId := (event.getObjValAs? String "id").toOption.or current.responseId
-      responseModel := (event.getObjValAs? String "model").toOption.or current.responseModel
+      responseModel := (event.getObjValAs? String "model").toOption.filter
+        (fun name => !name.isEmpty && name != request.model) |>.or current.responseModel
       usage := if (get event "usage").isNull then current.usage else usage (get event "usage") }
     let some choice := (array event "choices")[0]? | return false
     if let .ok reason := choice.getObjValAs? String "finish_reason" then
@@ -144,7 +147,8 @@ private def stream (request : ModelRequest) (emit : Emit) (cancelled : BaseIO Bo
       let (slotPos, slot) ← match (← pending.get).findIdx? (·.wireIndex == wireIndex) with
         | some pos => pure (pos, (← pending.get)[pos]!)
         | none => do
-          let (index, current) ← push message (.toolCall { id := "", name := "", arguments := Json.mkObj [] })
+          let (index, current) ← push message (.toolCall {
+            id := str call "id", name := str fn "name", arguments := Json.mkObj [] })
           let pos := (← pending.get).size
           let slot := { wireIndex, index : PendingCall }
           pending.modify (·.push slot)
@@ -154,10 +158,11 @@ private def stream (request : ModelRequest) (emit : Emit) (cancelled : BaseIO Bo
         return ← stop message emit .error "Invalid OpenAI tool call"
       let fragment := str fn "arguments"
       pending.modify (·.set! slotPos { slot with raw := slot.raw ++ fragment })
-      let current := { current with
-        id := current.id ++ str call "id"
-        name := current.name ++ str fn "name" }
-      emit (.toolCallDelta slot.index fragment (← put message slot.index (.toolCall current)))
+      let call := { current with
+        id := if current.id.isEmpty then str call "id" else current.id
+        name := if current.name.isEmpty then str fn "name" else current.name }
+      let current ← put message slot.index (.toolCall call)
+      unless fragment.isEmpty do emit (.toolCallDelta slot.index fragment current)
     return false
 
 def provider : Provider where

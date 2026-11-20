@@ -257,12 +257,25 @@ private def projectAgentDirs (cwd : FilePath) (home : Option FilePath) : IO (Arr
     if ← (ancestor / ".git").pathExists then break
   return dirs
 
+structure SourceInfo where
+  path : FilePath
+  source : String
+  scope : String
+  baseDir : Option FilePath := none
+
+def SourceInfo.toJson (info : SourceInfo) : Json :=
+  Json.mkObj ([("path", Lean.toJson info.path.toString), ("source", Lean.toJson info.source),
+    ("scope", Lean.toJson info.scope),
+    ("origin", Lean.toJson (if info.baseDir.isSome then "package" else "top-level"))] ++
+    info.baseDir.toList.map fun dir => ("baseDir", Lean.toJson dir.toString))
+
 structure Paths where
   dir : FilePath := ""
   cwd : FilePath := ""
   skills : Array FilePath := #[]
   prompts : Array FilePath := #[]
   themes : Array FilePath := #[]
+  sourceInfo : Std.HashMap FilePath SourceInfo := {}
   global : Json := Json.mkObj []
   project : Json := Json.mkObj []
   askToTrust : Bool := false
@@ -286,26 +299,34 @@ private def defaultPaths (kind : Kind) (base : FilePath) (home : Option FilePath
 
 private def paths (kind : Kind) (dir cwd : FilePath) (home : Option FilePath)
     (global projectSettings : Json) (trusted : Bool)
-    (installed : Array Package) : IO (Array FilePath) := do
+    (installed : Array Package) : IO (Array SourceInfo) := do
   let project := cwd / ".pi"
-  let mut paths := #[]
+  let mark (found : Array (FilePath × Bool)) (source scope : String) : Array (SourceInfo × Bool) :=
+    found.map fun (path, enabled) => ({ path, source, scope }, enabled)
+  let mut paths : Array (SourceInfo × Bool) := #[]
   if trusted then
-    paths := (← localPaths kind project home projectSettings) ++ (← defaultPaths kind project home projectSettings)
+    paths := mark (← localPaths kind project home projectSettings) "local" "project" ++
+      mark (← defaultPaths kind project home projectSettings) "auto" "project"
     if kind == .skills then
       for base in ← projectAgentDirs cwd home do
-        paths := paths ++ (← defaultPaths kind base home projectSettings true)
-  paths := paths ++ (← localPaths kind dir home global) ++ (← defaultPaths kind dir home global)
+        paths := paths ++ mark (← defaultPaths kind base home projectSettings true) "auto" "project"
+  paths := paths ++ mark (← localPaths kind dir home global) "local" "user" ++
+    mark (← defaultPaths kind dir home global) "auto" "user"
   if kind == .skills then
-    if let some dir := home then paths := paths ++ (← defaultPaths kind (dir / ".agents") home global true)
+    if let some dir := home then
+      paths := paths ++ mark (← defaultPaths kind (dir / ".agents") home global true) "auto" "user"
   for pkg in installed do
-    paths := paths ++ (← packageFiles pkg.root home kind pkg.filter pkg.delta).map (·, true)
+    let source := pkg.filter.getStr?.toOption.or (pkg.filter.getObjValAs? String "source").toOption
+    let scope := if pkg.user then "user" else "project"
+    paths := paths ++ (← packageFiles pkg.root home kind pkg.filter pkg.delta).map fun path =>
+      ({ path, source := source.getD pkg.identity, scope, baseDir := some pkg.root }, true)
   let mut distinct := #[]
   let mut seen : Std.HashSet FilePath := {}
-  for (path, enabled) in paths do
-    let real ← try IO.FS.realPath path catch _ => pure path
+  for (info, enabled) in paths do
+    let real ← try IO.FS.realPath info.path catch _ => pure info.path
     unless seen.contains real do
       seen := seen.insert real
-      if enabled then distinct := distinct.push path
+      if enabled then distinct := distinct.push info
   return distinct
 
 def discover (dir cwd : FilePath) (settings : Settings.Config)
@@ -328,11 +349,15 @@ def discover (dir cwd : FilePath) (settings : Settings.Config)
       (← (dir / "extensions").isDir) || (trusted && (← (project / "extensions").isDir)) ||
       packageExtensions then
     #["Skipped executable Pi extensions and unavailable packages."] else #[]
+  let skills ← paths .skills dir cwd home global projectSettings trusted installed
+  let prompts ← paths .prompts dir cwd home global projectSettings trusted installed
+  let themes ← paths .themes dir cwd home global projectSettings trusted installed
+  let info := (skills ++ prompts).foldl (fun index item => index.insert item.path item)
+    ({} : Std.HashMap FilePath SourceInfo)
   return {
     dir, cwd, global, project := projectSettings, warnings, askToTrust := settings.askToTrust
-    skills := ← paths .skills dir cwd home global projectSettings trusted installed
-    prompts := ← paths .prompts dir cwd home global projectSettings trusted installed
-    themes := ← paths .themes dir cwd home global projectSettings trusted installed }
+    skills := skills.map (·.path), prompts := prompts.map (·.path), themes := themes.map (·.path)
+    sourceInfo := info }
 
 def Paths.setting [FromJson α] (paths : Paths) (key : String) : Option α :=
   (paths.project.getObjValAs? α key).toOption.or (paths.global.getObjValAs? α key).toOption

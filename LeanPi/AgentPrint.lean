@@ -8,11 +8,13 @@ namespace LeanPi.AgentPrint
 open Lean System
 
 structure Args where
+  mode : String := "interactive"
   continued : Bool := false
   resume : Bool := false
   persist : Bool := true
   session : Option FilePath := none
   sessionDir : Option String := none
+  sessionName : Option String := none
   model : Option String := none
   provider : Option String := none
   thinking : Option String := none
@@ -25,11 +27,16 @@ private def validate (opts : Args) : Except String Args :=
     .error "--no-session cannot be combined with session selection"
   else if opts.thinking.any (fun level => !["off", "minimal", "low", "medium", "high", "xhigh", "max"].contains level) then
     .error "Unknown thinking level"
+  else if opts.sessionName.any (·.trimAscii.isEmpty) then
+    .error "Session name cannot be empty"
   else .ok { opts with text := opts.text.reverse }
 
 def arguments : List String → Args → Except String Args
   | [], opts => validate opts
-  | "-p" :: rest, opts | "--print" :: rest, opts => arguments rest opts
+  | "-p" :: rest, opts | "--print" :: rest, opts =>
+      arguments rest (if opts.mode == "interactive" then { opts with mode := "text" } else opts)
+  | "--mode" :: mode :: rest, opts => if ["text", "json", "rpc"].contains mode then
+      arguments rest { opts with mode } else .error s!"Unknown mode {mode}"
   | "-c" :: rest, opts | "--continue" :: rest, opts =>
       arguments rest { opts with continued := true }
   | "-r" :: rest, opts | "--resume" :: rest, opts =>
@@ -37,6 +44,7 @@ def arguments : List String → Args → Except String Args
   | "--no-session" :: rest, opts => arguments rest { opts with persist := false }
   | "--session" :: path :: rest, opts => arguments rest { opts with session := some ⟨path⟩ }
   | "--session-dir" :: path :: rest, opts => arguments rest { opts with sessionDir := some path }
+  | "--name" :: name :: rest, opts => arguments rest { opts with sessionName := some name.trimAscii.toString }
   | "--model" :: model :: rest, opts => arguments rest { opts with model := some model }
   | "--provider" :: provider :: rest, opts => arguments rest { opts with provider := some provider }
   | "--thinking" :: level :: rest, opts => arguments rest { opts with thinking := some level }
@@ -48,6 +56,13 @@ def arguments : List String → Args → Except String Args
   | "--" :: rest, opts => validate { opts with text := rest.reverse ++ opts.text }
   | arg :: rest, opts => if arg.startsWith "-" then .error s!"Unknown or incomplete option {arg}"
     else arguments rest { opts with text := arg :: opts.text }
+
+def Args.sessionDirectory (opts : Args) (dir cwd : FilePath) (settings : Settings.Config) : IO FilePath := do
+  return (← Settings.sessionDirectory settings cwd opts.sessionDir).getD (Session.directory dir cwd)
+
+def Args.nameSession (opts : Args) (saved : Session.State) : IO Session.State :=
+  opts.sessionName.elim (pure saved) fun name =>
+    Session.append saved (Json.mkObj [("type", toJson "session_info"), ("name", toJson name)])
 
 private def loadSession (opts : Args) (dir cwd : FilePath) (overrideDir : Option FilePath) : IO Session.State := do
   if let some path := opts.session then return ← Session.load path overrideDir
@@ -73,7 +88,7 @@ private def execute (opts : Args) : IO UInt32 := do
   let cwd ← IO.Process.getCurrentDir
   let startup ← Settings.load dir cwd opts.resourceTrust
   let overrideDir ← Settings.sessionDirectory startup cwd opts.sessionDir
-  let mut saved ← loadSession opts (overrideDir.getD (Session.directory dir cwd)) cwd overrideDir
+  let mut saved ← opts.nameSession (← loadSession opts (overrideDir.getD (Session.directory dir cwd)) cwd overrideDir)
   let targetCwd ← if opts.session.isSome then
       Tools.absolutePath cwd ((saved.header.getObjValAs? String "cwd").toOption.getD cwd.toString)
     else pure cwd
@@ -129,17 +144,12 @@ private def execute (opts : Args) : IO UInt32 := do
       | .error | .deferred => 1
       | _ => 0
 
-def run (args : List String) : IO UInt32 := do
-  match arguments args {} with
-  | .error error =>
-    (← IO.getStderr).putStrLn error
+def run (opts : Args) : IO UInt32 := do
+  if opts.text.isEmpty then
+    (← IO.getStderr).putStrLn "Specify a prompt for -p"
     return 2
-  | .ok opts =>
-    if opts.text.isEmpty then
-      (← IO.getStderr).putStrLn "Specify a prompt for -p"
-      return 2
-    try execute opts catch error =>
-      (← IO.getStderr).putStrLn error.toString
-      return 1
+  try execute opts catch error =>
+    (← IO.getStderr).putStrLn error.toString
+    return 1
 
 end LeanPi.AgentPrint

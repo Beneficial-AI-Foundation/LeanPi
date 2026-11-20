@@ -35,6 +35,9 @@ private def messages (request : ModelRequest) : Array Json := Id.run do
     | .custom msg => result := result.push (role "user" (.arr (msg.content.toBlocks.filterMap inputBlock)))
     | .branchSummary msg => result := result.push (role "user" (toJson msg.summary))
     | .compactionSummary msg => result := result.push (role "user" (toJson msg.summary))
+    | .bashExecution msg =>
+      unless msg.excludeFromContext == some true do
+        result := result.push (role "user" (.arr #[text msg.contextText]))
     | _ => pure ()
   unless toolResults.isEmpty do result := result.push (role "user" (.arr toolResults))
   return result

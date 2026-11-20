@@ -91,13 +91,16 @@ private def trustEntries (path : FilePath) (value : Json) : IO (List (String × 
     throw (IO.userError s!"Invalid project trust decisions in {path}")
   return entries
 
-def setTheme (dir : FilePath) (name : String) : IO Unit := do
+/-- Read-modify-write of the global settings.json under Pi's lock; `update` gets an object. -/
+def updateSettings (dir : FilePath) (update : Json → Json) : IO Unit := do
   IO.FS.createDirAll dir
   let path := dir / "settings.json"
   withConfigLock path do
-    let current ← readSettings path
-    let updated := current.setObjVal! "theme" (toJson name)
+    let updated := update (← readSettings path)
     FileIO.writeInPlace path.toString (configFormat updated |>.pretty |>.toUTF8) none
+
+def setTheme (dir : FilePath) (name : String) : IO Unit :=
+  updateSettings dir (·.setObjVal! "theme" (toJson name))
 
 def setProjectTrust (dir cwd : FilePath) (trusted : Bool) : IO Unit := do
   IO.FS.createDirAll dir

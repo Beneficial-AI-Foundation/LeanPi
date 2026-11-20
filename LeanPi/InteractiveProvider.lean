@@ -5,7 +5,7 @@ import LeanPi.InteractiveCompaction
 namespace LeanPi.Interactive
 open Lean System Provider.Http Tui
 
-private structure LiveSession where
+structure LiveSession where
   saved : Session.State
   cwd : FilePath
   settings : Settings.Config
@@ -14,10 +14,10 @@ private structure LiveSession where
   thinking : String
   awaitingSelection : Bool := false
 
-private def nameOf (session : Session.State) : String :=
+def nameOf (session : Session.State) : String :=
   (session.entries.findRev? (fun e => str e "type" == "session_info")).map (str · "name") |>.getD ""
 
-private def loadLive (opts : AgentPrint.Args) (dir cwd : FilePath) (catalog : ModelCatalog)
+def loadLive (opts : AgentPrint.Args) (dir cwd : FilePath) (catalog : ModelCatalog)
     (saved : Session.State) (awaitingSelection : Bool := false) : IO LiveSession := do
   let settings ← Settings.load dir cwd opts.resourceTrust
   let resources ← Templates.discover dir cwd settings
@@ -25,7 +25,7 @@ private def loadLive (opts : AgentPrint.Args) (dir cwd : FilePath) (catalog : Mo
   let thinking := model.clamp ((opts.thinking.or ((Session.selectedThinking saved).or settings.defaultThinkingLevel)).getD "medium")
   return { saved, cwd, settings, resources, model, thinking, awaitingSelection }
 
-private def remember (live : LiveSession) : IO LiveSession := do
+def remember (live : LiveSession) : IO LiveSession := do
   let mut saved := live.saved
   let model := live.model
   if Session.selectedModel saved != some (model.provider, model.id) then
@@ -43,7 +43,7 @@ private def sessionsFor (dir cwd : FilePath) : IO (Array Session.State) := do
       result := result.push saved
   return result
 
-private def resolveSession (dir cwd path : FilePath) (overrideDir : Option FilePath) : IO Session.State := do
+def resolveSession (dir cwd path : FilePath) (overrideDir : Option FilePath) : IO Session.State := do
   if path.toString.isEmpty then throw (IO.userError "Specify a session path or ID")
   if ← path.pathExists then return ← Session.load (← Tools.absolutePath cwd path.toString) overrideDir
   let candidates := (← sessionsFor dir cwd).filter (fun saved => (str saved.header "id").startsWith path.toString)
@@ -83,7 +83,7 @@ def providerAgent (opts : AgentPrint.Args) : IO Agent := do
   let persist := if opts.persist then some sessionDir else none
   let newSession (cwd : FilePath) := Session.create cwd persist
   let runtimeCwd ← if opts.session.isSome then Tools.absolutePath cwd (str saved.header "cwd") else pure cwd
-  let current ← IO.mkRef (← loadLive opts dir runtimeCwd catalog saved awaitingSelection)
+  let current ← IO.mkRef (← loadLive opts dir runtimeCwd catalog (← opts.nameSession saved) awaitingSelection)
   let trustOverrides ← IO.mkRef ([] : List (FilePath × Bool))
   let trustFor (cwd : FilePath) : IO (Option Bool) := do
     return ((← trustOverrides.get).lookup cwd).or opts.resourceTrust
