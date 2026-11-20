@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import runpy
 import select
+import signal
 import subprocess
 import sys
 import tempfile
@@ -76,7 +77,7 @@ def one_shot(cli, cwd, env, *args):
 
 class Rpc:
     @contextmanager
-    def open(self, cli, cwd, env, *args):
+    def open(self, cli, cwd, env, *args, exit_code=0):
         self.child = subprocess.Popen([*cli, "--mode", "rpc", *MODEL, *args], cwd=cwd, env=env,
                                       stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                       bufsize=0)
@@ -85,7 +86,7 @@ class Rpc:
             self.id = 0
             yield self
             self.child.stdin.close()
-            assert self.child.wait(5) == 0
+            assert self.child.wait(5) == exit_code
             assert not self.child.stderr.read()
         finally:
             if self.child.poll() is None:
@@ -119,10 +120,13 @@ class Rpc:
             result.append(self.read())
         return result
 
-    def response(self, request, *, success=True):
+    def response_record(self, request, *, success=True):
         response = self.until(lambda event: event.get("type") == "response" and event.get("id") == request)[-1]
         assert response["success"] == success, response
-        return response.get("data")
+        return response
+
+    def response(self, request, *, success=True):
+        return self.response_record(request, success=success).get("data")
 
     def call(self, kind, *, success=True, **fields):
         return self.response(self.send(kind, **fields), success=success)
@@ -144,18 +148,18 @@ def check_tool_run(events):
 
 def tool_rpc(cli, cwd, env, *args):
     with Rpc().open(cli, cwd, env, *args) as rpc:
-        models = rpc.call("get_available_models")
-        assert [m["provider"] for m in models["models"]] == ["local-compat"], "Agent directory canary failed"
-        state = rpc.call("get_state")
+        models = rpc.response_record(rpc.send("get_available_models"))
+        assert [m["provider"] for m in models["data"]["models"]] == ["local-compat"], "Agent directory canary failed"
+        state = rpc.response_record(rpc.send("get_state"))
         request = rpc.send("prompt", message=PROMPT)
         events = rpc.until(lambda e: e["type"] == "agent_settled")
         assert events[0] == {"command": "prompt", "data": {"disposition": "started"},
                              "id": request, "success": True, "type": "response"}
         check_tool_run(events)
         requests = [rpc.send(k) for k in ("get_messages", "get_last_assistant_text", "get_session_stats", "get_state")]
-        responses = [rpc.response(request) for request in requests]
-        assert responses[1] == {"text": "Compatibility passed"}
-        return [models, state, *events, *responses], state.get("sessionFile")
+        responses = [rpc.response_record(request) for request in requests]
+        assert responses[1]["data"] == {"text": "Compatibility passed"}
+        return [models, state, *events, *responses], state["data"].get("sessionFile")
 
 
 def check_rpc_commands(root, project, env):
@@ -234,6 +238,44 @@ def check_rpc_commands(root, project, env):
         assert rpc.call("get_state")["sessionName"] == name
 
 
+def check_resources(project, env):
+    agent = Path(env["PI_CODING_AGENT_DIR"])
+    prompt = agent / "prompts" / "inspect.md"
+    prompt.parent.mkdir()
+    prompt.write_text("---\ndescription: Inspect a fixture\n---\nInspect $1")
+    skill = agent / "skills" / "verify" / "SKILL.md"
+    skill.parent.mkdir(parents=True)
+    skill.write_text("---\nname: verify\ndescription: Verify the fixture\n---\nCheck the fixture.")
+    with Rpc().open(LEAN, project, env, "--no-session") as rpc:
+        commands = rpc.call("get_commands")["commands"]
+        for command, name, kind, path in zip(commands, ("inspect", "skill:verify"),
+                                              ("prompt", "skill"), (prompt, skill)):
+            assert command["name"] == name and command["source"] == kind
+            assert command["sourceInfo"] == {"source": "auto", "scope": "user",
+                                              "origin": "top-level", "path": str(path)}
+        assert len(commands) == 2
+        rpc.call("follow_up", message="/skill:verify")
+        assert "<skill" in rpc.call("clear_queue")["followUp"][0]
+        rpc.call("prompt", message="/inspect value")
+        rpc.until(lambda event: event["type"] == "agent_settled")
+        messages = rpc.call("get_messages")["messages"]
+        assert any(m["role"] == "user" and m["content"][0]["text"] == "Inspect value" for m in messages)
+    events = one_shot(LEAN, project, env, "--no-session", "/inspect value")
+    assert any(e.get("message", {}).get("role") == "user" and e["message"]["content"][0]["text"] == "Inspect value"
+               for e in events)
+
+
+def check_shutdown(project, env):
+    with Rpc().open(LEAN, project, env, "--no-session", exit_code=143) as rpc:
+        rpc.call("prompt", message="slow fixture")
+        rpc.child.send_signal(signal.SIGTERM)
+        assert rpc.child.wait(5) == 143
+    with Rpc().open(LEAN, project, env, "--no-session", exit_code=129) as rpc:
+        rpc.call("get_state")
+        rpc.child.send_signal(signal.SIGHUP)
+        assert rpc.child.wait(5) == 129
+
+
 def normal(value):
     if isinstance(value, list):
         return [normal(v) for v in value]
@@ -304,4 +346,6 @@ if __name__ == "__main__":
             assert sum(e["type"] == "agent_settled" for e in events) == 2
             tool_rpc(LEAN, project, env, "--no-session")
             check_rpc_commands(root, project, env)
-            print("JSON and RPC framing, tool events, commands, retries, cancellation, compaction, and session operations passed.")
+            check_resources(project, env)
+            check_shutdown(project, env)
+            print("JSON and RPC framing, tools, commands, resources, retries, compaction, sessions, and shutdown passed.")

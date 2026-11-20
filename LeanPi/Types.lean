@@ -180,6 +180,16 @@ structure BashExecutionMessage where
   timestamp : Nat
   deriving FromJson, ToJson, BEq
 
+def BashExecutionMessage.contextText (message : BashExecutionMessage) : String :=
+  let output := if message.output.isEmpty then "(no output)" else
+    "```\n" ++ message.output ++ "\n```"
+  let status := if message.cancelled then "\n\n(command cancelled)" else
+    (message.exitCode.filter (· != 0)).map (fun code => s!"\n\nCommand exited with code {code}") |>.getD ""
+  let truncated := if message.truncated then
+    message.fullOutputPath.map (fun path => s!"\n\n[Output truncated. Full output: {path}]") |>.getD ""
+    else ""
+  s!"Ran `{message.command}`\n{output}{status}{truncated}"
+
 structure CustomMessage where
   customType : String
   content : TextOrBlocks

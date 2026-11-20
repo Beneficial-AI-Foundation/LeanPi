@@ -11,7 +11,7 @@ def run (opts : AgentPrint.Args) : IO UInt32 := do
     for prompt in opts.text do
       rt.preflight
       rt.busy.set true
-      rt.submit (← Rpc.userMessage prompt #[])
+      rt.submit (← rt.userMessage prompt #[])
       if (← rt.cancelled.get) || (← Terminal.interrupted) then break
   return 0
 

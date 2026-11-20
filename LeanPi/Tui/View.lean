@@ -40,7 +40,7 @@ def markdown (palette : Palette) (columns : Nat) (text : String) : Array String 
     let trimmed := line.trimAsciiStart.toString
     let delimiter := if trimmed.startsWith "```" then some "```"
       else if trimmed.startsWith "~~~" then some "~~~" else none
-    let mut style := ""
+    let mut style := fg palette "text"
     let mut content := line
     if let some opener := fence then
       if delimiter == some opener then

@@ -85,7 +85,7 @@ private def handle (rt : Runtime) (jobs : Jobs) (cmd : Command) : IO (Option Jso
     let images ← raw.mapM fun
       | .image value => pure value
       | _ => throw (IO.userError "Invalid image")
-    let user ← userMessage text images
+    let user ← rt.userMessage text images
     rt.lifecycle.atomically do
       if cmd.kind != "prompt" then
         return some (← queuePrompt rt (cmd.kind == "follow_up") user)
@@ -216,8 +216,8 @@ private def handle (rt : Runtime) (jobs : Jobs) (cmd : Command) : IO (Option Jso
         let branch ← IO.ofExcept (Session.branch live.saved leaf)
         Session.fork branch live.cwd dir
       | _ => pure live.saved
-    let selection : AgentPrint.Args := if cmd.kind == "switch_session" then {}
-      else { model := some live.model.fullId, thinking := some live.thinking }
+    let selection : AgentPrint.Args := if cmd.kind == "switch_session" then { resourceTrust := rt.opts.resourceTrust }
+      else { model := some live.model.fullId, thinking := some live.thinking, resourceTrust := rt.opts.resourceTrust }
     rt.reset (← remember (← loadLive selection rt.dir live.cwd rt.catalog saved))
     return some (Json.mkObj (field "cancelled" false :: optional "text" selected))
   | "compact" =>
@@ -243,10 +243,10 @@ private def handle (rt : Runtime) (jobs : Jobs) (cmd : Command) : IO (Option Jso
       try
         let result ← Tools.executeBash cwd command cancel.get fun delta =>
           rt.emit (typed "bash_execution_update" (field "delta" delta :: optional "id" cmd.id))
-        rt.append (.bashExecution {
+        rt.recordBash {
           command, output := result.output, exitCode := result.exitCode
           cancelled := result.cancelled, truncated := result.truncated, fullOutputPath := result.fullOutputPath
-          excludeFromContext := exclude, timestamp := ← nowMs })
+          excludeFromContext := exclude, timestamp := ← nowMs }
         cmd.respond rt (some (JsonMode.omitNullFields (toJson result)))
       catch error => cmd.respond rt (error := some error.toString)
     jobs.shells.modify (·.push (cancel, task))
@@ -254,7 +254,14 @@ private def handle (rt : Runtime) (jobs : Jobs) (cmd : Command) : IO (Option Jso
   | "abort_bash" =>
     for (cancel, _) in ← jobs.shells.get do cancel.set true
     return none
-  | "get_commands" => return some (object "commands" (.arr #[]))
+  | "get_commands" =>
+    let resources := (← rt.snapshot).resources
+    let describe (kind name description : String) (path : FilePath) :=
+      Json.mkObj [field "name" name, field "description" description, field "source" kind,
+        field "sourceInfo" (resources.paths.sourceInfo[path]?.map Resources.SourceInfo.toJson |>.getD .null)]
+    let templates := resources.templates.map fun t => describe "prompt" t.name t.description t.path
+    let skills := resources.skills.map fun s => describe "skill" ("skill:" ++ s.name) s.description s.path
+    return some (object "commands" (toJson (templates ++ skills)))
   | _ => throw (IO.userError s!"Unknown command: {cmd.kind}")
 
 @[extern "leanpi_rpc_read_stdin"] private opaque readStdin : Unit → IO (Option ByteArray)

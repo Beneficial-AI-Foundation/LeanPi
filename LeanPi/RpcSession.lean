@@ -12,6 +12,7 @@ structure Runtime where
   queues : LeanPi.Agent.Queues
   emit : Json → IO Unit
   lifecycle : Std.Mutex Unit
+  pendingBash : IO.Ref (Array BashExecutionMessage)
   busy : IO.Ref Bool
   compacting : IO.Ref Bool
   cancelled : IO.Ref Bool
@@ -34,7 +35,7 @@ def Runtime.openSession (opts : AgentPrint.Args) (emit : Json → IO Unit) : IO 
   let live ← remember (← loadLive opts dir cwd catalog saved)
   return {
     dir, opts, catalog, live := ← Std.Mutex.new live, queues := ← LeanPi.Agent.Queues.create, emit
-    lifecycle := ← Std.Mutex.new ()
+    lifecycle := ← Std.Mutex.new (), pendingBash := ← IO.mkRef #[]
     busy := ← IO.mkRef false, compacting := ← IO.mkRef false, cancelled := ← IO.mkRef false
     retrying := ← IO.mkRef false, retryAborted := ← IO.mkRef false
     autoCompact := ← IO.mkRef none, autoRetry := ← IO.mkRef none
@@ -49,8 +50,10 @@ def Runtime.appendEntry (rt : Runtime) (entry : Json) : IO Session.State :=
     set { live with saved }
     return saved
 
-def Runtime.append (rt : Runtime) (message : Message) : IO Unit :=
-  discard (rt.appendEntry (typed "message" [("message", JsonMode.messageJson message)]))
+def Runtime.recordBash (rt : Runtime) (message : BashExecutionMessage) : IO Unit :=
+  rt.lifecycle.atomically do
+    if ← rt.busy.get then rt.pendingBash.modify (·.push message)
+    else discard (rt.appendEntry (typed "message" [("message", JsonMode.messageJson (.bashExecution message))]))
 
 def Runtime.models (rt : Runtime) : IO (Array Model) := do
   let model := (← rt.snapshot).model
@@ -86,7 +89,7 @@ def Runtime.compact (rt : Runtime) (reason : String) (focus : Option String)
     (willRetry : Bool := false) : IO (Option Json) := do
   let live ← rt.snapshot
   let settings ← rt.settings live
-  let parts ← Prompt.sections rt.dir live.cwd settings.tools
+  let parts ← Prompt.sections rt.dir live.cwd settings.tools live.resources.skills
   let before ← IO.ofExcept (Session.projected live.saved)
   let config := compactionSettings settings live.model
   if reason == "threshold" then
@@ -163,7 +166,8 @@ private def waitRetry (rt : Runtime) (delay : Nat) (scheduled : IO Unit) : IO Bo
   finally
     rt.retrying.set false
 
-def userMessage (prompt : String) (images : Array ImageContent) : IO UserMessage := do
+def Runtime.userMessage (rt : Runtime) (prompt : String) (images : Array ImageContent) : IO UserMessage := do
+  let prompt ← (← rt.snapshot).resources.expand prompt
   let content := .blocks (#[.text { text := prompt }] ++ images.map ContentBlock.image)
   return { content, timestamp := ← nowMs }
 
@@ -180,7 +184,7 @@ def Runtime.submit (rt : Runtime) (user : UserMessage) : IO Unit := do
   let mut retryError : Option String := none
   repeat
     let live ← rt.snapshot
-    let parts ← Prompt.sections rt.dir live.cwd live.settings.tools
+    let parts ← Prompt.sections rt.dir live.cwd live.settings.tools live.resources.skills
     let history ← IO.ofExcept (Session.messages live.saved)
     let update ← if initial.isEmpty then pure none else Prompt.update history parts live.settings.tools
     let prompts := (update.toArray.map Message.system) ++ initial
@@ -232,6 +236,8 @@ def Runtime.submit (rt : Runtime) (user : UserMessage) : IO Unit := do
       if resumed then continue
       retryError := some "Retry cancelled"
     let (shouldContinue, followUp) ← rt.lifecycle.atomically do
+      for message in ← rt.pendingBash.swap #[] do
+        discard (rt.appendEntry (typed "message" [("message", JsonMode.messageJson (.bashExecution message))]))
       let (steering, followUp) ← rt.queues.pending
       if !(steering.isEmpty && followUp.isEmpty) && !(← Terminal.interrupted) then
         rt.cancelled.set false

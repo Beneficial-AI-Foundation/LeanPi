@@ -21,7 +21,7 @@ private def wireMessage (message : Message) : Array Json :=
   | .branchSummary msg => #[role "user" (toJson msg.summary)]
   | .compactionSummary msg => #[role "user" (toJson msg.summary)]
   | .bashExecution msg => if msg.excludeFromContext == some true then #[] else
-      #[role "user" (toJson s!"$ {msg.command}\n{msg.output}")]
+      #[role "user" (toJson msg.contextText)]
   | .assistant msg =>
     if !replay msg then #[] else
       let tools := msg.content.filterMap fun

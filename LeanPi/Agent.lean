@@ -66,6 +66,7 @@ structure Config where
   steeringMode : QueueMode := .oneAtATime
   followUpMode : QueueMode := .oneAtATime
   cancelled : BaseIO Bool := pure false
+  expandPrompt : String → IO String := pure
   prepareMessages : Array Message → IO (Array Message) := pure
   queueModes : BaseIO (Option (QueueMode × QueueMode)) := pure none
   onDequeue : IO Unit := pure ()
@@ -177,6 +178,10 @@ def runMessages (config : Config) (queues : Queues) (initial : Array Message)
     repeat
       emit .turnStart
       for message in pending do
+        let message ← match message with
+          | .user { content := .text text, timestamp } =>
+            pure (.user { content := .text (← config.expandPrompt text), timestamp })
+          | _ => pure message
         emit (.messageStart message)
         emit (.messageEnd message)
         added := added.push message
