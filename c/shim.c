@@ -1,13 +1,18 @@
 #include <lean/lean.h>
 #include <curl/curl.h>
+#include <CoreFoundation/CoreFoundation.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <limits.h>
 #include <poll.h>
 #include <pthread.h>
 #include <signal.h>
 #include <stdatomic.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/file.h>
+#include <sys/stat.h>
 #include <termios.h>
 #include <time.h>
 #include <unistd.h>
@@ -30,6 +35,253 @@ static lean_obj_res ok(lean_obj_arg value) {
 
 static lean_obj_res failure(const char *message) {
   return lean_io_result_mk_error(lean_mk_io_user_error(lean_mk_string(message)));
+}
+
+static lean_obj_res file_error(const char *action, const char *path, int err) {
+  char message[PATH_MAX + 128];
+  snprintf(message, sizeof(message), "%s '%s': %s", action, path, strerror(err));
+  return failure(message);
+}
+
+lean_obj_res leanpi_bash_read_pipe(b_lean_obj_arg handle) {
+  // Lean 4.36 stores a FILE* in IO.FS.Handle's external object (runtime/io.cpp).
+  int fd = fileno((FILE *)lean_get_external_data(handle));
+  if (fd < 0) return file_error("Cannot access capture pipe", "bash", errno);
+  struct pollfd pipe = {.fd = fd, .events = POLLIN};
+  int ready;
+  do { ready = poll(&pipe, 1, 0); } while (ready < 0 && errno == EINTR);
+  if (ready < 0) return file_error("Cannot poll capture pipe", "bash", errno);
+  if (ready == 0) return ok(lean_box(0));
+  uint8_t buf[16384];
+  ssize_t n;
+  do { n = read(fd, buf, sizeof(buf)); } while (n < 0 && errno == EINTR);
+  if (n < 0) return file_error("Cannot read capture pipe", "bash", errno);
+  lean_object *bytes = lean_alloc_sarray(1, (size_t)n, (size_t)n);
+  if (n > 0) memcpy(lean_sarray_cptr(bytes), buf, (size_t)n);
+  lean_object *result = lean_alloc_ctor(1, 1, 0);
+  lean_ctor_set(result, 0, bytes);
+  return ok(result);
+}
+
+lean_obj_res leanpi_edit_nfkc(b_lean_obj_arg value) {
+  CFStringRef input = CFStringCreateWithBytes(NULL, (const UInt8 *)lean_string_cstr(value),
+      (CFIndex)lean_string_size(value) - 1, kCFStringEncodingUTF8, false);
+  if (!input) return failure("Could not read Unicode edit text");
+  CFMutableStringRef text = CFStringCreateMutableCopy(NULL, 0, input);
+  CFRelease(input);
+  if (!text) return failure("Could not allocate Unicode edit text");
+  CFStringNormalize(text, kCFStringNormalizationFormKC);
+  CFRange range = CFRangeMake(0, CFStringGetLength(text));
+  CFIndex size = 0;
+  CFStringGetBytes(text, range, kCFStringEncodingUTF8, 0, false, NULL, 0, &size);
+  lean_object *bytes = lean_alloc_sarray(1, size, size);
+  CFStringGetBytes(text, range, kCFStringEncodingUTF8, 0, false, lean_sarray_cptr(bytes), size, NULL);
+  CFRelease(text);
+  return ok(bytes);
+}
+
+// Keep the original inode pinned so its identity cannot be recycled after unlink.
+static pthread_once_t identity_once = PTHREAD_ONCE_INIT;
+static lean_external_class *identity_class;
+
+static void close_identity(void *data) { close((int)(intptr_t)data); }
+static void visit_identity(void *data, b_lean_obj_arg visit) { (void)data; (void)visit; }
+static void init_identity(void) {
+  identity_class = lean_register_external_class(close_identity, visit_identity);
+}
+static lean_object *file_identity(int fd) {
+  pthread_once(&identity_once, init_identity);
+  return lean_alloc_external(identity_class, (void *)(intptr_t)fd);
+}
+static int identity_fd(b_lean_obj_arg identity) {
+  return (int)(intptr_t)lean_get_external_data(identity);
+}
+static int same_file(const struct stat *a, const struct stat *b) {
+  return a->st_dev == b->st_dev && a->st_ino == b->st_ino;
+}
+static int path_names_file(const char *path, const struct stat *file) {
+  struct stat current;
+  return stat(path, &current) == 0 && same_file(file, &current);
+}
+
+lean_obj_res leanpi_read_regular(b_lean_obj_arg name) {
+  const char *path = lean_string_cstr(name);
+  int fd = open(path, O_RDONLY | O_CLOEXEC | O_NONBLOCK);
+  if (fd < 0) return file_error("Cannot read", path, errno);
+  struct stat info;
+  int err = EINVAL;
+  if (fstat(fd, &info) != 0) { err = errno; goto fail; }
+  if (!S_ISREG(info.st_mode) || info.st_size < 0 || (uintmax_t)info.st_size > SIZE_MAX / 2)
+    goto fail;
+  size_t size = (size_t)info.st_size;
+  lean_object *bytes = lean_alloc_sarray(1, size, size);
+  for (size_t offset = 0; offset < size;) {
+    ssize_t n = read(fd, lean_sarray_cptr(bytes) + offset, size - offset);
+    if (n < 0 && errno == EINTR) continue;
+    if (n <= 0) {
+      err = n < 0 ? errno : EIO;
+      lean_dec(bytes);
+      goto fail;
+    }
+    offset += (size_t)n;
+  }
+  lean_object *pair = lean_alloc_ctor(0, 2, 0);
+  lean_ctor_set(pair, 0, file_identity(fd));
+  lean_ctor_set(pair, 1, bytes);
+  return ok(pair);
+fail:
+  close(fd);
+  return file_error("Cannot read regular file", path, err);
+}
+
+static int write_record(int fd, const char *data, size_t size) {
+  ssize_t n;
+  do { n = write(fd, data, size); } while (n < 0 && errno == EINTR);
+  return n < 0 ? errno : (size_t)n == size ? 0 : EIO;
+}
+
+static int sync_file(int fd) {
+  int result;
+  do { result = fsync(fd); } while (result != 0 && errno == EINTR);
+  return result;
+}
+
+static int matches_prefix(int fd, b_lean_obj_arg bytes) {
+  const uint8_t *data = lean_sarray_cptr(bytes);
+  size_t size = lean_sarray_size(bytes);
+  uint8_t buf[16384];
+  for (size_t offset = 0; offset < size;) {
+    size_t count = size - offset < sizeof(buf) ? size - offset : sizeof(buf);
+    ssize_t n = pread(fd, buf, count, (off_t)offset);
+    if (n < 0 && errno == EINTR) continue;
+    if (n <= 0 || memcmp(buf, data + offset, (size_t)n) != 0) return 0;
+    offset += (size_t)n;
+  }
+  return 1;
+}
+
+lean_obj_res leanpi_create_session(b_lean_obj_arg name, b_lean_obj_arg records) {
+  const char *path = lean_string_cstr(name);
+  const char *slash = strrchr(path, '/');
+  size_t parent_size = slash ? (size_t)(slash - path + 1) : 0;
+  char staged[PATH_MAX];
+  int length = snprintf(staged, sizeof(staged), "%.*s.leanpi-session-XXXXXX", (int)parent_size, path);
+  if (length < 0 || (size_t)length >= sizeof(staged))
+    return file_error("Cannot stage session", path, ENAMETOOLONG);
+  int fd = mkostemp(staged, O_CLOEXEC);
+  if (fd < 0) return file_error("Cannot stage session", path, errno);
+  const char *data = (const char *)lean_sarray_cptr(records);
+  size_t size = lean_sarray_size(records);
+  int err = 0;
+  for (size_t offset = 0; offset < size;) {
+    const char *newline = memchr(data + offset, '\n', size - offset);
+    if (!newline) { err = EINVAL; break; }
+    size_t length = (size_t)(newline - (data + offset)) + 1;
+    err = write_record(fd, data + offset, length);
+    if (err) break;
+    offset += length;
+  }
+  if (!err && sync_file(fd) != 0) err = errno;
+  if (!err && renamex_np(staged, path, RENAME_EXCL) != 0) err = errno;
+  if (!err) return ok(file_identity(fd));
+  unlink(staged);
+  close(fd);
+  return file_error("Cannot write new session", path, err);
+}
+
+lean_obj_res leanpi_append_session(b_lean_obj_arg name, b_lean_obj_arg identity,
+                                  b_lean_obj_arg record, b_lean_obj_arg header,
+                                  b_lean_obj_arg unterminated_size) {
+  const char *path = lean_string_cstr(name);
+  struct stat original, current;
+  int fd = open(path, O_RDWR | O_APPEND | O_CLOEXEC | O_NONBLOCK);
+  int err = fd < 0 ? errno : 0;
+  if (err == ENOENT || err == ENOTDIR) goto conflict;
+  if (err) goto fail;
+  if (flock(fd, LOCK_EX) != 0 || fstat(fd, &current) != 0 ||
+      fstat(identity_fd(identity), &original) != 0) {
+    err = errno;
+    goto fail;
+  }
+  if (!same_file(&current, &original) || current.st_size <= 0 || !path_names_file(path, &current) ||
+      !matches_prefix(fd, header))
+    goto conflict;
+  char last;
+  ssize_t n;
+  do { n = pread(fd, &last, 1, current.st_size - 1); } while (n < 0 && errno == EINTR);
+  if (n != 1) goto conflict;
+  const char *data = (const char *)lean_sarray_cptr(record);
+  size_t size = lean_sarray_size(record);
+  // The caller supplies a leading LF for a valid record that was loaded without one.
+  if (last == '\n') {
+    if (data[0] == '\n') { data++; size--; }
+  } else if (lean_is_scalar(unterminated_size) ||
+             (uintmax_t)current.st_size != lean_usize_of_nat(lean_ctor_get(unterminated_size, 0))) {
+    goto conflict;
+  }
+  err = write_record(fd, data, size);
+  if (err) goto fail;
+  if (!path_names_file(path, &current)) goto conflict;
+  close(fd);
+  return ok(lean_box(0));
+conflict:
+  err = ESTALE;
+fail:
+  if (fd >= 0) close(fd);
+  return file_error(err == ESTALE ? "Session changed or moved" : "Cannot append session record", path, err);
+}
+
+static int matches_content(int fd, b_lean_obj_arg bytes, const struct stat *before) {
+  struct stat end;
+  return matches_prefix(fd, bytes) && fstat(fd, &end) == 0 &&
+      (uintmax_t)end.st_size == lean_sarray_size(bytes) &&
+      end.st_mtimespec.tv_sec == before->st_mtimespec.tv_sec &&
+      end.st_mtimespec.tv_nsec == before->st_mtimespec.tv_nsec &&
+      end.st_ctimespec.tv_sec == before->st_ctimespec.tv_sec &&
+      end.st_ctimespec.tv_nsec == before->st_ctimespec.tv_nsec;
+}
+
+lean_obj_res leanpi_write_in_place(b_lean_obj_arg name, b_lean_obj_arg content, b_lean_obj_arg snapshot) {
+  const char *path = lean_string_cstr(name);
+  int editing = !lean_is_scalar(snapshot);
+  int flags = O_WRONLY | O_NONBLOCK | O_CLOEXEC | (editing ? 0 : O_CREAT);
+  int fd = open(path, flags, 0666);
+  int err = fd < 0 ? errno : 0;
+  if (fd < 0) {
+    if (editing && (err == ENOENT || err == ENOTDIR || err == ELOOP)) err = ESTALE;
+    goto fail;
+  }
+  if (flock(fd, LOCK_EX | LOCK_NB) != 0) {
+    err = errno == EWOULDBLOCK ? ESTALE : errno;
+    goto fail;
+  }
+  struct stat info, expected;
+  if (fstat(fd, &info) != 0) { err = errno; goto fail; }
+  if (!S_ISREG(info.st_mode)) { err = EINVAL; goto fail; }
+  if (editing) {
+    b_lean_obj_arg pair = lean_ctor_get(snapshot, 0);
+    int read_fd = identity_fd(lean_ctor_get(pair, 0));
+    if (fstat(read_fd, &expected) != 0 || !same_file(&info, &expected) ||
+        !matches_content(read_fd, lean_ctor_get(pair, 1), &info) || !path_names_file(path, &info)) {
+      err = ESTALE;
+      goto fail;
+    }
+  }
+  if (ftruncate(fd, 0) != 0) { err = errno; goto fail; }
+  const uint8_t *data = lean_sarray_cptr(content);
+  size_t size = lean_sarray_size(content);
+  for (size_t offset = 0; offset < size;) {
+    ssize_t n = write(fd, data + offset, size - offset);
+    if (n < 0 && errno == EINTR) continue;
+    if (n <= 0) { err = n < 0 ? errno : EIO; goto fail; }
+    offset += (size_t)n;
+  }
+  if (sync_file(fd) != 0) { err = errno; goto fail; }
+  if (close(fd) != 0) return file_error("Cannot close written file", path, errno);
+  return ok(lean_box(0));
+fail:
+  if (fd >= 0) close(fd);
+  return file_error(err == ESTALE ? "File changed during tool operation" : "Cannot write file", path, err);
 }
 
 static void close_request(struct request *req) {
@@ -235,7 +487,7 @@ lean_obj_res leanpi_curl_abort(b_lean_obj_arg handle) {
 
 static volatile sig_atomic_t interrupted;
 static atomic_flag catching_signals = ATOMIC_FLAG_INIT;
-static struct sigaction old_int, old_term, old_pipe;
+static struct sigaction old_int, old_term, old_hup, old_pipe;
 static struct termios saved_terminal;
 
 static void request_interrupt(int signal_number) {
@@ -251,10 +503,13 @@ lean_obj_res leanpi_terminal_catch_signals(lean_obj_arg unit) {
   interrupted = 0;
   if (sigaction(SIGINT, &action, &old_int) != 0) goto fail;
   if (sigaction(SIGTERM, &action, &old_term) != 0) goto restore_int;
+  if (sigaction(SIGHUP, &action, &old_hup) != 0) goto restore_term;
   action.sa_handler = SIG_IGN;
-  if (sigaction(SIGPIPE, &action, &old_pipe) != 0) goto restore_term;
+  if (sigaction(SIGPIPE, &action, &old_pipe) != 0) goto restore_hup;
   return ok(lean_box(0));
 
+restore_hup:
+  sigaction(SIGHUP, &old_hup, NULL);
 restore_term:
   sigaction(SIGTERM, &old_term, NULL);
 restore_int:
@@ -267,6 +522,7 @@ fail:
 lean_obj_res leanpi_terminal_restore_signals(lean_obj_arg unit) {
   (void)unit;
   sigaction(SIGPIPE, &old_pipe, NULL);
+  sigaction(SIGHUP, &old_hup, NULL);
   sigaction(SIGTERM, &old_term, NULL);
   sigaction(SIGINT, &old_int, NULL);
   atomic_flag_clear(&catching_signals);
@@ -276,6 +532,25 @@ lean_obj_res leanpi_terminal_restore_signals(lean_obj_arg unit) {
 uint8_t leanpi_terminal_interrupted(lean_obj_arg unit) {
   (void)unit;
   return interrupted != 0;
+}
+
+lean_obj_res leanpi_bash_kill_group(uint32_t pid, uint8_t child_live) {
+  if (pid <= 1 || pid > INT_MAX) return failure("Invalid shell process ID");
+  int stop_error = 0;
+#ifdef __APPLE__
+  // Stop the waiting shell before killing its children can wake it up.
+  if (kill(-(pid_t)pid, SIGSTOP) != 0 && errno != ESRCH) stop_error = errno;
+#endif
+  if (kill(-(pid_t)pid, SIGKILL) != 0) {
+    int group_error = errno;
+    int child_error = child_live && kill((pid_t)pid, SIGKILL) != 0 ? errno : 0;
+    if (group_error != ESRCH)
+      return file_error("Cannot kill shell process group", "bash", group_error);
+    if (child_error && child_error != ESRCH)
+      return file_error("Cannot kill shell process", "bash", child_error);
+  }
+  if (stop_error) return file_error("Cannot stop shell process group", "bash", stop_error);
+  return ok(lean_box(0));
 }
 
 lean_obj_res leanpi_terminal_save(lean_obj_arg unit) {

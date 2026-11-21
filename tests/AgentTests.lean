@@ -130,7 +130,122 @@ private def testSession : IO Unit := do
     check "append repairs a missing final line terminator" ((← Session.load path).entries.size == fixture.entries.size + 1)
   IO.println "Pi v3 session fixture round trip, context edit, model, and branch passed"
 
+private def newMessage (content : String := "test") : Message :=
+  .user { content := .text content, timestamp := 123 }
+
+private def ioError (action : IO α) : IO String := do
+  try
+    let _ ← action
+    return ""
+  catch error => return error.toString
+
+private def sessionSafety (cwd : FilePath) : IO Unit := do
+  let dir := cwd / "sessions"
+  let pending ← Session.create cwd (some dir)
+  let path := pending.path.get!
+  let pending ← Session.append pending (Json.mkObj [("type", toJson "session_info"), ("name", toJson "pending")])
+  check "S11 deferred setup and exclusive creation" (!(← path.pathExists))
+  IO.FS.createDirAll dir
+  IO.FS.writeFile path "keep"
+  check "S11 deferred setup and exclusive creation" (!(← ioError (Session.appendMessage pending newMessage)).isEmpty &&
+    (← IO.FS.readFile path) == "keep")
+  let _ ← Session.appendMessage (← Session.create cwd (some dir)) (newMessage "older")
+  let newer := dir / "partial.jsonl"
+  IO.sleep 20
+  IO.FS.writeFile newer (pending.header.compress ++ "\n{\"type\":\n{}\n")
+  let error ← ioError (Session.latest dir cwd)
+  check "S10 continue uses header and imports legacy" (error.contains newer.toString)
+  for version in [1, 2] do
+    IO.sleep 20
+    let legacy := pending.header.setObjVal! "version" (toJson version)
+    let msg := Json.mkObj [("type", toJson "message"), ("message", toJson (newMessage "legacy")),
+      ("timestamp", pending.header.getObjVal? "timestamp" |>.toOption.getD .null)]
+    let msg := if version == 1 then msg else (msg.setObjVal! "id" (toJson "v2-message")).setObjVal! "parentId" .null
+    let raw := legacy.compress ++ "\n" ++ msg.compress ++ "\n"
+    IO.FS.writeFile newer raw
+    let some loaded ← Session.latest dir cwd | throw (IO.userError "Expected a legacy session")
+    let imported ← Session.appendMessage loaded (newMessage "after import")
+    check "S10 continue uses header and imports legacy" (imported.path != some newer &&
+      (← IO.FS.readFile newer) == raw &&
+      blockTexts (← IO.ofExcept (Session.messages (← Session.load imported.path.get!))) == #["legacy", "after import"])
+  let transcript ← Session.appendMessage (← Session.create cwd (some dir)) (newMessage "prior")
+  let partialPath := transcript.path.get!
+  let damaged := (Session.serialize transcript).toUTF8 ++ "{\"type\":".toUTF8.push 0xf0
+  IO.FS.writeBinFile partialPath damaged
+  let recovered ← Session.load partialPath
+  check "compat reload skips a malformed final JSONL record"
+    (blockTexts (← IO.ofExcept (Session.messages recovered)) == #["prior"])
+  let recovered ← Session.appendMessage recovered (newMessage "after recovery")
+  check "compat continuation preserves the damaged source and publishes a valid transcript"
+    (recovered.path != transcript.path && (← IO.FS.readBinFile partialPath).data == damaged.data &&
+      blockTexts (← IO.ofExcept (Session.messages (← Session.load recovered.path.get!))) == #["prior", "after recovery"])
+  let saved ← Session.appendMessage (← Session.create cwd (some dir)) (newMessage "original")
+  let path := saved.path.get!
+  let moved := cwd / "moved.jsonl"
+  IO.FS.rename path moved
+  check "S12 moved and replaced session conflicts" ((← ioError (Session.appendMessage saved newMessage)).contains "Session changed or moved" &&
+    !(← path.pathExists))
+  let original ← IO.FS.readFile moved
+  IO.FS.writeFile path original
+  check "S12 moved and replaced session conflicts" ((← ioError (Session.appendMessage saved newMessage)).contains "Session changed or moved" &&
+    (← IO.FS.readFile path) == original)
+  let loaded ← Session.load path
+  IO.FS.writeFile path (original.replace "\"type\":\"session\"" "\"type\":\"foreign\"")
+  check "S12 moved and replaced session conflicts" ((← ioError (Session.appendMessage loaded newMessage)).contains "Session changed or moved")
+  let modelChange ← Session.append (← Session.create cwd) (Json.mkObj [("type", toJson "model_change"),
+    ("provider", toJson "openai"), ("modelId", toJson "private")])
+  let assistant : AssistantMessage := {
+    api := "anthropic-messages", provider := "anthropic", model := "branch-model",
+    content := Tools.text "branch reply", timestamp := 1, stopReason := .stop }
+  let reply ← Session.appendMessage modelChange (.assistant assistant)
+  let branch ← IO.ofExcept (Session.branch reply modelChange.leaf)
+  check "S17 active assistant restores the model" (Session.selectedModel reply == some ("anthropic", "branch-model") &&
+    Session.selectedModel branch == some ("openai", "private"))
+  IO.println "S10, S11, S12, S17 session regressions passed"
+
+private def editConflict (cwd : FilePath) : IO Unit := do
+  let path := cwd / "edit-conflict"
+  let edit := call "edit" [("path", toJson "edit-conflict"), ("oldText", toJson "old"), ("newText", toJson "ours")]
+  let before := "old\noriginal\n"
+  let concurrent := "old\nfrom the editor\n"
+  for replaceInode in [false, true] do
+    IO.FS.writeFile path before
+    let checks ← IO.mkRef 0
+    let changed ← IO.mkRef false
+    let cancelled : BaseIO Bool := do
+      checks.modify (· + 1)
+      if (← checks.get) == 2 then
+        let result ← EIO.toBaseIO do
+          if replaceInode then IO.FS.rename path (cwd / "old-inode")
+          IO.FS.writeFile path concurrent
+        changed.set result.isOk
+      return false
+    let error ← ioError (Tools.edit cwd edit cancelled)
+    check "S2 edit detects content and inode changes" (error.contains "File changed" && (← changed.get) &&
+      (← IO.FS.readFile path) == concurrent)
+  IO.println "S2 edit conflict regression passed"
+
 def main : List String → IO Unit
+  | ["create-session-safety", destination, payload] => do
+    let _ ← FileIO.createSession destination (← IO.FS.readBinFile ⟨payload⟩)
+    pure ()
+  | ["write-failure-safety", path] => do
+    let data := (String.ofList (List.replicate 4096 'a')).toUTF8
+    for _ in [:128] do
+      let error ← ioError (FileIO.writeInPlace path data none)
+      check "S21 failed writes release their descriptor" (error.contains "File too large")
+    FileIO.writeInPlace path "closed".toUTF8 none
+  | ["tool", cwd, name, args] => do
+    let (output, failed) ← Tools.run ⟨cwd⟩
+      { id := "data-safety", name, arguments := ← IO.ofExcept (Json.parse args) }
+      (pure false) (fun _ => pure ())
+    if failed then throw (IO.userError (ContentBlock.texts output))
+    IO.println (ContentBlock.texts output)
+  | ["append-safety", path, count] => do
+    let mut saved ← Session.load ⟨path⟩
+    let wide := String.ofList (List.replicate 262144 'x')
+    for i in [:count.toNat!] do
+      saved ← Session.appendMessage saved (newMessage (s!"lean-{i}:" ++ wide))
   | ["parse", path] => do
     let saved ← Session.load ⟨path⟩
     let messages ← IO.ofExcept (Session.messages saved)
@@ -141,4 +256,6 @@ def main : List String → IO Unit
     IO.FS.withTempDir fun dir => do
       testAgent dir
       testTools dir
-  | _ => throw (IO.userError "Expected no arguments or parse <session>")
+      editConflict dir
+      sessionSafety dir
+  | _ => throw (IO.userError "Unknown agent test mode")

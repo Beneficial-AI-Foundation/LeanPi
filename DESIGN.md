@@ -12,10 +12,18 @@ Goal: a Lean 4.36.0 TUI coding agent equivalent to Pi (@earendil-works/pi-coding
 7. Extensions: Lean modules compiled in.
 8. Autonomous; local commits only; no push or PR without asking.
 
+Building on macOS requires libyaml for skill and prompt template frontmatter (`brew install libyaml`).
+
 ## Safety rules
 - Never print or hand to workers the contents of ~/.pi/agent/auth.json.
 - Tests use a temporary agent dir (PI_CODING_AGENT_DIR or equivalent); never write to ~/.pi/agent.
 - Never refresh real OAuth tokens until write-back (Pi's lock protocol) is tested on a fixture.
+
+## Known parity tradeoffs
+
+- An I/O failure after truncation can leave a partial file when writing files, `settings.json`, or `trust.json` in place. Pi uses the same write strategy.
+- An external in-place restore of an open session file to an earlier record can go undetected.
+- Settings and trust locks have a 10-second stale threshold and receive no refresh. Pi can reclaim the lock if LeanPi stalls for more than 10 seconds between reading and writing.
 
 ## Build order
 skeleton (curl link, stream, raw tty, print mode) -> agent loop + tools + sessions -> TUI -> OAuth login -> slash commands/model switching/compaction -> skills/templates/themes -> RPC/JSON -> extensions/package manager.

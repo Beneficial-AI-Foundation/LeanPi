@@ -1,11 +1,11 @@
-import LeanPi.Tools.Definitions
+import LeanPi.Tools.Files
 
 namespace LeanPi.Tools
 open Lean
 
-private def killGroup {cfg : IO.Process.StdioConfig} (child : IO.Process.Child cfg) : IO Unit := do
-  let _ ← IO.Process.output { cmd := "/bin/kill", args := #["-KILL", "--", s!"-{child.pid}"] }
-  pure ()
+@[extern "leanpi_bash_kill_group"] private opaque killGroup (pid : UInt32) (childLive : Bool) : IO Unit
+@[extern "leanpi_bash_read_pipe"] private opaque readPipe (handle : @& IO.FS.Handle) :
+  IO (Option ByteArray)
 
 private def clipTail (bytes : ByteArray) (totalLines lastLineBytes : Nat)
     (path : System.FilePath) : String := Id.run do
@@ -28,9 +28,15 @@ private def clipTail (bytes : ByteArray) (totalLines lastLineBytes : Nat)
   return s!"{String.intercalate "\n" clipped}\n\n[Showing lines {first}-{totalLines} of {totalLines}{reason}. Full output: {path}]"
 
 def bash (cwd : System.FilePath) (call : ToolCall) (cancelled : BaseIO Bool)
-    (update : String → IO Unit) : IO (Array ContentBlock × Bool) := do
+    (update : String → IO Unit) (shellPath shellCommandPrefix : Option String := none) :
+    IO (Array ContentBlock × Bool) := do
   let command ← argument (α := String) call "command"
-  if command.contains '\x00' then throw (IO.userError "Invalid shell command")
+  let command := if let some setup := shellCommandPrefix.filter (! ·.isEmpty) then setup ++ "\n" ++ command else command
+  let shell := (shellPath.filter (! ·.isEmpty)).getD "/bin/bash"
+  if command.contains '\x00' || shell.contains '\x00' then throw (IO.userError "Invalid shell command or path")
+  if (shell == "~" || shell.startsWith "~/") && !(← IO.getEnv "HOME").any (! ·.isEmpty) then
+    throw (IO.userError "Cannot expand shellPath without a home directory")
+  let shell ← absolutePath cwd shell
   let timeout ← optionalArgument (α := JsonNumber) call "timeout"
   let deadline ← timeout.mapM fun value => do
     let seconds := value.toFloat
@@ -40,75 +46,83 @@ def bash (cwd : System.FilePath) (call : ToolCall) (cancelled : BaseIO Bool)
       throw (IO.userError "Invalid timeout: maximum is 2147483.647 seconds")
     return (← IO.monoMsNow) + max 1 ((seconds * 1000).toUInt64.toNat)
   checkAbort cancelled
-  let (_, path) ← IO.FS.createTempFile
-  let keep ← IO.mkRef false
+  let child ← IO.Process.spawn {
+    cmd := "/bin/sh", args := #["-c", "exec 2>&1; exec \"$1\" -c \"$2\"", "leanpi", shell.toString, command]
+    cwd := some cwd, setsid := true, stdin := .null, stdout := .piped, stderr := .null }
+  let exited ← IO.mkRef (none : Option UInt32)
   try
-    let handle ← IO.FS.Handle.mk path .read
-    let child ← IO.Process.spawn {
-      cmd := "/bin/bash", args := #["-c", "exec > \"$1\" 2>&1; exec /bin/bash -c \"$2\"", "leanpi", path.toString, command]
-      cwd := some cwd, setsid := true, stdin := .null, stdout := .null, stderr := .null }
-    let exited ← IO.mkRef (none : Option UInt32)
-    let mut read := 0
-    let mut lines := 0
-    let mut lastLineBytes := 0
-    let mut currentLineBytes := 0
-    let mut tail := ByteArray.empty
-    let mut status := ""
-    let mut isError := false
+    let (spool, path) ← IO.FS.createTempFile
+    let keep ← IO.mkRef false
     try
+      let mut read := 0
+      let mut lines := 0
+      let mut lastLineBytes := 0
+      let mut currentLineBytes := 0
+      let mut tail := ByteArray.empty
+      let mut status := ""
+      let mut isError := false
+      let mut pipeEnded := false
+      let mut idleDeadline := 0
       while true do
+        let now ← IO.monoMsNow
         if status.isEmpty then
           if ← cancelled then
             status := "Command aborted"
-          else if deadline.any (· <= (← IO.monoMsNow)) then
+          else if deadline.any (· <= now) then
             status := s!"Command timed out after {(toJson timeout).compress} seconds"
           if !status.isEmpty then
             isError := true
-            killGroup child
-        let available := (← path.metadata).byteSize.toNat - read
-        if available > 0 then
-          let chunk ← handle.read (min available 16384).toUSize
-          read := read + chunk.size
-          for byte in chunk do
-            if byte == 10 then
-              lines := lines + 1
-              lastLineBytes := currentLineBytes
-              currentLineBytes := 0
-            else
-              currentLineBytes := currentLineBytes + 1
-          tail := tail ++ chunk
-          tail := tail.extract (tail.size - maxBytes - 2) tail.size
-          update (String.fromUTF8Lossy chunk)
-        else
-          let code ← match ← exited.get with
-            | some code => pure (some code)
-            | none => child.tryWait
-          if let some code := code then
+            killGroup child.pid (← exited.get).isNone
+        if (← exited.get).isNone then
+          if let some code ← child.tryWait then
             exited.set (some code)
-            if (← path.metadata).byteSize.toNat > read then continue
+            idleDeadline := now + 100
+        unless pipeEnded do
+          if let some chunk ← readPipe child.stdout then
+            if chunk.isEmpty then
+              pipeEnded := true
+            else
+              spool.write chunk
+              read := read + chunk.size
+              for byte in chunk do
+                if byte == 10 then
+                  lines := lines + 1
+                  lastLineBytes := currentLineBytes
+                  currentLineBytes := 0
+                else
+                  currentLineBytes := currentLineBytes + 1
+              tail := tail ++ chunk
+              tail := tail.extract (tail.size - maxBytes - 2) tail.size
+              update (String.fromUTF8Lossy chunk)
+              -- Pi restarts its 100ms grace period whenever inherited output arrives.
+              idleDeadline := (← IO.monoMsNow) + 100
+              continue
+        if let some code ← exited.get then
+          if pipeEnded || now >= idleDeadline then
             if status.isEmpty && code != 0 then
               isError := true
               status := if code > 255 then "Command terminated without an exit code" else s!"Command exited with code {code}"
             break
-          IO.sleep 10
+        IO.sleep 10
+      spool.flush
+      if currentLineBytes > 0 then
+        lastLineBytes := currentLineBytes
+        lines := lines + 1
+      let output ← if read > maxBytes || lines > maxLines then do
+          keep.set true
+          pure (clipTail tail lines lastLineBytes path)
+        else pure (String.fromUTF8Lossy tail)
+      let output := if output.isEmpty && !isError then "(no output)" else output
+      let output := if output.isEmpty && status.startsWith "Command exited" then "(no output)" else output
+      let output := if status.isEmpty then output else
+        if output.isEmpty then status else output ++ "\n\n" ++ status
+      return (text output, isError)
     finally
-      -- Background jobs must not outlive the tool's process group.
-      killGroup child
-      if (← exited.get).isNone then
-        let _ ← child.wait
-    if currentLineBytes > 0 then
-      lastLineBytes := currentLineBytes
-      lines := lines + 1
-    let output ← if read > maxBytes || lines > maxLines then do
-        keep.set true
-        pure (clipTail tail lines lastLineBytes path)
-      else pure (String.fromUTF8Lossy tail)
-    let output := if output.isEmpty && !isError then "(no output)" else output
-    let output := if output.isEmpty && status.startsWith "Command exited" then "(no output)" else output
-    let output := if status.isEmpty then output else
-      if output.isEmpty then status else output ++ "\n\n" ++ status
-    return (text output, isError)
-  finally
-    unless ← keep.get do IO.FS.removeFile path
+      unless ← keep.get do IO.FS.removeFile path
+  catch error =>
+    killGroup child.pid (← exited.get).isNone
+    if (← exited.get).isNone then
+      let _ ← child.wait
+    throw error
 
 end LeanPi.Tools

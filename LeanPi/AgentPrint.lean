@@ -1,8 +1,7 @@
 import LeanPi.Prompt
+import LeanPi.Templates
 import LeanPi.Session
-import LeanPi.Providers.OpenAICodex
-import LeanPi.Providers.Anthropic
-import LeanPi.Providers.OpenAIChat
+import LeanPi.InteractiveModels
 import LeanPi.Terminal
 
 namespace LeanPi.AgentPrint
@@ -13,9 +12,12 @@ structure Args where
   resume : Bool := false
   persist : Bool := true
   session : Option FilePath := none
+  sessionDir : Option String := none
   model : Option String := none
   provider : Option String := none
   thinking : Option String := none
+  resourceTrust : Option Bool := none
+  theme : Option String := none
   text : List String := []
 
 private def validate (opts : Args) : Except String Args :=
@@ -34,18 +36,23 @@ def arguments : List String → Args → Except String Args
       arguments rest { opts with resume := true }
   | "--no-session" :: rest, opts => arguments rest { opts with persist := false }
   | "--session" :: path :: rest, opts => arguments rest { opts with session := some ⟨path⟩ }
+  | "--session-dir" :: path :: rest, opts => arguments rest { opts with sessionDir := some path }
   | "--model" :: model :: rest, opts => arguments rest { opts with model := some model }
   | "--provider" :: provider :: rest, opts => arguments rest { opts with provider := some provider }
   | "--thinking" :: level :: rest, opts => arguments rest { opts with thinking := some level }
+  | "--approve" :: rest, opts | "-a" :: rest, opts =>
+      arguments rest { opts with resourceTrust := some true }
+  | "--no-approve" :: rest, opts | "-na" :: rest, opts =>
+      arguments rest { opts with resourceTrust := some false }
+  | "--use-theme" :: theme :: rest, opts => arguments rest { opts with theme := some theme }
   | "--" :: rest, opts => validate { opts with text := rest.reverse ++ opts.text }
   | arg :: rest, opts => if arg.startsWith "-" then .error s!"Unknown or incomplete option {arg}"
     else arguments rest { opts with text := arg :: opts.text }
 
-private def loadSession (opts : Args) (agentDir cwd : FilePath) : IO Session.State := do
-  if let some path := opts.session then return ← Session.load path
-  let dir := Session.directory agentDir cwd
+private def loadSession (opts : Args) (dir cwd : FilePath) (overrideDir : Option FilePath) : IO Session.State := do
+  if let some path := opts.session then return ← Session.load path overrideDir
   if opts.resume && (← (← IO.getStdin).isTty) then
-    let recent ← Session.recentPaths dir
+    let recent ← Session.pathsForCwd dir cwd
     unless recent.isEmpty do
       let stderr ← IO.getStderr
       for i in [:recent.size] do
@@ -56,42 +63,37 @@ private def loadSession (opts : Args) (agentDir cwd : FilePath) : IO Session.Sta
       if input.isEmpty then throw (IO.userError "No session selected")
       let some index := input.toNat? | throw (IO.userError "Invalid session number")
       if index == 0 || index > recent.size then throw (IO.userError "Invalid session number")
-      return ← Session.load recent[index - 1]!
+      return ← Session.loadForCwd recent[index - 1]! cwd overrideDir
   if opts.continued || opts.resume then
     if let some session ← Session.latest dir cwd then return session
   Session.create cwd (if opts.persist then some dir else none)
 
-private def providers : List (String × (String × Provider)) :=
-  [("openai-codex", ("gpt-6.1-sol", OpenAICodex.provider)),
-    ("anthropic", (Anthropic.defaultModel, Anthropic.provider)),
-    ("openai", (OpenAIChat.defaultModel, OpenAIChat.provider))]
-
 private def execute (opts : Args) : IO UInt32 := do
   let dir ← Settings.agentDir
   let cwd ← IO.Process.getCurrentDir
-  let saved ← loadSession opts dir cwd
-  let cwd := ⟨(saved.header.getObjValAs? String "cwd").toOption.getD cwd.toString⟩
-  let settings ← Settings.load dir cwd
+  let startup ← Settings.load dir cwd opts.resourceTrust
+  let overrideDir ← Settings.sessionDirectory startup cwd opts.sessionDir
+  let mut saved ← loadSession opts (overrideDir.getD (Session.directory dir cwd)) cwd overrideDir
+  let targetCwd ← if opts.session.isSome then
+      Tools.absolutePath cwd ((saved.header.getObjValAs? String "cwd").toOption.getD cwd.toString)
+    else pure cwd
+  let settings ← if targetCwd == cwd then pure startup else Settings.load dir targetCwd opts.resourceTrust
+  let cwd := targetCwd
+  let resources ← Templates.discover dir cwd settings
+  for warning in resources.warnings do IO.eprintln warning
   let stored := Session.selectedModel saved
-  let modelParts := (opts.model.getD "").splitOn "/"
-  let explicitProvider := match modelParts with
-    | name :: _ :: _ => if (providers.lookup name).isSome then some name else none
-    | _ => none
-  let providerName := (opts.provider.or (explicitProvider.or ((stored.map Prod.fst).or settings.defaultProvider))).getD "openai-codex"
-  let some (defaultModel, provider) := providers.lookup providerName |
-    throw (IO.userError s!"Unknown provider \"{providerName}\"")
-  let explicitModel := if explicitProvider.isSome then some (String.intercalate "/" (modelParts.drop 1)) else opts.model
-  let modelId := (explicitModel.or (((stored.filter (·.1 == providerName)).map Prod.snd).or
-    (if settings.defaultProvider.all (· == providerName) then settings.defaultModel else none))).getD defaultModel
-  if modelId.isEmpty then throw (IO.userError "Specify a non-empty model ID")
-  let mut saved := saved
-  unless stored == some (providerName, modelId) do
-    saved ← Session.append saved (Json.mkObj [("type", toJson "model_change"),
-      ("provider", toJson providerName), ("modelId", toJson modelId)])
+  let model ← Interactive.chooseModel opts.provider opts.model settings (← Interactive.loadModels dir) stored
+  let some transport := model.transport | throw (IO.userError "Unsupported model API")
+  let provider := { transport with streamContext := some model.stream }
   let history ← IO.ofExcept (Session.messages saved)
-  let parts ← Prompt.sections dir cwd settings.tools
+  unless stored == some (model.provider, model.id) do
+    saved ← Session.append saved (Json.mkObj [("type", toJson "model_change"),
+      ("provider", toJson model.provider), ("modelId", toJson model.id)])
+  let parts ← Prompt.sections dir cwd settings.tools settings.projectTrusted resources.skills
   if let some message ← Prompt.update history parts settings.tools then
     saved ← Session.appendMessage saved (.system message)
+  let thinking := model.clamp ((opts.thinking.or ((Session.selectedThinking saved).or settings.defaultThinkingLevel)).getD "off")
+  let request ← model.request thinking (Prompt.render parts) history settings.tools
   let session ← IO.mkRef saved
   let queue ← Agent.Queues.create
   let onKey (key : Terminal.Key) : IO Unit := do
@@ -102,13 +104,14 @@ private def execute (opts : Args) : IO UInt32 := do
     let wrote ← IO.mkRef false
     let result ← Agent.run {
       provider
-      providerName
+      providerName := model.provider
       cwd
-      request := {
-        model := modelId, systemPrompt := Prompt.render parts, messages := history, tools := settings.tools
-        thinking := opts.thinking.filter (· != "off") }
+      request
+      shellPath := settings.shellPath
+      shellCommandPrefix := settings.shellCommandPrefix
       steeringMode := settings.steeringMode
       followUpMode := settings.followUpMode
+      expandPrompt := resources.expand
       cancelled := Terminal.interrupted } queue (String.intercalate " " opts.text) fun event => do
         match event with
         | .textDelta _ delta _ =>

@@ -8,7 +8,8 @@ namespace LeanPi.Interactive
 open Lean System Provider.Http
 
 def Model.transport (model : Model) : Option Provider :=
-  match model.api with
+  if model.baseUrl.isNone && !["openai-codex", "openai", "anthropic"].contains model.provider then none
+  else match model.api with
   | "openai-codex-responses" => if model.provider == "openai-codex" then some OpenAICodex.provider else none
   | "openai-responses" => some OpenAICodex.responsesProvider
   | "openai-completions" => some OpenAIChat.provider
@@ -55,8 +56,16 @@ private def overlay (model : Model) (value : Json) : Model :=
     tiers := if (get cost "tiers").isNull then model.tiers else
       (array cost "tiers").map fun tier => (nat tier "inputTokensAbove", mergeRates {} tier) }
 
-def loadModels (dir : FilePath) : IO (Array Model) := do
-  let some content ← Settings.readOptional (dir / "models.json") | return builtins
+structure ModelCatalog where
+  models : Array Model := builtins
+  private providers : Json := .null
+
+private def ModelCatalog.fallback (catalog : ModelCatalog) (provider id : String) : Model :=
+  let config := get catalog.providers provider
+  overlay (overlay (fallbackModel provider id) config) (get (get config "modelOverrides") id)
+
+def loadModels (dir : FilePath) : IO ModelCatalog := do
+  let some content ← Settings.readOptional (dir / "models.json") | return {}
   let .ok data := Json.parse content | throw (IO.userError "Invalid models.json")
   let mut models := builtins
   for (name, value) in objectFields (get data "providers") do
@@ -68,15 +77,15 @@ def loadModels (dir : FilePath) : IO (Array Model) := do
       unless id.isEmpty do
         let base := overlay (fallbackModel name id) value
         let model := overlay base entry
-        if model.transport.isSome && (model.baseUrl.isSome || builtins.any (·.provider == name)) then
-          models := (models.filter (·.fullId != model.fullId)).push model
-  return models.filter (·.transport.isSome)
+        models := (models.filter (·.fullId != model.fullId)).push model
+  return { models, providers := get data "providers" }
 
 def Model.available (model : Model) : IO Bool := do
+  if model.transport.isNone then return false
   let mock := (← IO.getEnv "LEANPI_TEST_PORT").isSome
   if mock && model.api != "openai-codex-responses" then return true
   let provider ← if mock && (← OAuth.testPort).isNone then pure "leanpi-test" else pure model.provider
-  let saved ← try Auth.read provider catch _ => pure none
+  let saved ← Auth.read provider
   if model.api == "openai-codex-responses" then
     return match saved with
       | some (.oauth _) | some (.apiKey (some _)) => true
@@ -90,6 +99,56 @@ def Model.available (model : Model) : IO Bool := do
     | "anthropic" => "ANTHROPIC_API_KEY"
     | _ => ""
   return !env.isEmpty && (← IO.getEnv env).any (! ·.isEmpty)
+
+private def defaultModelId (provider : String) : String :=
+  match provider with
+  | "openai-codex" => "gpt-6.1-sol"
+  | "anthropic" => Anthropic.defaultModel
+  | "openai" => OpenAIChat.defaultModel
+  | _ => ""
+
+private def modelRef (value : String) : String × String :=
+  match value.splitOn "/" with
+  | provider :: id :: rest => (provider, String.intercalate "/" (id :: rest))
+  | _ => ("", value)
+
+private def resolveModel (explicitProvider explicitModel : Option String) (settings : Settings.Config)
+    (catalog : ModelCatalog) (saved : Option (String × String)) : IO Model := do
+  if explicitModel == some "" then throw (IO.userError "Specify a non-empty model ID")
+  let explicit := (explicitModel.map modelRef).filter (! ·.2.isEmpty)
+  let provider := explicitProvider.or ((explicit.map Prod.fst).filter (! ·.isEmpty))
+  let provider := provider.or ((saved.map Prod.fst).or settings.defaultProvider)
+  let configured := settings.defaultModel.filter (fun _ => settings.defaultProvider.all (fun name => provider == some name))
+  let id := (explicit.map Prod.snd).or (((saved.filter fun (name, _) => provider == some name).map Prod.snd).or configured)
+  let find (name id : String) := catalog.models.find? (fun model => model.provider == name && model.id == id)
+  if let some name := provider then
+    if name.isEmpty then throw (IO.userError "Specify a non-empty provider")
+    if let some id := id then
+      if let some model := find name id then return model
+      let fallback := catalog.fallback name id
+      if fallback.transport.isSome then return fallback
+      throw (IO.userError s!"Unknown model {name}/{id}")
+    if let some model := (find name (defaultModelId name)).or (catalog.models.find? (·.provider == name)) then return model
+    throw (IO.userError s!"Unknown provider {name}")
+  if let some id := id then
+    let candidates := catalog.models.filter (fun model => model.id == id || model.name.toLower == id.toLower)
+    for model in candidates do
+      if ← model.available then return model
+    if let some model := candidates[0]? then return model
+    return catalog.fallback "openai-codex" id
+  for name in ["openai-codex", "anthropic", "openai"] do
+    if let some model := find name (defaultModelId name) then
+      if ← model.available then return model
+  for model in catalog.models do
+    if ← model.available then return model
+  return (find "openai-codex" (defaultModelId "openai-codex")).getD
+    (catalog.fallback "openai-codex" (defaultModelId "openai-codex"))
+
+def chooseModel (explicitProvider explicitModel : Option String) (settings : Settings.Config)
+    (catalog : ModelCatalog) (saved : Option (String × String)) : IO Model := do
+  let model ← resolveModel explicitProvider explicitModel settings catalog saved
+  unless model.transport.isSome do throw (IO.userError s!"Unsupported model API for {model.fullId}: {model.api}")
+  return model
 
 def thinkingLevels : Array String := #["off", "minimal", "low", "medium", "high", "xhigh", "max"]
 

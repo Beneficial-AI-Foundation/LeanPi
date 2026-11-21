@@ -24,6 +24,24 @@ private def edits (call : ToolCall) : IO (Array Replacement) := do
 private def normalizeLF (value : String) : String :=
   (value.replace "\r\n" "\n").replace "\r" "\n"
 
+@[extern "leanpi_edit_nfkc"] private opaque nfkc (value : @& String) : IO ByteArray
+
+private def fuzzyForm (value : String) : IO String := do
+  let value := String.fromUTF8Lossy (← nfkc value)
+  let trim (c : Char) := c == '\t' || c == '\u000b' || c == '\u000c' || c == '\r' ||
+    c == ' ' || c == '\u2028' || c == '\u2029' || c == '\ufeff' || c == '\u1680'
+  let value := String.intercalate "\n" ((value.splitOn "\n").map (·.dropEndWhile trim |>.toString))
+  return value.map fun c =>
+    if '\u2018' <= c && c <= '\u201b' then '\''
+    else if '\u201c' <= c && c <= '\u201f' then '"'
+    else if ('\u2010' <= c && c <= '\u2015') || c == '\u2212' then '-'
+    else c
+
+private def hasSecondMatch (value needle : String) : Bool := Id.run do
+  if needle.isEmpty then return false
+  let some first := value.find? needle | return false
+  return ((value.sliceFrom first).drop 1).contains needle
+
 private def crlfOffsets (value : String) : Array Nat := Id.run do
   let mut offset := 0
   let mut offsets := #[]
@@ -61,26 +79,27 @@ private def replacements (original path : String) (input : Array Replacement) : 
   let bom := String.singleton (Char.ofNat 0xfeff)
   let (bom, original) := if original.startsWith bom then (bom, (original.drop 1).toString) else ("", original)
   let normalized := normalizeLF original
+  let fuzzy ← fuzzyForm normalized
   let mut locations : Array Match := #[]
   for i in [:input.size] do
     let edit := input[i]!
     let oldText := normalizeLF edit.oldText
     let target := if input.size == 1 then "oldText" else s!"edits[{i}].oldText"
     if oldText.isEmpty then throw (IO.userError s!"{target} must not be empty in {path}.")
-    -- shortcut: exact normalized matches only, until Pi's fuzzy whitespace and punctuation matching is implemented.
-    let parts := normalized.splitOn oldText
-    let count := parts.length - 1
-    if count == 0 then
+    let fuzzyNeedle ← fuzzyForm oldText
+    if fuzzyNeedle.isEmpty then throw (IO.userError s!"{target} must not be empty after normalization in {path}.")
+    if hasSecondMatch normalized oldText || hasSecondMatch fuzzy fuzzyNeedle then
+      throw (IO.userError (if input.size == 1 then
+        s!"Found multiple occurrences of the text in {path}. The text must be unique. Please provide more context to make it unique."
+      else s!"Found multiple occurrences of edits[{i}] in {path}. Each oldText must be unique. Please provide more context to make it unique."))
+    -- shortcut: preserve original bytes by replacing exact matches until fuzzy offsets are mapped.
+    let some position := normalized.find? oldText |
       throw (IO.userError (if input.size == 1 then
         s!"Could not find the exact text in {path}. The old text must match exactly including all whitespace and newlines."
       else s!"Could not find edits[{i}] in {path}. The oldText must match exactly including all whitespace and newlines."))
-    if count > 1 then
-      throw (IO.userError (if input.size == 1 then
-        s!"Found {count} occurrences of the text in {path}. The text must be unique. Please provide more context to make it unique."
-      else s!"Found {count} occurrences of edits[{i}] in {path}. Each oldText must be unique. Please provide more context to make it unique."))
     locations := locations.push {
       index := i
-      start := parts.head!.utf8ByteSize
+      start := position.offset.byteIdx
       size := oldText.utf8ByteSize
       replacement := normalizeLF edit.newText }
   locations := locations.qsort (·.start < ·.start)
@@ -112,12 +131,12 @@ def edit (cwd : FilePath) (call : ToolCall) (cancelled : BaseIO Bool) : IO (Arra
   let input ← edits call
   let absolute ← resolvePath cwd path
   checkAbort cancelled
-  let original ← try IO.FS.readFile absolute catch
-    | .noFileOrDirectory .. => throw (IO.userError s!"Could not edit file: {path}. ENOENT: no such file or directory, access '{absolute}'.")
-    | err => throw err
+  let snapshot ← FileIO.readRegular absolute.toString
+  let some original := String.fromUTF8? snapshot.2 |
+    throw (IO.userError s!"Cannot edit a file with invalid UTF-8: {path}")
   let updated ← replacements original path input
   checkAbort cancelled
-  IO.FS.writeFile absolute updated
+  FileIO.writeInPlace absolute.toString updated.toUTF8 (some snapshot)
   return text s!"Successfully replaced {input.size} block(s) in {path}."
 
 end LeanPi.Tools

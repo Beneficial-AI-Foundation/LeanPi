@@ -54,9 +54,12 @@ structure Config where
   request : ModelRequest
   providerName : String := ""
   cwd : FilePath
+  shellPath : Option String := none
+  shellCommandPrefix : Option String := none
   steeringMode : QueueMode := .oneAtATime
   followUpMode : QueueMode := .oneAtATime
   cancelled : BaseIO Bool := pure false
+  expandPrompt : String → IO String := pure
   prepareMessages : Array Message → IO (Array Message) := pure
 
 private def toolCalls (message : AssistantMessage) : Array ToolCall :=
@@ -132,6 +135,7 @@ private def execute (config : Config) (call : ToolCall) (reason : StopReason)
     unless config.request.tools.any (·.name == call.name) && call.«namespace».isNone do
       throw (IO.userError s!"Tool {call.name} not found")
     Tools.run config.cwd call cancelled (fun delta => emit (.toolExecutionUpdate call delta))
+      config.shellPath config.shellCommandPrefix
   catch error =>
     pure (Tools.text error.toString, true)
   let result : ToolResultMessage := {
@@ -162,6 +166,9 @@ def run (config : Config) (queues : Queues) (prompt : String)
     repeat
       emit .turnStart
       for message in pending do
+        let message ← match message with
+          | .user user => pure (.user { user with content := .text (← config.expandPrompt user.content.textValue) })
+          | _ => pure message
         emit (.messageStart message)
         emit (.messageEnd message)
         added := added.push message
