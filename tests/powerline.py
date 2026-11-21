@@ -267,6 +267,42 @@ def check_background_status(project, env, settings_path, config):
         assert "Example status" in tty.wait("Session has no name")
 
 
+def check_new_recreates_powerline(project, env, settings_path, config):
+    footers = []
+    for remove_package in (True, False):
+        settings_path.write_text(json.dumps(config))
+        with terminal(rpc["LEAN"], project, env) as tty:
+            tty.wait("think:off")
+            if remove_package:
+                settings_path.write_text(json.dumps({**config, "packages": []}))
+            else:
+                tty.send("/powerline\r")
+                tty.wait("Powerline disabled")
+            tty.send("/tree\r")
+            tty.wait("Session tree")
+            tty.send("\r")
+            screen = tty.wait(lambda: "Session tree" not in tty.capture())
+            assert ("think:off" in screen) == remove_package, screen
+            tty.send("/new\r")
+            screen = tty.wait("Started a new session")
+            footers.append(("think:off" in screen, "local-compat/wire-fixture" in screen))
+    assert footers == [(False, True), (True, False)], footers
+
+
+def check_trust_resets_statuses(project, env, settings_path, config):
+    settings_path.write_text(json.dumps(config))
+    with terminal(fixture, project, env, width=200) as tty:
+        tty.wait("think:off")
+        tty.send("/example notice\r")
+        tty.wait(notification)
+        tty.send("/trust\r")
+        tty.wait("Trust project folder to load its Pi resources?")
+        tty.send("this session\r")
+        screen = tty.wait("Project resources loaded")
+        assert "think:off" in screen, screen
+        assert not any(marker in screen for marker in ("Example status", "Secondary fixture", notification)), screen
+
+
 def main(oracle):
     with rpc["fixture"]() as (_, project, env, port):
         env = {**env, "TERM": "xterm-256color", "POWERLINE_NERD_FONTS": "0", "COLORTERM": "truecolor"}
@@ -331,7 +367,9 @@ def main(oracle):
         check_reload_refreshes_usage(project, env, settings_path, config)
         check_session_status_reset(project, env, settings_path, config)
         check_background_status(project, env, settings_path, config)
-        print("Powerline review regressions passed for locked preset preservation, reload usage, and status lifetime")
+        check_new_recreates_powerline(project, env, settings_path, config)
+        check_trust_resets_statuses(project, env, settings_path, config)
+        print("Powerline review regressions passed for preset writes, reload usage, session replacement, and status lifetime")
 
 
 if __name__ == "__main__":

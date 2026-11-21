@@ -91,6 +91,9 @@ def providerAgent (opts : AgentPrint.Args) (extensions : Array Extension := #[])
   let trustOverrides ← IO.mkRef ([] : List (FilePath × Bool))
   let trustFor (cwd : FilePath) : IO (Option Bool) := do
     return ((← trustOverrides.get).lookup cwd).or opts.resourceTrust
+  let refreshResources (live : LiveSession) (trust : Option Bool) : IO LiveSession := do
+    let settings ← Settings.load dir live.cwd trust
+    return { live with settings, resources := ← Templates.discover dir live.cwd settings }
   let queues ← LeanPi.Agent.Queues.create
   let ensure (live : LiveSession) : IO LiveSession := do
     if !live.awaitingSelection then return live
@@ -151,16 +154,14 @@ def providerAgent (opts : AgentPrint.Args) (extensions : Array Extension := #[])
       let trust := decision.or (← trustFor live.cwd)
       let updated ← if startupTrust && live.settings.askToTrust && decision == some true then
         loadLive { opts with resourceTrust := trust } dir live.cwd catalog live.saved live.awaitingSelection
-      else do
-        let settings ← Settings.load dir live.cwd trust
-        let resources ← Templates.discover dir live.cwd settings
-        pure { live with settings, resources }
+      else refreshResources live trust
       if let some decision := decision then
         trustOverrides.modify fun overrides => (live.cwd, decision) :: overrides.filter (·.1 != live.cwd)
       current.set updated
       unless startupTrust do startExtensionSession updated .reload
     newSession := do
       let live ← current.get
+      let live ← refreshResources live (← trustFor live.cwd)
       let updated ← remember { live with saved := ← newSession live.cwd, awaitingSelection := false }
       current.set updated
       startExtensionSession updated .new
@@ -204,7 +205,7 @@ def providerAgent (opts : AgentPrint.Args) (extensions : Array Extension := #[])
     navigate := fun id => do
       let live ← current.get
       let saved ← IO.ofExcept (Session.branch live.saved (if id.isEmpty then none else some id))
-      current.set (← loadLive { resourceTrust := ← trustFor live.cwd } dir live.cwd catalog saved live.awaitingSelection)
+      current.set { live with saved }
     forks := do
       let live ← current.get
       return (Session.activeEntries live.saved).reverse.toArray.filterMap fun e =>
@@ -219,6 +220,7 @@ def providerAgent (opts : AgentPrint.Args) (extensions : Array Extension := #[])
         throw (IO.userError "Select a user prompt")
       let parent := (entry.getObjValAs? (Option String) "parentId").toOption.join
       let branch ← IO.ofExcept (Session.branch live.saved parent)
+      let live ← refreshResources live (← trustFor live.cwd)
       let saved ← Session.fork branch live.cwd persist
       let updated ← remember { live with saved, awaitingSelection := false }
       current.set updated

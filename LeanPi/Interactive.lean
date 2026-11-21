@@ -202,6 +202,9 @@ private def loadExtensions (agent : Agent) (state : State) : IO State := do
     !agent.commands.any (·.name == command.name))
   return { state with extensions, extensionCommands }
 
+private def reloadEditor (agent : Agent) (state : State) : IO State := do
+  loadExtensions agent { state with config := ← loadConfig state.resources.paths }
+
 private def trustMenu (state : State) (mode : TrustMenu) : State :=
   showMenu state (.trust mode) "Trust project folder to load its Pi resources?" #[
     { id := "yes", label := "Trust" },
@@ -241,15 +244,16 @@ private def settingsMenu (state : State) : State :=
     { id := "theme", label := "Theme · " ++ state.config.theme },
     { id := "thinking", label := "Hide thinking · " ++ (if state.config.hideThinking then "yes" else "no") }]
 
-private def updateSession (agent : Agent) (state : State) (startup : Bool := false) : IO State := do
+private def refreshSessionView (agent : Agent) (state : State) : IO State := do
   let info ← agent.sessionInfo
-  let cwd := info.cwd.getD state.cwd
-  let resources ← resourcesFor agent cwd
-  let config ← if cwd == state.cwd then pure state.config else loadConfig resources.paths
-  let updated := { state with
-    info, cwd, resources, config
+  return { state with
+    info, cwd := info.cwd.getD state.cwd
     transcript := Transcript.ofMessages (← agent.messages), scroll := 0 }
-  let updated ← if cwd == state.cwd then pure updated else loadExtensions agent updated
+
+private def updateSession (agent : Agent) (state : State) (startup : Bool := false) : IO State := do
+  let state ← refreshSessionView agent state
+  let resources ← resourcesFor agent state.cwd
+  let updated ← reloadEditor agent { state with resources }
   return if resources.paths.askToTrust then trustMenu updated (if startup then .startup else .question) else updated
 
 private def sessionLines (state : State) : Array String :=
@@ -344,8 +348,7 @@ private def command (agent : Agent) (work : Work) (stdout : IO.FS.Stream) (state
     agent.reloadResources none false
     work.resetExtensionStatuses
     let resources ← resourcesFor agent state.cwd
-    let config ← loadConfig resources.paths
-    return resourceDiagnostics (← loadExtensions agent { state with config, resources, info := ← agent.sessionInfo })
+    return resourceDiagnostics (← reloadEditor agent { state with resources, info := ← agent.sessionInfo })
   | "/trust" => return trustMenu state .management
   | _ =>
     let status := if commandTable.any (·.id == cmd) then cmd ++ " is unavailable"
@@ -392,7 +395,7 @@ private def useChoice (agent : Agent) (work : Work) (state : State) (kind : Over
     updateSession agent { state with status := "Resumed session" } startup
   | .tree =>
     agent.navigate choice.id
-    updateSession agent state
+    refreshSessionView agent state
   | .fork =>
     let prompt ← agent.fork choice.id
     work.resetExtensionStatuses
@@ -418,9 +421,9 @@ private def useChoice (agent : Agent) (work : Work) (state : State) (kind : Over
       let paths := state.resources.paths
       Settings.setProjectTrust paths.dir paths.cwd trusted
     agent.reloadResources (some trusted) (mode == .startup)
+    work.resetExtensionStatuses
     let resources ← resourcesFor agent state.cwd (some trusted)
-    let config ← loadConfig resources.paths
-    let updated ← loadExtensions agent { state with config, resources, info := ← agent.sessionInfo, initialPrompt := "" }
+    let updated ← reloadEditor agent { state with resources, info := ← agent.sessionInfo, initialPrompt := "" }
     let updated := resourceDiagnostics updated
     let updated := { updated with status := if trusted then "Project resources loaded" else "Project resources disabled" }
     if state.initialPrompt.isEmpty then return updated
