@@ -1,0 +1,153 @@
+"""Exercise package commands with only local npm and Git sources."""
+
+import json
+import os
+from pathlib import Path
+import runpy
+import subprocess
+import tempfile
+
+
+BIN = Path(".lake/build/bin/leanpi").resolve()
+
+
+def run_tests():
+    with tempfile.TemporaryDirectory(prefix="leanpi-packages-") as temporary:
+        root = Path(temporary).resolve()
+        home, agent, project, fixture, remote = (root / name for name in
+                                                  ("home", "agent", "project", "fixture", "origin.git"))
+        for directory in (home, agent, project, fixture, remote):
+            directory.mkdir()
+        env = {
+            "HOME": str(home),
+            "PATH": os.environ["PATH"],
+            "PI_CODING_AGENT_DIR": str(agent),
+            "GIT_CONFIG_NOSYSTEM": "1",
+            "GIT_TERMINAL_PROMPT": "0",
+            "GIT_AUTHOR_NAME": "Fixture",
+            "GIT_AUTHOR_EMAIL": "fixture@example.invalid",
+            "GIT_COMMITTER_NAME": "Fixture",
+            "GIT_COMMITTER_EMAIL": "fixture@example.invalid",
+            "GIT_ALLOW_PROTOCOL": "file",
+            "npm_config_offline": "true",
+            "npm_config_ignore_scripts": "true",
+            "npm_config_cache": str(home / ".npm"),
+        }
+
+        def run(*args, cwd=project, failed=False):
+            result = subprocess.run(args, cwd=cwd, env=env, capture_output=True, text=True, timeout=15)
+            assert (result.returncode != 0) == failed, (args, result.returncode, result.stdout, result.stderr)
+            return result.stderr if failed else result.stdout
+
+        def pi(*args, **kwargs):
+            return run(str(BIN), *args, **kwargs)
+
+        def settings(path=agent):
+            return json.loads((path / "settings.json").read_text())
+
+        (agent / "settings.json").write_text('{"theme":"dark"}')
+        assert pi("list") == "No packages installed.\n"
+        for args in [("update",), ("update", "--models")]:
+            assert "LeanPi does not support" in pi(*args, failed=True)
+
+        for directory in ("skills/demo", "prompts", "themes", "extensions/nested"):
+            (fixture / directory).mkdir(parents=True)
+        theme = runpy.run_path(str(Path(__file__).with_name("tui.py")))["fixture_theme"]()
+        files = {
+            "skills/demo/SKILL.md": "---\nname: demo\ndescription: Package fixture.\n---\nHello\n",
+            "prompts/demo.md": "Shared prompt.\n",
+            "themes/demo.json": json.dumps(theme),
+            "extensions/demo.ts": 'throw new Error("must never load");\n',
+            "extensions/nested/index.js": 'throw new Error("must never load");\n',
+        }
+        for path, contents in files.items():
+            (fixture / path).write_text(contents)
+        (fixture / "extensions/nested/helper.js").write_text("// helper, not an entry point")
+        (fixture / "package.json").write_text('{"name":"@fixture/demo","version":"1.0.0"}')
+        tar = fixture / run("npm", "pack", "--silent", cwd=fixture).strip()
+        npm = "npm:" + os.path.relpath(tar, project)
+        pi("install", npm)
+        assert (agent / "npm/node_modules/@fixture/demo/package.json").exists()
+        inventory = pi("list")
+        assert all(name in inventory for name in files), inventory
+        assert "extensions: extensions/demo.ts (not supported by LeanPi)" in inventory
+        assert "helper.js" not in inventory
+        assert settings()["theme"] == "dark"
+        installed_npm = agent / "npm/node_modules/@fixture/demo"
+        (agent / "settings.json").write_text(json.dumps({
+            **settings(), "npmCommand": ["/usr/bin/env", "--", "npm"],
+        }))
+        archived_npm = root / "previous-npm"
+        installed_npm.rename(archived_npm)
+        output = pi("update", "--extensions")
+        assert "Updated 1 package" in output and installed_npm.is_dir(), output
+        assert settings()["npmCommand"] == ["/usr/bin/env", "--", "npm"]
+
+        run("git", "init", "-b", "main", cwd=remote)
+        (remote / "prompts").mkdir()
+        readme = remote / "prompts/git-demo.md"
+        readme.write_text("First version.")
+        run("git", "add", ".", cwd=remote)
+        run("git", "commit", "-m", "fixture one", cwd=remote)
+        run("git", "tag", "fixture-one", cwd=remote)
+        git = remote.as_uri()
+        pi("install", git, "-l")
+        installed = project / ".pi/git/file" / str(remote).removeprefix("/").removesuffix(".git")
+        assert (installed / "prompts/git-demo.md").read_text() == "First version."
+        assert settings(project / ".pi") == {"packages": [git]}
+        assert "Project packages:" not in pi("list")
+        assert "Project packages:" in pi("list", "--approve")
+        (agent / "trust.json").write_text(json.dumps({str(project): True}))
+
+        # HTTPS and shorthand use Pi's host/path layout, with Git redirecting to our local fixture.
+        run("git", "config", "--global", f"url.{git}.insteadOf", "https://fixture.invalid/owner/demo")
+        pi("install", "git:fixture.invalid/owner/demo@fixture-one")
+        managed = agent / "git/fixture.invalid/owner/demo"
+        assert (managed / "prompts/git-demo.md").read_text() == "First version."
+        pi("remove", "https://fixture.invalid/owner/demo")
+        assert not managed.exists()
+        assert readme.exists()
+
+        readme.write_text("Second version.")
+        run("git", "commit", "-am", "fixture two", cwd=remote)
+        filtered = {"source": git, "skills": [], "prompts": ["prompts/git-demo.md"]}
+        setting = project / ".pi/settings.json"
+        setting.write_text(json.dumps({"theme": "custom", "packages": [filtered]}))
+        old_config = setting.read_bytes()
+        assert "Updated 1 package" in pi("update", git)
+        assert setting.read_bytes() == old_config
+        assert "Project packages:" in pi("list") and f"{git} (filtered)" in pi("list")
+        assert (installed / "prompts/git-demo.md").read_text() == "Second version."
+        run("git", "clone", str(remote), str(root / "outside"))
+        (root / "outside" / "canary").write_text("keep")
+        (installed / "outside").symlink_to(root / "outside", target_is_directory=True)
+        pi("uninstall", git, "--local")
+        assert not installed.exists() and (root / "outside" / "canary").read_text() == "keep"
+        assert settings(project / ".pi") == {"theme": "custom", "packages": []}
+
+        installed.symlink_to(root / "outside", target_is_directory=True)
+        setting.write_bytes(old_config)
+        assert "Expected a managed directory" in pi("remove", git, "-l", failed=True)
+        assert (root / "outside" / "canary").exists() and setting.read_bytes() == old_config
+        installed.unlink()
+        warning = pi("-p", "--no-session", "no package startup install", failed=True)
+        assert "leanpi install <source> or leanpi update --extensions" in warning, warning
+        assert not installed.exists()
+        assert "Updated 1 package" in pi("update", "--extensions")
+        assert installed.is_dir()
+        pi("uninstall", git, "-l")
+
+        path = os.path.relpath(fixture, project)
+        pi("install", path)
+        assert settings()["packages"][-1] == os.path.relpath(fixture, agent)
+        pi("remove", str(fixture))
+        assert (fixture / "prompts/demo.md").exists()
+        pi("remove", npm)
+        assert not (agent / "npm/node_modules/@fixture/demo").exists()
+        assert settings() == {"theme": "dark", "packages": [], "npmCommand": ["/usr/bin/env", "--", "npm"]}
+        assert not (home / ".pi").exists()
+        print("Pi package commands passed with local Git and npm fixtures")
+
+
+if __name__ == "__main__":
+    run_tests()

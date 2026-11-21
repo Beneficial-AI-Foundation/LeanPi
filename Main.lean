@@ -3,6 +3,7 @@ import LeanPi.InteractiveProvider
 import LeanPi.OAuth
 import LeanPi.JsonMode
 import LeanPi.Rpc
+import LeanPi.Packages
 
 open LeanPi
 
@@ -25,6 +26,10 @@ private def authCommand (login : Bool) : IO UInt32 := do
 def main (args : List String) : IO UInt32 := do
   if args == ["--login", "openai-codex"] then authCommand true
   else if args == ["--logout", "openai-codex"] then authCommand false
+  else if Packages.isCommand args then
+    try Packages.run args catch error =>
+      IO.eprintln error.toString
+      return 1
   else
     match AgentPrint.arguments args {} with
     | .error error =>

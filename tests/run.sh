@@ -12,3 +12,4 @@ python3 -I tests/oauth.py
 python3 -I tests/tui.py
 python3 -I tests/mock.py --interactive
 python3 -I tests/rpc.py
+python3 -I tests/packages.py
