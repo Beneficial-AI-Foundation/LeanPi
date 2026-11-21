@@ -115,6 +115,8 @@ class Mock(http.server.BaseHTTPRequestHandler):
                 last_user = last_user[0]["text"]
             if last_user.startswith("<conversation>"):
                 assert not body.get("tools")
+                if "hold summary fixture" in last_user:
+                    time.sleep(2)
                 if "retry summaries" in last_user and not getattr(self.server, "retried_summary", False):
                     self.server.retried_summary = True
                     self.headers_for(503, 0)
@@ -123,12 +125,13 @@ class Mock(http.server.BaseHTTPRequestHandler):
             elif last_user.startswith("resume"):
                 assert any(message["role"] == "tool" and message["content"] == "after\n" for message in messages)
                 deltas, reason = [{"content": "Resumed fixture"}], "stop"
-            elif last_user == "retry fixture" and not getattr(self.server, "retried", False):
+            elif last_user == "signal retry fixture" or (
+                    last_user == "retry fixture" and not getattr(self.server, "retried", False)):
                 self.server.retried = True
                 self.headers_for(503, 0)
                 return
-            elif last_user == "slow fixture":
-                time.sleep(0.35)
+            elif last_user in ("slow fixture", "hold session fixture"):
+                time.sleep(1 if last_user == "hold session fixture" else 0.35)
                 deltas, reason = [{"content": "Finished fixture"}], "stop"
             elif last_user != "check compatibility":
                 deltas, reason = [{"content": "Finished fixture"}], "stop"

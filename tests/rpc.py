@@ -1,6 +1,7 @@
 """Exercise LeanPi's JSONL modes. --oracle also compares with installed Pi under a network sandbox."""
 
 from contextlib import contextmanager
+import base64
 import http.server
 import json
 import os
@@ -68,16 +69,16 @@ def records(data):
     return [json.loads(line) for line in data.split(b"\n") if line]
 
 
-def one_shot(cli, cwd, env, *args):
+def one_shot(cli, cwd, env, *args, input=b""):
     out = subprocess.run([*cli, "--mode", "json", *MODEL, *args], cwd=cwd, env=env,
-                         capture_output=True, timeout=15)
+                         input=input, capture_output=True, timeout=15)
     assert out.returncode == 0 and not out.stderr, out.stderr.decode()
     return records(out.stdout)
 
 
 class Rpc:
     @contextmanager
-    def open(self, cli, cwd, env, *args, exit_code=0):
+    def open(self, cli, cwd, env, *args, exit_code=0, stderr=b""):
         self.child = subprocess.Popen([*cli, "--mode", "rpc", *MODEL, *args], cwd=cwd, env=env,
                                       stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                       bufsize=0)
@@ -87,7 +88,8 @@ class Rpc:
             yield self
             self.child.stdin.close()
             assert self.child.wait(5) == exit_code
-            assert not self.child.stderr.read()
+            actual_stderr = self.child.stderr.read()
+            assert (stderr in actual_stderr) if stderr else not actual_stderr, actual_stderr
         finally:
             if self.child.poll() is None:
                 self.child.kill()
@@ -296,6 +298,155 @@ def check_shutdown(project, env):
         assert rpc.child.wait(5) == 129
 
 
+def seed_session(path, cwd, *prompts):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    date = "2024-12-03T14:00:00.000Z"
+    entries = [{"type": "session", "version": 3, "id": path.stem, "cwd": str(cwd), "timestamp": date}]
+    for i, text in enumerate(prompts):
+        entries.append({"type": "message", "id": f"sample-{i}", "parentId": f"sample-{i - 1}" if i else None,
+                        "timestamp": date, "message": {"role": "user", "content": text, "timestamp": 0}})
+    path.write_text("".join(json.dumps(entry) + "\n" for entry in entries))
+
+
+def check_pending_bash(root, project, env):
+    target = root / "bash-switch" / "target.jsonl"
+    seed_session(target, project, "target fixture")
+    before = target.read_bytes()
+
+    with Rpc().open(LEAN, project, env, stderr=b"Session changed or moved") as rpc:
+        source = Path(rpc.call("get_state")["sessionFile"])
+        rpc.call("prompt", message="hold session fixture")
+        rpc.until(lambda e: e["type"] == "message_end" and e["message"]["role"] == "user")
+        rpc.call("bash", command="printf first")
+        rpc.call("bash", command="printf second")
+        moved = source.rename(source.with_suffix(".moved"))
+        rpc.until(lambda e: e["type"] == "agent_settled")
+        rpc.call("switch_session", sessionPath=str(target), success=False)
+        assert rpc.call("get_state")["sessionFile"] == str(source)
+        assert target.read_bytes() == before
+        moved.rename(source)
+        rpc.call("switch_session", sessionPath=str(target))
+        rpc.call("prompt", message="after switch")
+        rpc.until(lambda e: e["type"] == "agent_settled")
+        bash_results = [e["message"]["command"] for e in records(source.read_bytes())
+                        if e.get("message", {}).get("role") == "bashExecution"]
+        assert bash_results == ["printf first", "printf second"]
+        assert all(m["role"] != "bashExecution" for m in rpc.call("get_messages")["messages"])
+
+
+def check_setting_groups(project, env):
+    settings = Path(env["PI_CODING_AGENT_DIR"]) / "settings.json"
+    original = settings.read_bytes()
+    try:
+        with Rpc().open(LEAN, project, env, "--no-session") as rpc:
+            for suffix, group in (("retry", "retry"), ("compaction", "compaction")):
+                command = "set_auto_" + suffix
+                for malformed in ("bad", None, False, []):
+                    data = json.dumps({group: malformed, "keep": 7}).encode()
+                    settings.write_bytes(data)
+                    rpc.call(command, enabled=False, success=False)
+                    assert settings.read_bytes() == data
+                settings.write_text(json.dumps({group: {"opaque": [1]}, "keep": 7}))
+                rpc.call(command, enabled=False)
+                assert json.loads(settings.read_text()) == {group: {"enabled": False, "opaque": [1]}, "keep": 7}
+                settings.write_text('{"keep":7}')
+                rpc.call(command, enabled=True)
+                assert json.loads(settings.read_text()) == {group: {"enabled": True}, "keep": 7}
+    finally:
+        settings.write_bytes(original)
+
+
+def check_switched_directory(root, project, env):
+    target = root / "switched-store" / "target.jsonl"
+    seed_session(target, project, "first stored prompt", "second stored prompt")
+    with Rpc().open(LEAN, project, env, "--session-dir", str(root / "startup-store")) as rpc:
+        rpc.call("switch_session", sessionPath=str(target))
+        for command, kwargs in (("clone", {}), ("fork", {"entryId": "sample-1"}), ("new_session", {})):
+            rpc.call(command, **kwargs)
+            assert Path(rpc.call("get_state")["sessionFile"]).parent == target.parent, command
+
+
+def check_invalid_targets(root, project, env):
+    bad = root / "invalid-session.jsonl"
+    bad.write_text("invalid session data\n")
+    missing_cwd = root / "missing-cwd.jsonl"
+    seed_session(missing_cwd, root / "no-such-dir")
+    with Rpc().open(LEAN, project, env) as rpc:
+        rpc.call("prompt", message="hold session fixture")
+        bash = rpc.send("bash", command="printf 'started\n'; sleep 2; printf 'ended\n'")
+        rpc.until(lambda e: e["type"] == "bash_execution_update" and e.get("id") == bash)
+        for invalid in (bad, missing_cwd):
+            rpc.call("switch_session", sessionPath=str(invalid), success=False)
+        rpc.call("fork", entryId="invalid", success=False)
+        assert rpc.call("get_state")["isStreaming"]
+        settled = rpc.until(lambda e: e["type"] == "agent_settled")[-1]
+        assert not settled["aborted"]
+        result = rpc.response(bash)
+        assert not result["cancelled"] and result["output"] == "started\nended\n"
+
+
+def check_unsaved_clone(project, env):
+    with Rpc().open(LEAN, project, env) as rpc:
+        source = rpc.call("get_state")["sessionFile"]
+        assert not Path(source).exists()
+        failure = rpc.response_record(rpc.send("clone"), success=False)
+        assert failure["error"] == "This session has not been saved yet. Send a message before cloning or forking it."
+        assert rpc.call("get_state")["sessionFile"] == source and not Path(source).exists()
+
+
+def check_json_attachments(project, env):
+    text = project / "attachment.txt"
+    text.write_text("\ufefffile π text\n")
+    image = project / "attachment.png"
+    encoded = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACklEQVR4nGNgAAAAAgABSK+kcQAAAABJRU5ErkJggg=="
+    image.write_bytes(base64.b64decode(encoded))
+    (project / "empty.txt").touch()
+    events = one_shot(LEAN, project, env, "--no-session", "@attachment.txt", "first", "@empty.txt",
+                      "@attachment.png", "second", input=" \u00a0piped π text\u2028\n".encode())
+    users = [e["message"]["content"] for e in events
+             if e["type"] == "message_end" and e["message"]["role"] == "user"]
+    expected = f'piped π text<file name="{text}">\nfile π text\n\n</file>\n<file name="{image}"></file>\nfirst'
+    assert users == [[{"type": "text", "text": expected}, {"type": "image", "data": encoded, "mimeType": "image/png"}],
+                     [{"type": "text", "text": "second"}]], users
+    events = one_shot(LEAN, project, env, "--no-session", input=b"  stdin only\n")
+    assert any(e.get("message", {}).get("content") == [{"type": "text", "text": "stdin only"}] for e in events)
+
+
+def check_json_signals(root, project, env):
+    settings = Path(env["PI_CODING_AGENT_DIR"]) / "settings.json"
+    original = settings.read_bytes()
+    target = root / "compaction-signal.jsonl"
+    seed_session(target, project, "hold summary fixture", "another prompt")
+    try:
+        settings.write_text(json.dumps({"retry": {"baseDelayMs": 7000},
+                                        "compaction": {"reserveTokens": 128000, "keepRecentTokens": 1}}))
+        for signum, start, end, args in (
+            (signal.SIGTERM, "auto_retry_start", "auto_retry_end", ["--no-session", "signal retry fixture"]),
+            (signal.SIGHUP, "compaction_start", "compaction_end", ["--session", str(target), "next prompt"]),
+        ):
+            with subprocess.Popen([*LEAN, "--mode", "json", *MODEL, *args], cwd=project, env=env,
+                                  stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as child:
+                stream = Rpc()
+                stream.child, stream.buffer = child, b""
+                try:
+                    stream.until(lambda e: e["type"] == start)
+                    child.send_signal(signum)
+                    remaining, stderr = child.communicate(timeout=3)
+                    events = records(stream.buffer + remaining)
+                    assert child.returncode == 128 + signum and not stderr, (child.returncode, stderr)
+                    boundary = next(event for event in events if event["type"] == end)
+                    if end == "compaction_end":
+                        assert boundary["aborted"] and "result" not in boundary
+                    else:
+                        assert boundary["success"] is False and boundary["finalError"] == "Retry cancelled"
+                finally:
+                    if child.poll() is None:
+                        child.kill()
+                        child.wait()
+    finally:
+        settings.write_bytes(original)
+
+
 def normal(value):
     if isinstance(value, list):
         return [normal(v) for v in value]
@@ -366,6 +517,13 @@ if __name__ == "__main__":
             assert sum(e["type"] == "agent_settled" for e in events) == 2
             tool_rpc(LEAN, project, env, "--no-session")
             check_rpc_commands(root, project, env)
+            check_pending_bash(root, project, env)
+            check_setting_groups(project, env)
+            check_switched_directory(root, project, env)
+            check_invalid_targets(root, project, env)
+            check_unsaved_clone(project, env)
+            check_json_attachments(project, env)
+            check_json_signals(root, project, env)
             check_resources(project, env)
             check_shutdown(project, env)
             print("JSON and RPC framing, tools, commands, resources, retries, compaction, sessions, and shutdown passed.")

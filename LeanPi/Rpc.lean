@@ -68,6 +68,20 @@ private def queuePrompt (rt : Runtime) (followUp : Bool) (user : UserMessage) : 
 
 private def cancelledFalse : Json := Json.mkObj [field "cancelled" false]
 
+private def forkTarget (saved : Session.State) (forkId : Option String) : IO (Option String × Option String) := do
+  let some id := forkId.or saved.leaf |
+    throw (IO.userError "Cannot clone session: no current entry selected")
+  let some entry := saved.entries.find? (fun entry => str entry "id" == id) |
+    throw (IO.userError "Invalid entry ID for forking")
+  if forkId.isNone then
+    if let some path := saved.path then
+      unless ← path.pathExists do
+        throw (IO.userError "This session has not been saved yet. Send a message before cloning or forking it.")
+    return (some id, none)
+  let .ok (.user user) := fromJson? (α := Message) (get entry "message") |
+    throw (IO.userError "Invalid entry ID for forking")
+  return ((entry.getObjValAs? (Option String) "parentId").toOption.join, some user.content.textValue)
+
 private def changeThinking (rt : Runtime) (level : String) (model : Option Model := none) : IO Unit := do
   let changed ← rt.live.atomically do
     let live ← get
@@ -149,7 +163,7 @@ private def handle (rt : Runtime) (jobs : Jobs) (cmd : Command) : IO (Option Jso
       | "one-at-a-time" => pure .oneAtATime
       | _ => throw (IO.userError "Invalid queue mode")
     let key := if cmd.kind == "set_steering_mode" then "steeringMode" else "followUpMode"
-    Settings.updateSettings rt.dir (·.setObjVal! key (toJson (modeName mode)))
+    Settings.updateSettings rt.dir fun json => .ok (json.setObjVal! key (toJson (modeName mode)))
     rt.modes.modify fun (steering, followUp) =>
       if cmd.kind == "set_steering_mode" then (mode, followUp) else (steering, mode)
     return none
@@ -157,11 +171,12 @@ private def handle (rt : Runtime) (jobs : Jobs) (cmd : Command) : IO (Option Jso
     let enabled : Bool ← cmd.require "enabled"
     let isCompaction := cmd.kind == "set_auto_compaction"
     let group := if isCompaction then "compaction" else "retry"
-    Settings.updateSettings rt.dir fun json =>
-      let current := match json.getObjVal? group with
-        | .ok (.obj fields) => Json.obj fields
-        | _ => Json.mkObj []
-      json.setObjVal! group (current.setObjVal! "enabled" (toJson enabled))
+    Settings.updateSettings rt.dir fun json => do
+      let current ← match json.getObjVal? group with
+        | .error _ => pure (Json.mkObj [])
+        | .ok (.obj fields) => pure (Json.obj fields)
+        | .ok _ => throw s!"Invalid {group} setting: expected an object"
+      return json.setObjVal! group (current.setObjVal! "enabled" (toJson enabled))
     (if isCompaction then rt.autoCompact else rt.autoRetry).set (some enabled)
     return none
   | "abort_retry" =>
@@ -200,38 +215,40 @@ private def handle (rt : Runtime) (jobs : Jobs) (cmd : Command) : IO (Option Jso
     rt.emit (typed "session_info_changed" [field "name" name])
     return none
   | "new_session" | "switch_session" | "fork" | "clone" =>
-    let path : Option String ← if cmd.kind == "switch_session" then some <$> cmd.require "sessionPath"
-      else if cmd.kind == "new_session" then cmd.readOptional "parentSession" else pure none
-    let forkId : Option String ← if cmd.kind == "fork" then some <$> cmd.require "entryId" else pure none
+    let before ← rt.snapshot
+    let parent ← if cmd.kind == "new_session" then cmd.readOptional "parentSession" else pure none
+    let switched ← if cmd.kind == "switch_session" then do
+        let path ← Tools.absolutePath before.cwd (← cmd.require "sessionPath")
+        let saved ← Session.load path
+        let cwd ← Tools.absolutePath before.cwd (str saved.header "cwd")
+        unless ← cwd.isDir do
+          throw (IO.userError s!"Stored session working directory does not exist: {cwd}\nSession file: {path}\nCurrent working directory: {before.cwd}")
+        pure (some (saved, cwd, path))
+      else pure none
+    let (leaf, selected) ← if ["fork", "clone"].contains cmd.kind then do
+        let id ← if cmd.kind == "fork" then some <$> cmd.require "entryId" else pure none
+        forkTarget before.saved id
+      else pure (none, none)
     jobs.stopShells
+    rt.queues.clear
     jobs.stop rt
+    rt.flushPendingBash
     let live ← rt.snapshot
-    let dir ← if rt.opts.persist then some <$> rt.opts.sessionDirectory rt.dir live.cwd live.settings else pure none
-    let mut selected : Option String := none
-    let saved ← match cmd.kind with
-      | "new_session" => Session.create live.cwd dir path
-      | "switch_session" => do
-        let saved ← Session.load (← Tools.absolutePath live.cwd (path.getD ""))
-        pure (if rt.opts.persist then saved else { saved with path := none })
-      | "clone" | "fork" => do
-        let some id := forkId.or live.saved.leaf |
-          throw (IO.userError "Cannot clone session: no current entry selected")
-        let some entry := live.saved.entries.find? (fun entry => str entry "id" == id) |
-          throw (IO.userError s!"Entry {id} not found")
-        let mut leaf := some id
-        if cmd.kind == "fork" then
-          let .ok (.user user) := fromJson? (α := Message) (get entry "message") |
-            throw (IO.userError "Can only fork from user messages")
-          leaf := (entry.getObjValAs? (Option String) "parentId").toOption.join
-          selected := some user.content.textValue
-        let branch ← IO.ofExcept (Session.branch live.saved leaf)
-        Session.fork branch live.cwd dir
-      | _ => pure live.saved
-    let selection : AgentPrint.Args := if cmd.kind == "switch_session" then { resourceTrust := rt.opts.resourceTrust }
-      else { model := some live.model.fullId, thinking := some live.thinking, resourceTrust := rt.opts.resourceTrust }
-    -- Like Pi, a switched-to session runs in the cwd recorded in its header.
-    let cwd ← if cmd.kind == "switch_session" then Tools.absolutePath live.cwd (str saved.header "cwd") else pure live.cwd
-    rt.reset (← remember (← loadLive selection rt.dir cwd rt.catalog saved))
+    let sessionDir ← rt.sessionDir.get
+    if let some (saved, cwd, path) := switched then
+      -- The outgoing session may have appended its last turn after validation.
+      let saved ← if live.saved.path == some path then Session.load path else pure saved
+      let saved := if rt.opts.persist then saved else { saved with path := none }
+      let selection : AgentPrint.Args := { resourceTrust := rt.opts.resourceTrust }
+      rt.reset (← remember (← loadLive selection rt.dir cwd rt.catalog saved))
+      rt.sessionDir.set (path.parent.getD sessionDir)
+    else
+      let dir := if rt.opts.persist then some sessionDir else none
+      let saved ← if cmd.kind == "new_session" then Session.create live.cwd dir parent else do
+        Session.fork (← IO.ofExcept (Session.branch live.saved leaf)) live.cwd dir
+      let selection : AgentPrint.Args := {
+        model := some live.model.fullId, thinking := some live.thinking, resourceTrust := rt.opts.resourceTrust }
+      rt.reset (← remember (← loadLive selection rt.dir live.cwd rt.catalog saved))
     return some (Json.mkObj (field "cancelled" false :: optional "text" selected))
   | "compact" =>
     let focus := (← cmd.readOptional "customInstructions").getD ""

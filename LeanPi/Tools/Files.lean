@@ -45,6 +45,9 @@ private def base64 (bytes : ByteArray) : String := Id.run do
     out := out.push (if i + 2 < bytes.size then alphabet[c % 64]! else 61)
   return String.fromUTF8Lossy out
 
+def imageAttachment? (bytes : ByteArray) : Option ImageContent :=
+  (mimeType bytes).map fun mimeType => { data := base64 bytes, mimeType }
+
 def read (cwd : FilePath) (call : ToolCall) (cancelled : BaseIO Bool) : IO (Array ContentBlock) := do
   let path ← argument (α := String) call "path"
   let offset ← optionalArgument (α := JsonNumber) call "offset"

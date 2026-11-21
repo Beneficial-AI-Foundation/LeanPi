@@ -9,6 +9,7 @@ structure Runtime where
   opts : AgentPrint.Args
   catalog : ModelCatalog
   live : Std.Mutex LiveSession
+  sessionDir : IO.Ref FilePath
   queues : LeanPi.Agent.Queues
   emit : Json → IO Unit
   lifecycle : Std.Mutex Unit
@@ -33,10 +34,12 @@ def Runtime.openSession (opts : AgentPrint.Args) (emit : Json → IO Unit) : IO 
       if let some saved ← Session.latest sessionDir cwd then pure saved
       else Session.create cwd (if opts.persist then some sessionDir else none)
     else Session.create cwd (if opts.persist then some sessionDir else none)
+  let sessionDir := (overrideDir.or (saved.path.bind FilePath.parent)).getD sessionDir
   let cwd ← if opts.session.isSome then Tools.absolutePath cwd (str saved.header "cwd") else pure cwd
   let live ← remember (← loadLive opts dir cwd catalog (← opts.nameSession saved))
   return {
-    dir, opts, catalog, live := ← Std.Mutex.new live, queues := ← LeanPi.Agent.Queues.create, emit
+    dir, opts, catalog, live := ← Std.Mutex.new live, sessionDir := ← IO.mkRef sessionDir
+    queues := ← LeanPi.Agent.Queues.create, emit
     lifecycle := ← Std.Mutex.new (), pendingBash := ← IO.mkRef #[]
     busy := ← IO.mkRef false, compacting := ← IO.mkRef false, cancelled := ← IO.mkRef false
     retrying := ← IO.mkRef false, retryAborted := ← IO.mkRef false
@@ -52,10 +55,26 @@ def Runtime.appendEntry (rt : Runtime) (entry : Json) : IO Session.State :=
     set { live with saved }
     return saved
 
+private def Runtime.appendBash (rt : Runtime) (message : BashExecutionMessage) : IO Unit :=
+  discard (rt.appendEntry (typed "message" [("message", JsonMode.messageJson (.bashExecution message))]))
+
+private def Runtime.flushBash (rt : Runtime) : IO Unit := do
+  let pending ← rt.pendingBash.get
+  for (message, i) in pending.zipIdx do
+    try rt.appendBash message catch error =>
+      rt.pendingBash.set (pending.extract i)
+      throw error
+  rt.pendingBash.set #[]
+
 def Runtime.recordBash (rt : Runtime) (message : BashExecutionMessage) : IO Unit :=
   rt.lifecycle.atomically do
     if ← rt.busy.get then rt.pendingBash.modify (·.push message)
-    else discard (rt.appendEntry (typed "message" [("message", JsonMode.messageJson (.bashExecution message))]))
+    else
+      rt.flushBash
+      rt.appendBash message
+
+def Runtime.flushPendingBash (rt : Runtime) : IO Unit :=
+  rt.lifecycle.atomically rt.flushBash
 
 def Runtime.models (rt : Runtime) : IO (Array Model) := do
   let model := (← rt.snapshot).model
@@ -86,6 +105,9 @@ def Runtime.abort (rt : Runtime) : BaseIO Unit := do
   rt.cancelled.set true
   rt.retryAborted.set true
   rt.queues.abort
+
+def Runtime.interrupted (rt : Runtime) : BaseIO Bool := do
+  return (← rt.cancelled.get) || (← Terminal.interrupted)
 
 structure RetrySettings where
   enabled : Bool := true
@@ -129,7 +151,7 @@ private def waitRetry (rt : Runtime) (delay : Nat) (scheduled : IO Unit) : IO Bo
   try
     scheduled
     repeat
-      if (← rt.retryAborted.get) || (← rt.cancelled.get) then return false
+      if (← rt.retryAborted.get) || (← rt.interrupted) then return false
       let left := deadline - (← IO.monoMsNow)
       if left == 0 then return true
       IO.sleep (min left 25).toUInt32
@@ -147,7 +169,7 @@ private def Runtime.summarize (rt : Runtime) (settings : Settings.Config) (reaso
       match result with
       | .ok value => return value
       | .error error =>
-        unless retry.enabled && attempt < retry.maxRetries && retryableError error.toString && !(← rt.cancelled.get) do
+        unless retry.enabled && attempt < retry.maxRetries && retryableError error.toString && !(← rt.interrupted) do
           throw error
         attempt := attempt + 1
         retried.set true
@@ -179,7 +201,7 @@ def Runtime.compact (rt : Runtime) (reason : String) (focus : Option String)
         throw (IO.userError "Already compacted")
       let focus := if reason == "overflow" then some "" else focus
       let some (saved, summary) ← rt.summarize settings reason
-          (compactSession live.saved live.model live.thinking settings parts focus rt.cancelled.get (some rt.appendEntry)) |
+          (compactSession live.saved live.model live.thinking settings parts focus rt.interrupted (some rt.appendEntry)) |
         throw (IO.userError "Nothing to compact (session too small)")
       let entry := saved.entries.back!
       let after ← IO.ofExcept (Session.projected saved)
@@ -188,7 +210,7 @@ def Runtime.compact (rt : Runtime) (reason : String) (focus : Option String)
         ("tokensBefore", toJson summary.tokensBefore), ("estimatedTokensAfter", toJson estimated),
         ("details", get entry "details")] ++ summary.usage.toList.map ("usage", JsonMode.usageJson ·)))
     catch error =>
-      let aborted ← rt.cancelled.get
+      let aborted ← rt.interrupted
       rt.compacting.set false
       let fields := [("reason", toJson reason), ("aborted", toJson aborted), ("willRetry", toJson false)]
       rt.emit (typed "compaction_end" (fields ++ if aborted then [] else
@@ -237,16 +259,15 @@ def Runtime.submit (rt : Runtime) (user : UserMessage) : IO Unit := do
     let lastId ← IO.mkRef (none : Option String)
     let willRetry : BaseIO Bool := do
       let some reply ← last.get | return false
-      return !(← rt.cancelled.get) && ((retry.enabled && attempt < retry.maxRetries && retryable reply) ||
+      return !(← rt.interrupted) && ((retry.enabled && attempt < retry.maxRetries && retryable reply) ||
         (!overflowHandled && (← rt.autoCompact.get).getD (compactionSettings live.settings model).enabled && overflow reply))
     let emit ← JsonMode.events rt.emit willRetry
-    let cancelled : BaseIO Bool := do return (← rt.cancelled.get) || (← Terminal.interrupted)
     let result ← LeanPi.Agent.runMessages {
-      provider, providerName := model.provider, request, cwd := live.cwd, cancelled
+      provider, providerName := model.provider, request, cwd := live.cwd, cancelled := rt.interrupted
       shellPath := live.settings.shellPath, shellCommandPrefix := live.settings.shellCommandPrefix
       queueModes := some <$> rt.modes.get, onDequeue := rt.queueUpdate
       prepareMessages := fun _ => do
-        unless ← rt.cancelled.get do discard (rt.compact "threshold" none)
+        unless ← rt.interrupted do discard (rt.compact "threshold" none)
         IO.ofExcept (Session.messages (← rt.snapshot).saved)
     } rt.queues prompts fun event => do
       if let .messageEnd message := event then
@@ -256,7 +277,7 @@ def Runtime.submit (rt : Runtime) (user : UserMessage) : IO Unit := do
           lastId.set saved.leaf
       emit event
     initial := #[]
-    wasAborted := wasAborted || result.stopReason == .aborted || (← rt.cancelled.get)
+    wasAborted := wasAborted || result.stopReason == .aborted || (← rt.interrupted)
     retryError := result.errorMessage
     if !wasAborted && !overflowHandled && overflow result && (← rt.compactionEnabled live) then
       overflowHandled := true
@@ -272,8 +293,7 @@ def Runtime.submit (rt : Runtime) (user : UserMessage) : IO Unit := do
       if resumed then continue
       retryError := some "Retry cancelled"
     let (shouldContinue, followUp) ← rt.lifecycle.atomically do
-      for message in ← rt.pendingBash.swap #[] do
-        discard (rt.appendEntry (typed "message" [("message", JsonMode.messageJson (.bashExecution message))]))
+      rt.flushBash
       let (steering, followUp) ← rt.queues.pending
       if !(steering.isEmpty && followUp.isEmpty) && !(← Terminal.interrupted) then
         rt.cancelled.set false
@@ -283,7 +303,7 @@ def Runtime.submit (rt : Runtime) (user : UserMessage) : IO Unit := do
       if attempt > 0 then
         let fields := [("attempt", toJson attempt), ("success", toJson retryError.isNone)]
         rt.emit (typed "auto_retry_end" (fields ++ retryError.toList.map ("finalError", toJson ·)))
-      let aborted := wasAborted || (← cancelled)
+      let aborted := wasAborted || (← rt.interrupted)
       rt.busy.set false
       rt.emit (JsonMode.settled aborted)
       return (false, #[])
