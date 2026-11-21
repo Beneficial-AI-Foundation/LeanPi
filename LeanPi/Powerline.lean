@@ -547,7 +547,8 @@ def create (paths : Resources.Paths) : IO Extension := do
           | _ => none
         if let some placement := placement then
           let next (value : Json) :=
-            let value := if value.getObj?.isOk then value else Json.mkObj [("preset", toJson current.name)]
+            let preset := (normalizePreset (text value)).getD current.name
+            let value := if value.getObj?.isOk then value else Json.mkObj [("preset", toJson preset)]
             value.setObjVal! "placement" (toJson placement)
           config.set (parseConfig (next current.value))
           persist next s!"Powerline placement set to: {placement}" ctx

@@ -129,9 +129,14 @@ private structure Work where
   queue : Std.Mutex (Array Pending)
   cancelled : Std.Mutex Bool
   task : IO.Ref (Option (Task (Except IO.Error Unit)))
+  extensionStatuses : IO.Ref (Std.Mutex (Array (String × String)))
+
+private def Work.resetExtensionStatuses (work : Work) : BaseIO Unit := do
+  -- Outstanding callbacks retain the old map.
+  work.extensionStatuses.set (← Std.Mutex.new #[])
 
 private def start (work : Work) (action : (Event → IO Unit) → BaseIO Bool → IO Unit) : IO Unit := do
-  let { queue, cancelled, task } := work
+  let { queue, cancelled, task, .. } := work
   cancelled.atomically (set false)
   task.set (some (← IO.asTask (prio := .dedicated) do
     let error ← try
@@ -307,6 +312,7 @@ private def command (agent : Agent) (work : Work) (stdout : IO.FS.Stream) (state
   | "/resume" => return showMenu state (.resume false) "Resume session" (← agent.sessions)
   | "/new" =>
     agent.newSession
+    work.resetExtensionStatuses
     updateSession agent { state with status := "Started a new session" }
   | "/model" =>
     let models ← agent.models
@@ -336,9 +342,10 @@ private def command (agent : Agent) (work : Work) (stdout : IO.FS.Stream) (state
     catch e => return { state with status := e.toString }
   | "/reload" =>
     agent.reloadResources none false
+    work.resetExtensionStatuses
     let resources ← resourcesFor agent state.cwd
     let config ← loadConfig resources.paths
-    return resourceDiagnostics (← loadExtensions agent { state with config, resources })
+    return resourceDiagnostics (← loadExtensions agent { state with config, resources, info := ← agent.sessionInfo })
   | "/trust" => return trustMenu state .management
   | _ =>
     let status := if commandTable.any (·.id == cmd) then cmd ++ " is unavailable"
@@ -348,9 +355,9 @@ private def command (agent : Agent) (work : Work) (stdout : IO.FS.Stream) (state
 private def submitInput (agent : Agent) (work : Work) (state : State) (text : String)
     (followUp : Bool := false) : IO State := do
   let status ← IO.mkRef state.status
-  let statuses ← IO.mkRef state.extensionStatuses
+  let statuses ← work.extensionStatuses.get
   let setStatus (key : String) (value : Option String) : IO Unit :=
-    statuses.modify fun entries =>
+    statuses.atomically <| modify fun entries =>
       match value.map Renderer.styledLine, entries.findIdx? (·.1 == key) with
       | some text, some i => entries.set! i (key, text)
       | some text, none => entries.push (key, text)
@@ -358,7 +365,7 @@ private def submitInput (agent : Agent) (work : Work) (state : State) (text : St
   let prompt ← match Extension.findCommand state.extensionCommands text with
     | none => pure (some text)
     | some (command, args) => Extension.runCommand command args status.set setStatus
-  let state := { state with status := ← status.get, extensionStatuses := ← statuses.get }
+  let state := { state with status := ← status.get }
   let some prompt := prompt | return state
   if state.running then
     if state.compacting || state.cancelling then return state
@@ -381,12 +388,14 @@ private def useChoice (agent : Agent) (work : Work) (state : State) (kind : Over
   | .thinking => switchThinking agent state choice.id
   | .resume startup =>
     agent.resume choice.id
+    work.resetExtensionStatuses
     updateSession agent { state with status := "Resumed session" } startup
   | .tree =>
     agent.navigate choice.id
     updateSession agent state
   | .fork =>
     let prompt ← agent.fork choice.id
+    work.resetExtensionStatuses
     updateSession agent { state with editor := state.editor.clear.insert prompt, status := "Forked to new session" }
   | .settings =>
     if choice.id == "theme" then
@@ -629,6 +638,10 @@ private def runScreen (agent : Agent) (initial : State) (work : Work)
               state := { state with running := true, status := "" }
           else agent.clearPending
       dirty := true
+    let statuses ← (← work.extensionStatuses.get).atomically get
+    if statuses != state.extensionStatuses then
+      state := { state with extensionStatuses := statuses }
+      dirty := true
     if dirty || (force && !state.extensions.isEmpty) then
       let renderers ← state.extensions.filterMapM fun extension =>
         extension.prepareEditor state.cwd refresh
@@ -661,7 +674,9 @@ def run (agent : Agent) (resume : Bool := false) (prompt : String := "")
   let config ← loadConfig resources.paths initialTheme
   for warning in resources.warnings ++ config.warnings do IO.eprintln (Renderer.plain warning)
   let transcript := Transcript.ofMessages (← agent.messages)
-  let work : Work := { queue := ← Std.Mutex.new #[], cancelled := ← Std.Mutex.new false, task := ← IO.mkRef none }
+  let work : Work := {
+    queue := ← Std.Mutex.new #[], cancelled := ← Std.Mutex.new false, task := ← IO.mkRef none
+    extensionStatuses := ← IO.mkRef (← Std.Mutex.new #[]) }
   let withWork (action : IO.FS.Stream → (Bool → IO Unit) → IO (UInt32 × State)) :=
     Input.withScreen fun stdout keyboard =>
       try action stdout keyboard

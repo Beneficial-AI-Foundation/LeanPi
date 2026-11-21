@@ -137,10 +137,9 @@ def capture_bar(cli, project, env, width, quit_key="/quit\r", statuses=False):
         return (above, below), colors
 
 
-def install_status_fixture(agent):
-    directory = agent / "extensions"
-    directory.mkdir()
-    (directory / "powerline-fixture.ts").write_text('''export default function (pi) {
+def write_status_fixture(agent):
+    path = agent / "powerline-fixture.ts"
+    path.write_text('''export default function (pi) {
   pi.registerCommand("example", {
     handler: async (_args, ctx) => {
       ctx.ui.setStatus("example-status", "Example status · ");
@@ -150,6 +149,7 @@ def install_status_fixture(agent):
   });
 }
 ''')
+    return path
 
 
 def check_commands(project, env, settings_path, config):
@@ -184,6 +184,87 @@ def check_commands(project, env, settings_path, config):
         assert "dir project" in screen and "local-compat/wire-fixture" not in screen, screen
     assert json.loads(settings_path.read_text()) == {
         **config, "powerline": {**config["powerline"], "preset": "minimal", "placement": "above"}}
+
+
+def check_placement_preserves_preset(project, env, settings_path, config):
+    settings_path.write_text(json.dumps(config))
+    with terminal(rpc["LEAN"], project, env) as tty:
+        tty.wait("think:off")
+        newer = {**config, "powerline": "nerd"}
+        settings_path.write_text(json.dumps(newer))
+        tty.send("/powerline placement below\r")
+        tty.wait("Powerline placement set to: below")
+        saved = json.loads(settings_path.read_text())
+        assert saved == {**newer, "powerline": {"preset": "nerd", "placement": "below"}}, saved
+
+
+def check_reload_refreshes_usage(project, env, settings_path, config):
+    settings_path.write_text(json.dumps({**config, "packages": []}))
+    with terminal(rpc["LEAN"], project, env, width=200) as tty:
+        tty.wait("local-compat/wire-fixture")
+        tty.send(prompt + "\r")
+        tty.wait(lambda: "1240 tokens" in tty.capture() and "Working · Esc to abort" not in tty.capture())
+        settings_path.write_text(json.dumps({**config, "compaction": {"enabled": False}}))
+        tty.send("/reload\r")
+        screen = tty.wait("Configuration reloaded")
+        assert "◫ 1.2k/128k (1.0%) | cache in: 200 | $0.02" in screen, screen
+
+
+def check_session_status_reset(project, env, settings_path, config):
+    settings_path.write_text(json.dumps(config))
+    with terminal(fixture, project, env, width=200) as tty:
+        tty.wait("think:off")
+        tty.send("/example notice\r")
+        tty.wait(notification)
+        tty.send("/tree\r")
+        tty.wait("Session tree")
+        tty.send("\r")
+        assert notification in tty.wait(lambda: "Session tree" not in tty.capture())
+        for command, message in (("/new", "Started a new session"), ("/reload", "Configuration reloaded")):
+            tty.send(command + "\r")
+            screen = tty.wait(message)
+            assert not any(marker in screen for marker in ("Example status", "Secondary fixture", notification)), screen
+            if command == "/new":
+                tty.send("/example notice\r")
+                tty.wait(notification)
+
+
+def check_background_status(project, env, settings_path, config):
+    settings_path.write_text(json.dumps(config))
+    signals = settings_path.parent / "status-fixture"
+    current, stale = signals / "current", signals / "stale"
+    current.mkdir(parents=True)
+    stale.mkdir()
+
+    def delivered(path):
+        deadline = time.monotonic() + 6
+        while not path.exists():
+            assert time.monotonic() < deadline, f"Missing status fixture receipt {path.name}"
+            time.sleep(0.02)
+
+    with terminal(fixture, project, {**env, "LEANPI_STATUS_FIXTURE_DIR": str(signals)}, width=200) as tty:
+        tty.wait("think:off")
+        tty.send("/example background current\r")
+        tty.wait("Extension received background current")
+        (current / "publish").touch()
+        tty.wait("Deferred fixture current")
+        (current / "clear").touch()
+        tty.wait(lambda: "Deferred fixture current" not in tty.capture())
+
+        tty.send("/example background stale\r")
+        tty.wait("Extension received background stale")
+        tty.send("/new\r")
+        tty.wait("Started a new session")
+        (stale / "publish").touch()
+        delivered(stale / "published")
+        tty.send("/name\r")
+        assert "Deferred fixture stale" not in tty.wait("Session has no name")
+        tty.send("/example notice\r")
+        tty.wait("Example status")
+        (stale / "clear").touch()
+        delivered(stale / "cleared")
+        tty.send("/name\r")
+        assert "Example status" in tty.wait("Session has no name")
 
 
 def main(oracle):
@@ -240,12 +321,17 @@ def main(oracle):
             "example-secondary": {"statusKey": "example-secondary", "prefix": "side", "position": "secondary"}}
         settings_path.write_text(json.dumps(config))
         if pi:
-            install_status_fixture(agent)
+            pi = [*pi, "--extension", str(write_status_fixture(agent))]
         with_status = full + " | status · Example status | Example status | side · Secondary fixture"
         compare(200, ([" " + notification, with_status], []), statuses=True)
         print("Powerline rows, overflow, statuses and model/path colours passed")
         check_commands(project, env, settings_path, config)
         print("Powerline package filters, status rows, placement, toggle and preset persistence passed")
+        check_placement_preserves_preset(project, env, settings_path, config)
+        check_reload_refreshes_usage(project, env, settings_path, config)
+        check_session_status_reset(project, env, settings_path, config)
+        check_background_status(project, env, settings_path, config)
+        print("Powerline review regressions passed for locked preset preservation, reload usage, and status lifetime")
 
 
 if __name__ == "__main__":
