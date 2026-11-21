@@ -135,6 +135,13 @@ def exportHtml (live : LiveSession) (output : Option String) : IO Json := do
   let path ← if path == "~" || path.startsWith "~/" then
     Tools.resolvePath "" path
     else pure (FilePath.mk path)
+  -- Pi writes the destination unchecked; refuse to clobber the transcript itself or a non-file.
+  if ← path.pathExists then
+    let real ← IO.FS.realPath path
+    if real == (← IO.FS.realPath sessionFile) then
+      throw (IO.userError "Refusing to overwrite the session file with its HTML export")
+    unless (← real.metadata).type == .file do
+      throw (IO.userError s!"Export destination is not a regular file: {path}")
   let history ← IO.ofExcept (Session.projected live.saved true)
   let name := nameOf live.saved
   let title := escape (if name.isEmpty then "Pi session" else name)

@@ -236,6 +236,11 @@ def check_rpc_commands(root, project, env):
         assert rpc.call("get_tree")["leafId"] == leaf
         exported = Path(rpc.call("export_html", outputPath=str(root / "test.html"))["path"])
         assert "retry fixture" in exported.read_text()
+        alias = root / "session-alias.html"
+        alias.symlink_to(state["sessionFile"])
+        before = Path(state["sessionFile"]).read_bytes()
+        assert rpc.call("export_html", success=False, outputPath=str(alias)) is None
+        assert Path(state["sessionFile"]).read_bytes() == before
         compact = rpc.send("compact", customInstructions="retry summaries")
         events = rpc.until(lambda e: e.get("id") == compact and e["type"] == "response")
         assert [e["type"] for e in events] == [
