@@ -31,9 +31,12 @@ extern_lib libleanpishim pkg := do
   let frontmatter ← frontmatter.o.fetch
   buildStaticLib (pkg.staticLibDir / nameToStaticLib "leanpishim") #[o, tui, frontmatter]
 
+-- Lean 4.36's bundled linker cannot read the macOS 27 SDK stubs ("unknown target arm64e.x1"), so link against the macOS 26 SDK.
+private def sdk26 : String := "/Library/Developer/CommandLineTools/SDKs/MacOSX26.sdk"
+
 private def curlLinkArgs : Array String :=
-  #["-L/Library/Developer/CommandLineTools/SDKs/MacOSX26.5.sdk/usr/lib", "-lcurl",
-    "-F/Library/Developer/CommandLineTools/SDKs/MacOSX26.5.sdk/System/Library/Frameworks", "-framework", "CoreFoundation"]
+  #["-L" ++ sdk26 ++ "/usr/lib", "-lcurl",
+    "-F" ++ sdk26 ++ "/System/Library/Frameworks", "-framework", "CoreFoundation"]
 
 @[default_target]
 lean_exe leanpi where
