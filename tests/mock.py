@@ -138,7 +138,8 @@ class Mock(http.server.BaseHTTPRequestHandler):
                 assert any(t["function"]["name"] == "fixture_echo" for t in body["tools"])
                 if messages[-1]["role"] == "tool":
                     content = messages[-1]["content"]
-                    assert ("blocked by extension" if blocked else "extension tool ran") in content, content
+                    expected = "blocked by extension" if blocked else "extension tool ran"
+                    assert expected in content or "tool_call failed" in content, content
                     assert "after extension tool" in content, content
                     deltas, reason = [{"content": "Extension fixture passed"}], "stop"
                 else:

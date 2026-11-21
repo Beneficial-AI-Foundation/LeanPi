@@ -262,7 +262,7 @@ private def throwingExtension (mode : String) : Extension := {
   input := fun text =>
     if mode == "agent" then throw (IO.userError "input fixture error") else pure text
   toolCall := fun _ =>
-    if mode == "agent" then throw (IO.userError "tool call fixture error") else pure none
+    if mode == "guard" then throw (IO.userError "tool call fixture error") else pure none
   toolResult := fun _ _ =>
     if mode == "agent" then throw (IO.userError "tool result fixture error") else pure none
   agentEnd := fun _ => do

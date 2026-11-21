@@ -26,8 +26,20 @@ def check_throwing_agent_hooks(project, env):
     assert [event["type"] for event in events if event["type"] in ("agent_end", "agent_settled")] == [
         "agent_end", "agent_settled",
     ]
-    for hook in ["input", "tool_call", "tool_result", "agent_end"]:
+    for hook in ["input", "tool_result", "agent_end"]:
         assert f"throwing fixture {hook}".encode() in result.stderr, result.stderr
+
+
+def check_throwing_guard(project, env):
+    # S29: like Pi, a tool_call guard that throws blocks the tool.
+    args = ["--mode", "json", *rpc_tests["MODEL"], "--no-session", "/example allow"]
+    result = subprocess.run([*FIXTURE, *args], cwd=project, env={**env, "LEANPI_THROWING_EXTENSION": "guard"},
+                            capture_output=True, timeout=15)
+    assert result.returncode == 0, result.stderr
+    tool = next(e for e in rpc_tests["records"](result.stdout) if e["type"] == "tool_execution_end")
+    texts = [c["text"] for c in tool["result"]["content"]]
+    assert tool["isError"] and "extension tool ran" not in texts, tool
+    assert any("tool call fixture error" in text for text in texts), tool
 
 
 def check_throwing_switch_hook(root, project, env):
@@ -90,5 +102,6 @@ if __name__ == "__main__":
             "startup", "reload", "agent_end",
         ]
         check_throwing_agent_hooks(project, env)
+        check_throwing_guard(project, env)
         check_throwing_switch_hook(root, project, env)
         print("Compiled extension commands, tools and hooks passed in print, JSON, RPC and the TUI")

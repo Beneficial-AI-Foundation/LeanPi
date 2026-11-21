@@ -89,8 +89,10 @@ def rewrite (extensions : Array Extension) (text : String) : IO String :=
 
 def beforeToolCall (extensions : Array Extension) (call : ToolCall) : IO (Option String) := do
   for extension in extensions do
-    if let some reason ← runHook extension "tool_call" none (extension.toolCall call) then
-      return some reason
+    -- Like Pi, a guard that fails blocks the call instead of allowing it.
+    let reason ← try extension.toolCall call catch error =>
+      pure (some s!"Extension {extension.name} tool_call failed: {error}")
+    if let some reason := reason then return some reason
   return none
 
 def afterToolCall (extensions : Array Extension) (call : ToolCall) (result : ToolResultMessage) :
