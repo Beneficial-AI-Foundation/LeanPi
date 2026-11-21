@@ -30,13 +30,17 @@ private def prompts (args : List String) : IO (List (String × Array ImageConten
   let first := if initial.isEmpty then [] else [(initial, images)]
   return first ++ (messages.drop 1).map (·, #[])
 
-def run (opts : AgentPrint.Args) : IO UInt32 := do
-  let rt ← Rpc.Runtime.openSession opts (← output)
+def run (opts : AgentPrint.Args) (extensions : Array Extension := #[]) : IO UInt32 := do
+  let rt ← Rpc.Runtime.openSession opts (← output) extensions
   rt.emit (← rt.snapshot).saved.header
   Terminal.withKeys (fun key => do
     if key == .escape || key == .control 3 then rt.abort) do
-    for (prompt, images) in ← prompts opts.text do
+    for (text, images) in ← prompts opts.text do
       if ← rt.interrupted then break
+      let prompt ← match rt.command text with
+        | none => pure (some text)
+        | some (command, args) => Extension.runCommand command args rt.showExtensionMessage
+      let some prompt := prompt | continue
       rt.preflight
       rt.busy.set true
       rt.submit (← rt.userMessage prompt images)

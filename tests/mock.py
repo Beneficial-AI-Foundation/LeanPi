@@ -133,6 +133,19 @@ class Mock(http.server.BaseHTTPRequestHandler):
             elif last_user in ("slow fixture", "hold session fixture"):
                 time.sleep(1 if last_user == "hold session fixture" else 0.35)
                 deltas, reason = [{"content": "Finished fixture"}], "stop"
+            elif last_user in ("extension allow", "extension block"):
+                blocked = last_user.endswith("block")
+                assert any(t["function"]["name"] == "fixture_echo" for t in body["tools"])
+                if messages[-1]["role"] == "tool":
+                    content = messages[-1]["content"]
+                    assert ("blocked by extension" if blocked else "extension tool ran") in content, content
+                    assert "after extension tool" in content, content
+                    deltas, reason = [{"content": "Extension fixture passed"}], "stop"
+                else:
+                    deltas = [{"tool_calls": [{"index": 0, "id": "ext-1", "type": "function",
+                                               "function": {"name": "fixture_echo",
+                                                            "arguments": json.dumps({"block": blocked})}}]}]
+                    reason = "tool_calls"
             elif last_user != "check compatibility":
                 deltas, reason = [{"content": "Finished fixture"}], "stop"
             elif len(messages) == 2:
@@ -349,14 +362,14 @@ def read_until(master, expected):
 
 
 @contextmanager
-def interactive_terminal(args, cwd, env, columns=112):
+def interactive_terminal(args, cwd, env, columns=112, cli=None):
     Terminal = runpy.run_path("tests/tui.py")["Terminal"]
     master, slave = pty.openpty()
     try:
         tty = Terminal(master, slave)
         tty.resize(columns, 36)
         initial = termios.tcgetattr(slave)
-        with subprocess.Popen([BIN / "leanpi", *args], cwd=cwd, env=env, stdin=slave, stdout=slave, stderr=slave) as child:
+        with subprocess.Popen([*(cli or [BIN / "leanpi"]), *args], cwd=cwd, env=env, stdin=slave, stdout=slave, stderr=slave) as child:
             try:
                 yield tty
                 tty.send("/quit\r")

@@ -99,15 +99,20 @@ private def handle (rt : Runtime) (jobs : Jobs) (cmd : Command) : IO (Option Jso
     let images ← raw.mapM fun
       | .image value => pure value
       | _ => throw (IO.userError "Invalid image")
-    let user ← rt.userMessage text images
     rt.lifecycle.atomically do
       if cmd.kind != "prompt" then
-        return some (← queuePrompt rt (cmd.kind == "follow_up") user)
+        return some (← queuePrompt rt (cmd.kind == "follow_up") (← rt.userMessage text images))
       if ← rt.compacting.get then
         throw (IO.userError "Cannot submit a prompt while compaction is in progress. Wait for compaction to finish and retry.")
       let behavior : Option String ← cmd.readOptional "streamingBehavior"
       if behavior.any (!["steer", "followUp"].contains ·) then
         throw (IO.userError "Invalid streamingBehavior")
+      let mut prompt := text
+      if let some (command, args) := rt.command text then
+        let some submitted ← Extension.runCommand command args rt.showExtensionMessage |
+          return some (disposition "handled")
+        prompt := submitted
+      let user ← rt.userMessage prompt images
       if ← rt.busy.get then
         let some behavior := behavior | throw (IO.userError
           "Agent is already processing. Specify streamingBehavior ('steer' or 'followUp') to queue the message.")
@@ -240,7 +245,7 @@ private def handle (rt : Runtime) (jobs : Jobs) (cmd : Command) : IO (Option Jso
       let saved ← if live.saved.path == some path then Session.load path else pure saved
       let saved := if rt.opts.persist then saved else { saved with path := none }
       let selection : AgentPrint.Args := { resourceTrust := rt.opts.resourceTrust }
-      rt.reset (← remember (← loadLive selection rt.dir cwd rt.catalog saved))
+      rt.reset (← remember (← loadLive selection rt.dir cwd rt.catalog saved)) Extension.SessionStartReason.resume
       rt.sessionDir.set (path.parent.getD sessionDir)
     else
       let dir := if rt.opts.persist then some sessionDir else none
@@ -249,6 +254,7 @@ private def handle (rt : Runtime) (jobs : Jobs) (cmd : Command) : IO (Option Jso
       let selection : AgentPrint.Args := {
         model := some live.model.fullId, thinking := some live.thinking, resourceTrust := rt.opts.resourceTrust }
       rt.reset (← remember (← loadLive selection rt.dir live.cwd rt.catalog saved))
+        (if cmd.kind == "new_session" then Extension.SessionStartReason.new else .fork)
     return some (Json.mkObj (field "cancelled" false :: optional "text" selected))
   | "compact" =>
     let focus := (← cmd.readOptional "customInstructions").getD ""
@@ -292,14 +298,16 @@ private def handle (rt : Runtime) (jobs : Jobs) (cmd : Command) : IO (Option Jso
         field "sourceInfo" (resources.paths.sourceInfo[path]?.map Resources.SourceInfo.toJson |>.getD .null)]
     let templates := resources.templates.map fun t => describe "prompt" t.name t.description t.path
     let skills := resources.skills.map fun s => describe "skill" ("skill:" ++ s.name) s.description s.path
-    return some (object "commands" (toJson (templates ++ skills)))
+    let commands := (Extension.commandsFor rt.extensions).map fun cmd =>
+      Json.mkObj [field "name" cmd.name, field "description" cmd.description, field "source" "extension"]
+    return some (object "commands" (toJson (commands ++ templates ++ skills)))
   | _ => throw (IO.userError s!"Unknown command: {cmd.kind}")
 
 @[extern "leanpi_rpc_read_stdin"] private opaque readStdin : Unit → IO (Option ByteArray)
 
-def run (opts : AgentPrint.Args) : IO UInt32 := Terminal.withSignals do
+def run (opts : AgentPrint.Args) (extensions : Array Extension := #[]) : IO UInt32 := Terminal.withSignals do
   if opts.text.any (·.startsWith "@") then throw (IO.userError "RPC mode does not support @file arguments")
-  let rt ← Runtime.openSession opts (← JsonMode.output)
+  let rt ← Runtime.openSession opts (← JsonMode.output) extensions
   let jobs : Jobs := { active := ← IO.mkRef none, shells := ← IO.mkRef #[] }
   let process (bytes : ByteArray) : IO Unit := do
     let line := String.fromUTF8Lossy bytes

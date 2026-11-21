@@ -140,6 +140,14 @@ private def needsTrust (cwd : FilePath) : IO Bool := do
     current := path.parent.filter (· != path)
   return false
 
+/-- Package updates consult saved project trust unless the caller explicitly overrides it. -/
+def packageTrust (dir cwd : FilePath) (override : Option Bool) (updating : Bool) : IO (Option Bool) := do
+  if override.isSome then return override
+  let saved ← storedTrust dir cwd
+  if updating then return some (saved.getD false)
+  if saved.isSome || (← needsTrust cwd) then return saved
+  return some true
+
 private def modifier (name : String) : Bool := name.startsWith "+" || name.startsWith "-"
 
 private def applyTools (base entries : Array String) : Array String := Id.run do
