@@ -301,7 +301,7 @@ private def listPackages (dir cwd : FilePath) (home : Option FilePath) (settings
                 Resources.packageRoot base cwd home source legacy.join
               else pure resolved
             | _, _ => pure resolved
-          if let some (_, path) := resolved then
+          if let some (identity, path) := resolved then
             if ← path.pathExists then
               IO.println s!"    {path}"
               for (kind, files) in loaded do
@@ -309,10 +309,13 @@ private def listPackages (dir cwd : FilePath) (home : Option FilePath) (settings
                   if catalog.paths.sourceInfo[resource]?.any (fun info =>
                       info.baseDir == some path && info.scope == scope && info.source == raw) then
                     IO.println s!"    {kind}: {Resources.relative path resource}"
-              for extension in ← Resources.packageExtensions path home entry do
+            let compiled := identity == PackageSource.powerline
+            if !compiled || catalog.paths.compiledPackages.contains identity then
+              for extension in ← Resources.packageExtensions path home entry none identity do
                 let name := if extension == path then extension.fileName.getD extension.toString
                   else Resources.relative path extension
-                IO.println s!"    extensions: {name} (not supported by LeanPi)"
+                let support := if compiled then "compiled into LeanPi" else "not supported by LeanPi"
+                IO.println s!"    extensions: {name} ({support})"
   unless printed do IO.println "No packages installed."
 
 private def versionNumber (value : String) : Option Nat :=

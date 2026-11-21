@@ -101,6 +101,7 @@ def providerAgent (opts : AgentPrint.Args) (extensions : Array Extension := #[])
     return live
   return {
     commands := Extension.commandsFor extensions
+    extensions
     models := do
       let model := (← current.get).model
       let candidates := if catalog.models.any (·.fullId == model.fullId) then catalog.models else catalog.models.push model
@@ -119,10 +120,29 @@ def providerAgent (opts : AgentPrint.Args) (extensions : Array Extension := #[])
       let projected ← IO.ofExcept (Session.projected live.saved)
       let tools := Extension.declarations extensions live.settings.tools
       let parts ← Prompt.sections dir live.cwd tools live.settings.projectTrusted live.resources.skills
+      let powerline := live.resources.paths.compiledPackages.contains Powerline.package
+      let subscription ← if powerline && live.model.api == "openai-codex-responses" then do
+          let provider := if (← IO.getEnv "LEANPI_TEST_PORT").isSome && (← OAuth.testPort).isNone then
+            "leanpi-test" else live.model.provider
+          pure (match ← Auth.read provider with | some (.oauth _) => true | _ => false)
+        else pure false
+      let system := Prompt.render parts
+      let contextTokens := contextSize live.saved system projected
+      let tail := (Session.activeEntries live.saved).reverse.takeWhile (fun e => str e "type" != "compaction")
+      let contextApproximate := powerline && projected.any (fun (_, message) =>
+        match message with | .compactionSummary _ => true | _ => false) &&
+        !projected.any (fun (entry, message) => match message with
+          | .assistant reply => replay reply && reply.usage.contextTokens > 0 && tail.contains entry
+          | _ => false)
       return {
         id := str live.saved.header "id", name := nameOf live.saved, cwd := some live.cwd
         model := live.model.fullId, thinking := live.thinking, contextWindow := some live.model.contextWindow
-        contextTokens := some (contextSize live.saved (Prompt.render parts) projected) }
+        modelId := live.model.id, modelName := live.model.name, provider := live.model.provider
+        reasoning := live.model.reasoning, subscription
+        autoCompact := (compactionSettings live.settings live.model).enabled
+        contextTokens := some contextTokens
+        editorContextTokens := if powerline && projected.isEmpty then some 0 else none
+        contextApproximate }
     messages := do
       return (← IO.ofExcept (Session.projected (← current.get).saved true)).map Prod.snd
     resources := some do return (← current.get).resources

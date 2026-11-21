@@ -239,7 +239,9 @@ private def extensionFixture : Extension := {
     name := "example", description := "Show a message or submit a fixture prompt"
     run := fun args ctx => do
       ctx.showMessage ("Extension received " ++ args)
-      unless args == "notice" do ctx.submitPrompt ("raw " ++ args) }]
+      if args == "notice" then ctx.setStatus "example-status" (some "Example status · ")
+      else if args == "clear" then ctx.setStatus "example-status" none
+      else ctx.submitPrompt ("raw " ++ args) }]
   sessionStart := fun event => do
     if let some path ← IO.getEnv "LEANPI_EXTENSION_TRACE" then
       IO.FS.withFile path .append fun file => file.putStrLn

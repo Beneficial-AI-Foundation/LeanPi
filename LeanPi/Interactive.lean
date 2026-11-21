@@ -3,6 +3,7 @@ import LeanPi.OAuth
 import LeanPi.Templates
 import LeanPi.Tui.Input
 import LeanPi.Tui.Completion
+import LeanPi.Extensions
 import Std.Sync.Mutex
 
 namespace LeanPi.Interactive
@@ -12,10 +13,18 @@ structure SessionInfo where
   id : String := ""
   name : String := ""
   model : String := ""
+  modelId : String := ""
+  modelName : String := ""
+  provider : String := ""
+  reasoning : Bool := false
   thinking : String := ""
   cwd : Option System.FilePath := none
   contextWindow : Option Nat := none
   contextTokens : Option Nat := none
+  editorContextTokens : Option Nat := none
+  contextApproximate : Bool := false
+  autoCompact : Bool := true
+  subscription : Bool := false
   deriving Inhabited
 
 inductive Event where
@@ -28,6 +37,7 @@ messages, completed messages and tool results in order, then returns. The cancel
 predicate is already set when the UI calls abort. Session operations run while idle. -/
 structure Agent where
   commands : Array Extension.Command := #[]
+  extensions : Array Extension := #[]
   submit : String → (Event → IO Unit) → BaseIO Bool → IO Unit
   models : IO (Array String)
   switchModel : String → IO Unit
@@ -109,6 +119,8 @@ private structure State where
   login : Bool := false
   initialPrompt : String := ""
   extensionCommands : Array Extension.Command := #[]
+  extensions : Array Extension := #[]
+  extensionStatuses : Array (String × String) := #[]
 
 private def push (queue : Std.Mutex (Array Pending)) (event : Pending) : BaseIO Unit :=
   queue.atomically (modify (·.push event))
@@ -179,6 +191,12 @@ private def resourcesFor (agent : Agent) (cwd : System.FilePath) (trust : Option
     let dir ← Settings.agentDir
     Templates.discover dir cwd (← Settings.load dir cwd trust))
 
+private def loadExtensions (agent : Agent) (state : State) : IO State := do
+  let extensions := agent.extensions ++ (← Extensions.forEditor state.resources.paths)
+  let extensionCommands := agent.commands ++ (Extension.commandsFor extensions).filter (fun command =>
+    !agent.commands.any (·.name == command.name))
+  return { state with extensions, extensionCommands }
+
 private def trustMenu (state : State) (mode : TrustMenu) : State :=
   showMenu state (.trust mode) "Trust project folder to load its Pi resources?" #[
     { id := "yes", label := "Trust" },
@@ -226,6 +244,7 @@ private def updateSession (agent : Agent) (state : State) (startup : Bool := fal
   let updated := { state with
     info, cwd, resources, config
     transcript := Transcript.ofMessages (← agent.messages), scroll := 0 }
+  let updated ← if cwd == state.cwd then pure updated else loadExtensions agent updated
   return if resources.paths.askToTrust then trustMenu updated (if startup then .startup else .question) else updated
 
 private def sessionLines (state : State) : Array String :=
@@ -319,7 +338,7 @@ private def command (agent : Agent) (work : Work) (stdout : IO.FS.Stream) (state
     agent.reloadResources none false
     let resources ← resourcesFor agent state.cwd
     let config ← loadConfig resources.paths
-    return resourceDiagnostics { state with config, resources }
+    return resourceDiagnostics (← loadExtensions agent { state with config, resources })
   | "/trust" => return trustMenu state .management
   | _ =>
     let status := if commandTable.any (·.id == cmd) then cmd ++ " is unavailable"
@@ -329,10 +348,17 @@ private def command (agent : Agent) (work : Work) (stdout : IO.FS.Stream) (state
 private def submitInput (agent : Agent) (work : Work) (state : State) (text : String)
     (followUp : Bool := false) : IO State := do
   let status ← IO.mkRef state.status
+  let statuses ← IO.mkRef state.extensionStatuses
+  let setStatus (key : String) (value : Option String) : IO Unit :=
+    statuses.modify fun entries =>
+      match value.map Renderer.styledLine, entries.findIdx? (·.1 == key) with
+      | some text, some i => entries.set! i (key, text)
+      | some text, none => entries.push (key, text)
+      | none, _ => entries.filter (·.1 != key)
   let prompt ← match Extension.findCommand state.extensionCommands text with
     | none => pure (some text)
-    | some (command, args) => Extension.runCommand command args status.set
-  let state := { state with status := ← status.get }
+    | some (command, args) => Extension.runCommand command args status.set setStatus
+  let state := { state with status := ← status.get, extensionStatuses := ← statuses.get }
   let some prompt := prompt | return state
   if state.running then
     if state.compacting || state.cancelling then return state
@@ -385,7 +411,8 @@ private def useChoice (agent : Agent) (work : Work) (state : State) (kind : Over
     agent.reloadResources (some trusted) (mode == .startup)
     let resources ← resourcesFor agent state.cwd (some trusted)
     let config ← loadConfig resources.paths
-    let updated := resourceDiagnostics { state with config, resources, info := ← agent.sessionInfo, initialPrompt := "" }
+    let updated ← loadExtensions agent { state with config, resources, info := ← agent.sessionInfo, initialPrompt := "" }
+    let updated := resourceDiagnostics updated
     let updated := { updated with status := if trusted then "Project resources loaded" else "Project resources disabled" }
     if state.initialPrompt.isEmpty then return updated
     submitInput agent work updated state.initialPrompt
@@ -508,25 +535,45 @@ private def handleKey (agent : Agent) (work : Work)
   if editor.text == state.editor.text && editor.cursor == state.editor.cursor then return { state with editor }
   refreshCompletion { state with editor }
 
-private def render (state : State) : Renderer.Frame :=
+private def editorSnapshot (state : State) : Extension.EditorSnapshot :=
+  let info := state.info
+  let (usage, latest) := state.transcript.editorUsage
+  { modelId := info.modelId, modelName := info.modelName, provider := info.provider
+    reasoning := info.reasoning, thinking := info.thinking, cwd := state.cwd
+    sessionId := info.id, sessionName := info.name, usage
+    contextTokens := if state.running && latest.isSome then latest else info.editorContextTokens.or (info.contextTokens.or latest)
+    contextWindow := info.contextWindow.getD 0, contextApproximate := info.contextApproximate && !(state.running && latest.isSome)
+    autoCompact := info.autoCompact, subscription := info.subscription, running := state.running
+    statuses := state.extensionStatuses, columns := state.columns, palette := state.config.palette }
+
+private def editorRows (state : State) (renderers : Array Extension.EditorRenderer) :
+    Option Extension.EditorRows :=
+  if renderers.isEmpty then none else
+    let snapshot := editorSnapshot state
+    some (renderers.foldl (init := ({} : Extension.EditorRows)) fun rows render =>
+      let more := render snapshot
+      { above := rows.above ++ more.above, below := rows.below ++ more.below })
+
+private def render (state : State) (editorRows : Option Extension.EditorRows) : Renderer.Frame :=
   let config := state.config
   let menuLimit := min 9 (state.rows / 3)
   let overlays := if let some overlay := state.overlay then overlay.menu.lines config.palette menuLimit
     else if let some completion := state.completion then completion.menu.lines config.palette menuLimit false
     else #[]
   let status := if state.status.isEmpty && state.running then "Working · Esc to abort" else state.status
-  let (tokens, cost, latest) := state.transcript.used
-  let context := if let some window := state.info.contextWindow then
-      if window > 0 then s!"{state.info.contextTokens.getD latest * 100 / window}%" else "—"
-    else "—"
-  let thinking := if state.info.thinking.isEmpty then "" else " · thinking " ++ state.info.thinking
-  let footer := #[
-    Renderer.plain (state.cwd.toString ++ (if state.info.name.isEmpty then "" else " · " ++ state.info.name)),
-    Renderer.plain s!"{state.info.model} · {tokens} tokens · ${cost} · context {context}{thinking}"]
+  let footer := if editorRows.isNone then
+      let (tokens, cost, latest) := state.transcript.used
+      let context := if let some window := state.info.contextWindow then
+          if window > 0 then s!"{state.info.contextTokens.getD latest * 100 / window}%" else "—"
+        else "—"
+      let thinking := if state.info.thinking.isEmpty then "" else " · thinking " ++ state.info.thinking
+      #[Renderer.plain (state.cwd.toString ++ (if state.info.name.isEmpty then "" else " · " ++ state.info.name)),
+        Renderer.plain s!"{state.info.model} · {tokens} tokens · ${cost} · context {context}{thinking}"]
+    else #[]
   frame {
     theme := config.palette, columns := state.columns, rows := state.rows, editor := state.editor,
     chat := state.transcript.lines config.palette state.columns state.expanded config.hideThinking,
-    scroll := state.scroll, overlays, status := Renderer.plain status, footer
+    scroll := state.scroll, overlays, status := Renderer.plain status, footer, editorRows
   }
 
 private def runScreen (agent : Agent) (initial : State) (work : Work)
@@ -534,6 +581,7 @@ private def runScreen (agent : Agent) (initial : State) (work : Work)
   let mut state := initial
   let mut input : Input.State := .normal
   let mut previous := none
+  let mut previousRows := none
   let mut watched : Option (System.FilePath × IO.FS.SystemTime) := none
   let started ← IO.monoMsNow
   let mut lastSize := started
@@ -566,10 +614,14 @@ private def runScreen (agent : Agent) (initial : State) (work : Work)
       let events ← get
       set (#[] : Array Pending)
       pure events
+    let mut refresh := false
     unless events.isEmpty do
       for value in events do
         state := event state value
+        if let .event (.agent (.toolExecutionEnd call _)) := value then
+          if ["write", "edit"].contains call.name then refresh := true
         if let .finished error := value then
+          refresh := true
           state := { state with info := ← (try agent.sessionInfo catch _ => pure state.info) }
           if error.isNone && !(← work.cancelled.atomically get) then
             if let some prompt ← agent.nextPrompt then
@@ -577,10 +629,15 @@ private def runScreen (agent : Agent) (initial : State) (work : Work)
               state := { state with running := true, status := "" }
           else agent.clearPending
       dirty := true
-    if dirty then
-      let current := render state
-      Input.write stdout (Renderer.diff previous current)
-      previous := some current
+    if dirty || (force && !state.extensions.isEmpty) then
+      let renderers ← state.extensions.filterMapM fun extension =>
+        extension.prepareEditor state.cwd refresh
+      let rows := editorRows state renderers
+      if dirty || rows != previousRows then
+        let current := render state rows
+        Input.write stdout (Renderer.diff previous current)
+        previous := some current
+        previousRows := rows
       dirty := false
     let (next, keys) ← Input.read input
     input := next
@@ -616,7 +673,7 @@ def run (agent : Agent) (resume : Bool := false) (prompt : String := "")
   let mut result ← withWork fun stdout keyboard => do
     let warnings := resources.warnings ++ config.warnings
     let status := (warnings[0]?.getD "").splitOn "\n" |>.head!
-    let state : State := { config, resources, cwd, info, transcript, status, extensionCommands := agent.commands }
+    let state ← loadExtensions agent { config, resources, cwd, info, transcript, status }
     let state ← if resume then pure (showMenu { state with editor := state.editor.insert prompt } (.resume true)
         "Resume session" (← agent.sessions))
       else if resources.paths.askToTrust then pure (trustMenu { state with initialPrompt := prompt } .startup)

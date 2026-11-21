@@ -186,6 +186,22 @@ private partial def expandGlob (dir : FilePath) (parts : List String) : IO (Arra
           paths := paths ++ (← expandGlob entry.path rest)
   return paths
 
+private def selectPackageFiles (path : FilePath) (home : Option FilePath) (key : String)
+    (filter : Json) (delta : Option Json) (paths : Array FilePath) : Array FilePath :=
+  let selected (file : FilePath) :=
+    match filter.getObjValAs? (Array String) key with
+    | .ok filters => !filters.isEmpty && enabled path home file filters
+    | .error _ => true
+  let deltaPatterns := delta.map (strings · key)
+  paths.filter fun file =>
+    let override := (deltaPatterns.getD #[]).foldl (fun decision pattern =>
+      let exact := pattern.startsWith "+" || pattern.startsWith "-"
+      let target := if modifier pattern then (pattern.drop 1).toString else pattern
+      if matchesPath path home file target exact then some (!pattern.startsWith "-" && !pattern.startsWith "!")
+      else decision) (none : Option Bool)
+    override.getD (deltaPatterns.isNone || (filter.getObjValAs? Bool "autoload").toOption != some false) &&
+      (override.isSome || selected file)
+
 private def packageFiles (path : FilePath) (home : Option FilePath) (kind : Kind) (filter : Json)
     (delta : Option Json) : IO (Array FilePath) := do
   let manifest ← try readJson (path / "package.json") catch _ => pure .null
@@ -205,23 +221,13 @@ private def packageFiles (path : FilePath) (home : Option FilePath) (kind : Kind
           let roots ← if wildcard entry then expandGlob path (entry.splitOn "/") else pure (resolve path home entry).toArray
           for root in roots do paths := paths ++ (← collectPath kind root home)
       pure (paths.filter fun file => enabled path home file (entries.filter modifier))
-  let selected (file : FilePath) :=
-    match filter.getObjValAs? (Array String) key with
-    | .ok filters => !filters.isEmpty && enabled path home file filters
-    | .error _ => true
-  let deltaPatterns := delta.map (strings · key)
-  return paths.filter fun file =>
-    let override := (deltaPatterns.getD #[]).foldl (fun decision pattern =>
-      let exact := pattern.startsWith "+" || pattern.startsWith "-"
-      let target := if modifier pattern then (pattern.drop 1).toString else pattern
-      if matchesPath path home file target exact then some (!pattern.startsWith "-" && !pattern.startsWith "!")
-      else decision) (none : Option Bool)
-    override.getD (deltaPatterns.isNone || (filter.getObjValAs? Bool "autoload").toOption != some false) &&
-      (override.isSome || selected file)
+  return selectPackageFiles path home key filter delta paths
 
 def packageExtensions (path : FilePath) (home : Option FilePath) (entry : Json)
-    (delta : Option Json := none) : IO (Array FilePath) := do
+    (delta : Option Json := none) (identity : String := "") : IO (Array FilePath) := do
   if ← file path then return if Kind.extensions.matches path.toString then #[path] else #[]
+  if identity == PackageSource.powerline && !(← path.pathExists) then
+    return selectPackageFiles path home "extensions" entry delta #[path / "index.ts"]
   packageFiles path home .extensions entry delta
 
 def packageRoot (base cwd : FilePath) (home : Option FilePath) (source : PackageSource.Source)
@@ -280,7 +286,8 @@ private def packages (dir project cwd : FilePath) (home : Option FilePath)
           let base := (sources.find? fun other => !pkg.user && other.user && other.identity == pkg.identity).getD pkg
           { base with delta := some pkg.filter }
         else pkg
-      if pkg.root.toString != "" && (← pkg.root.pathExists) then installed := installed.push pkg
+      if pkg.root.toString != "" && (pkg.identity == PackageSource.powerline || (← pkg.root.pathExists)) then
+        installed := installed.push pkg
       else skipped := true
   return (installed, skipped)
 
@@ -314,6 +321,7 @@ structure Paths where
   project : Json := Json.mkObj []
   askToTrust : Bool := false
   warnings : Array String := #[]
+  compiledPackages : Array String := #[]
   deriving Inhabited
 
 private def localPaths (kind : Kind) (base : FilePath) (home : Option FilePath) (settings : Json) :
@@ -374,8 +382,12 @@ def discover (dir cwd : FilePath) (settings : Settings.Config)
   let trusted := settings.projectTrusted
   let projectSettings := settings.project
   let (installed, skipped) ← if packagesEnabled then packages dir project cwd home global projectSettings else pure (#[], false)
-  let hasPackageExtensions ← installed.anyM fun pkg => do
-    return !(← packageExtensions pkg.root home pkg.filter pkg.delta).isEmpty
+  let mut hasPackageExtensions := false
+  let mut compiledPackages := #[]
+  for pkg in installed do
+    unless (← packageExtensions pkg.root home pkg.filter pkg.delta pkg.identity).isEmpty do
+      if pkg.identity == PackageSource.powerline then compiledPackages := compiledPackages.push pkg.identity
+      else hasPackageExtensions := true
   let mut warnings := #[]
   if skipped then
     warnings := warnings.push "Skipped unavailable packages. Run leanpi install <source> or leanpi update --extensions."
@@ -390,7 +402,7 @@ def discover (dir cwd : FilePath) (settings : Settings.Config)
   let info := (skills ++ prompts ++ themes).foldl (fun index item => index.insert item.path item)
     ({} : Std.HashMap FilePath SourceInfo)
   return {
-    dir, cwd, global, project := projectSettings, warnings, askToTrust := settings.askToTrust
+    dir, cwd, global, project := projectSettings, warnings, compiledPackages, askToTrust := settings.askToTrust
     skills := skills.map (·.path), prompts := prompts.map (·.path), themes := themes.map (·.path)
     sourceInfo := info }
 

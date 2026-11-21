@@ -5,8 +5,6 @@ namespace LeanPi.Tui
 open Lean System
 open Renderer (esc)
 
-abbrev Palette := Array (String × (String × String))
-
 private def hexDigit (c : Char) : Option Nat :=
   if c.isDigit then some (c.toNat - '0'.toNat)
   else if 'a' <= c.toLower && c.toLower <= 'f' then some (c.toLower.toNat - 'a'.toNat + 10)
@@ -79,6 +77,9 @@ private def rgbAnsi (rgb : Nat × Nat × Nat) : String × String :=
   let args := s!";2;{r};{g};{b}m"
   (esc ++ "38" ++ args, esc ++ "48" ++ args)
 
+def hexFg (color : String) : Option String :=
+  if color.startsWith "#" then (rgbHex color).map (fun rgb => (rgbAnsi rgb).1) else none
+
 private def resolveColor (vars : Json) (start : Json) : Except String (String × String) := do
   let mut value := start
   let mut visited := #[]
@@ -101,6 +102,24 @@ private def resolveColor (vars : Json) (start : Json) : Except String (String ×
 private def bundledColors (light : Bool) : Palette :=
   #[
     ("accent", "#a798d7", "#7459b4"), ("border", "#5fa8cc", "#3d8eb3"),
+    ("text", "#dee0e1", "#3b3f41"), ("borderAccent", "#a08ed5", "#8a72cb"),
+    ("borderMuted", "#768186", "#9aa2a7"), ("scrollbarTrack", "#484e52", "#e1e3e4"),
+    ("scrollbarThumb", "#97a0a5", "#96a0a4"), ("searchMatchText", "#9da5a9", "#677176"),
+    ("customMessageText", "#9da5a9", "#677176"), ("customMessageLabel", "#a798d7", "#7459b4"),
+    ("mdLink", "#69add0", "#2f7899"), ("mdLinkUrl", "#9da5a9", "#677176"),
+    ("mdCodeBlockBorder", "#9da5a9", "#677176"), ("mdQuoteBorder", "#9da5a9", "#677176"),
+    ("mdHr", "#9da5a9", "#677176"), ("mdListBullet", "#a798d7", "#7459b4"),
+    ("toolDiffAdded", "#68b78d", "#337e58"), ("toolDiffRemoved", "#ea7f81", "#c8253d"),
+    ("toolDiffContext", "#9da5a9", "#677176"), ("syntaxComment", "#9da5a9", "#677176"),
+    ("syntaxKeyword", "#69add0", "#2f7899"), ("syntaxFunction", "#cd9a22", "#8f6802"),
+    ("syntaxVariable", "#5db3ba", "#287a81"), ("syntaxString", "#de8d5a", "#a45417"),
+    ("syntaxNumber", "#68b78d", "#337e58"), ("syntaxType", "#a798d7", "#7459b4"),
+    ("syntaxOperator", "#9da5a9", "#677176"), ("syntaxPunctuation", "#9da5a9", "#677176"),
+    ("thinkingOff", "#6c767b", "#c2c8ca"), ("thinkingMinimal", "#68808d", "#b5c4cb"),
+    ("thinkingLow", "#5489a4", "#9fc2d5"), ("thinkingMedium", "#6185cc", "#a2b7e0"),
+    ("thinkingHigh", "#9776e5", "#b5a5e8"), ("thinkingXhigh", "#de54c1", "#e585cd"),
+    ("thinkingMax", "#fe5462", "#fe7479"), ("bashMode", "#5eb286", "#40976c"),
+    ("searchMatchBg", "#4e2f1b", "#ede3dd"), ("customMessageBg", "#3a3055", "#e6e4ee"),
     ("muted", "#9da5a9", "#677176"), ("dim", "#7e888e", "#879095"),
     ("error", "#ea7f81", "#c8253d"), ("warning", "#cd9a22", "#8f6802"),
     ("success", "#68b78d", "#337e58"), ("userMessageText", "#dee0e1", "#3b3f41"),

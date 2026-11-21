@@ -3,6 +3,8 @@ import LeanPi.Settings
 namespace LeanPi.PackageSource
 open Lean System
 
+def powerline : String := "npm:pi-powerline-footer"
+
 structure Git where
   repo : String
   path : String
