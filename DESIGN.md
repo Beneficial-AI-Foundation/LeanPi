@@ -24,6 +24,14 @@ Building on macOS requires libyaml for skill and prompt template frontmatter (`b
 - An I/O failure after truncation can leave a partial file when writing files, `settings.json`, or `trust.json` in place. Pi uses the same write strategy.
 - An external in-place restore of an open session file to an earlier record can go undetected.
 - Settings and trust locks have a 10-second stale threshold and receive no refresh. Pi can reclaim the lock if LeanPi stalls for more than 10 seconds between reading and writing.
+- `export_html` refuses the session file and symlinks to it, but not a hard link to it or a path swapped just before the write. Pi checks neither.
+
+## Not yet at parity
+
+- TypeScript and JavaScript extensions do not run. LeanPi loads the skills, prompts and themes that packages provide, and `leanpi list` flags the extension code. Port the ones you need as Lean extensions in `LeanPi/Extensions.lean`.
+- Configured packages that are missing at startup are skipped with a warning, not installed. Run `leanpi install` or `leanpi update --extensions`.
+- RPC and JSON: bash output is not stripped of control sequences, `export_html` writes a plain transcript, threshold compaction runs before a provider call but not after the response, the retry budget resets only when the prompt settles, `prompt` is acknowledged before preparation, and hook failures go to stderr instead of an `extension_error` record.
+- Packages: `file://` URLs are treated as git remotes rather than local paths, git URL identities keep query strings and reject a trailing slash, pnpm's symlinked installs are refused, and remote `.tgz` specs are read as local paths.
 
 ## Build order
 skeleton (curl link, stream, raw tty, print mode) -> agent loop + tools + sessions -> TUI -> OAuth login -> slash commands/model switching/compaction -> skills/templates/themes -> RPC/JSON -> extensions/package manager.
