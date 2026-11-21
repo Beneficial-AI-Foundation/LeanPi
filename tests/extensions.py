@@ -40,6 +40,7 @@ def check_throwing_guard(project, env):
     texts = [c["text"] for c in tool["result"]["content"]]
     assert tool["isError"] and "extension tool ran" not in texts, tool
     assert any("tool call fixture error" in text for text in texts), tool
+    assert "after extension tool" not in texts, tool  # S31: blocked calls skip tool_result hooks
 
 
 def check_throwing_switch_hook(root, project, env):

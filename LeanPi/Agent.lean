@@ -142,6 +142,7 @@ private def execute (config : Config) (call : ToolCall) (reason : StopReason)
     (emit : AgentEvent → IO Unit) (cancelled : BaseIO Bool) : IO ToolResultMessage := do
   emit (.toolExecutionStart call)
   let started ← IO.mkRef (none : Option Nat)
+  let blocked ← IO.mkRef false
   let (content, isError) ← try
     if reason == .length then
       throw (IO.userError s!"Tool call \"{call.name}\" was not executed: the response hit the output token limit, so its arguments may be truncated. Re-issue the tool call with complete arguments.")
@@ -149,6 +150,7 @@ private def execute (config : Config) (call : ToolCall) (reason : StopReason)
     unless config.request.tools.any (·.name == call.name) && call.«namespace».isNone do
       throw (IO.userError s!"Tool {call.name} not found")
     if let some reason ← Extension.beforeToolCall config.extensions call then
+      blocked.set true
       throw (IO.userError reason)
     Tools.checkAbort cancelled
     started.set (some (← IO.monoMsNow))
@@ -167,7 +169,8 @@ private def execute (config : Config) (call : ToolCall) (reason : StopReason)
     isError
     durationMs
     timestamp := ← nowMs }
-  let result ← Extension.afterToolCall config.extensions call result
+  -- Like Pi, a blocked call returns the guard's reason without running tool_result hooks.
+  let result ← if ← blocked.get then pure result else Extension.afterToolCall config.extensions call result
   emit (.toolExecutionEnd call result)
   return result
 

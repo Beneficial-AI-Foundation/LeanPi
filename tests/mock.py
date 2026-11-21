@@ -138,9 +138,10 @@ class Mock(http.server.BaseHTTPRequestHandler):
                 assert any(t["function"]["name"] == "fixture_echo" for t in body["tools"])
                 if messages[-1]["role"] == "tool":
                     content = messages[-1]["content"]
-                    expected = "blocked by extension" if blocked else "extension tool ran"
-                    assert expected in content or "tool_call failed" in content, content
-                    assert "after extension tool" in content, content
+                    guarded = blocked or "tool_call failed" in content
+                    assert ("blocked by extension" if blocked else "extension tool ran") in content or guarded, content
+                    # Like Pi, tool_result hooks run only for calls that were not blocked.
+                    assert ("after extension tool" in content) != guarded, content
                     deltas, reason = [{"content": "Extension fixture passed"}], "stop"
                 else:
                     deltas = [{"tool_calls": [{"index": 0, "id": "ext-1", "type": "function",
