@@ -289,6 +289,22 @@ def check_new_recreates_powerline(project, env, settings_path, config):
     assert footers == [(False, True), (True, False)], footers
 
 
+def check_new_preserves_editor_config(project, env, settings_path, config):
+    settings_path.write_text(json.dumps({**config, "theme": "dark", "hideThinkingBlock": False}))
+    with terminal([*rpc["LEAN"], "--use-theme", "light"], project, env) as tty:
+        tty.wait("think:off")
+        tty.send(b"\x14")  # Ctrl+T
+        for after_new in (False, True):
+            if after_new:
+                tty.send("/new\r")
+                tty.wait("Started a new session")
+            tty.send("/settings\r")
+            screen = tty.wait("Hide thinking")
+            assert "Theme · light" in screen and "Hide thinking · yes" in screen, screen
+            tty.send(b"\x1b")
+            tty.wait(lambda: "Hide thinking" not in tty.capture())
+
+
 def check_trust_resets_statuses(project, env, settings_path, config):
     settings_path.write_text(json.dumps(config))
     with terminal(fixture, project, env, width=200) as tty:
@@ -368,6 +384,7 @@ def main(oracle):
         check_session_status_reset(project, env, settings_path, config)
         check_background_status(project, env, settings_path, config)
         check_new_recreates_powerline(project, env, settings_path, config)
+        check_new_preserves_editor_config(project, env, settings_path, config)
         check_trust_resets_statuses(project, env, settings_path, config)
         print("Powerline review regressions passed for preset writes, reload usage, session replacement, and status lifetime")
 

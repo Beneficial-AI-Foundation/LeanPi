@@ -251,9 +251,10 @@ private def refreshSessionView (agent : Agent) (state : State) : IO State := do
     transcript := Transcript.ofMessages (← agent.messages), scroll := 0 }
 
 private def updateSession (agent : Agent) (state : State) (startup : Bool := false) : IO State := do
-  let state ← refreshSessionView agent state
-  let resources ← resourcesFor agent state.cwd
-  let updated ← reloadEditor agent { state with resources }
+  let updated ← refreshSessionView agent state
+  let resources ← resourcesFor agent updated.cwd
+  let updated := { updated with resources }
+  let updated ← if updated.cwd == state.cwd then loadExtensions agent updated else reloadEditor agent updated
   return if resources.paths.askToTrust then trustMenu updated (if startup then .startup else .question) else updated
 
 private def sessionLines (state : State) : Array String :=
