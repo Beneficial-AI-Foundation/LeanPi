@@ -339,6 +339,25 @@ def check_pending_bash(root, project, env):
         assert all(m["role"] != "bashExecution" for m in rpc.call("get_messages")["messages"])
 
 
+def check_pending_bash_on_close(project, env):
+    # S2: closing stdin retries an acknowledged result after an earlier append failed.
+    for restored in (True, False):
+        with Rpc().open(LEAN, project, env, exit_code=0 if restored else 1,
+                        stderr=b"Session changed or moved") as rpc:
+            source = Path(rpc.call("get_state")["sessionFile"])
+            rpc.call("prompt", message="hold session fixture")
+            rpc.until(lambda e: e["type"] == "message_end" and e["message"]["role"] == "user")
+            assert rpc.call("bash", command="printf acknowledged")["output"] == "acknowledged"
+            moved = source.rename(source.with_suffix(".moved"))
+            rpc.until(lambda e: e["type"] == "agent_settled")
+            if restored:
+                moved.rename(source)
+        if restored:
+            results = [e["message"]["output"] for e in records(source.read_bytes())
+                       if e.get("message", {}).get("role") == "bashExecution"]
+            assert results == ["acknowledged"], results
+
+
 def check_setting_groups(project, env):
     settings = Path(env["PI_CODING_AGENT_DIR"]) / "settings.json"
     original = settings.read_bytes()
@@ -523,6 +542,7 @@ if __name__ == "__main__":
             tool_rpc(LEAN, project, env, "--no-session")
             check_rpc_commands(root, project, env)
             check_pending_bash(root, project, env)
+            check_pending_bash_on_close(project, env)
             check_setting_groups(project, env)
             check_switched_directory(root, project, env)
             check_invalid_targets(root, project, env)

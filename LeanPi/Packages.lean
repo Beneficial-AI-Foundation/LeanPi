@@ -180,7 +180,7 @@ private def installGit (npm : Npm) (base cwd : FilePath) (source : Git) : IO Uni
     removeMarker target
     let _ ← git cwd #["clone", source.repo, target.toString]
     try
-      if let some ref := source.ref then discard (git target #["checkout", ref])
+      if let some ref := source.ref then discard (git target #["checkout", ref, "--"])
       gitDeps npm target
     catch error =>
       IO.FS.removeDirAll (← gitTarget base source)
@@ -222,10 +222,15 @@ private def matchesSource (base : FilePath) (home : Option FilePath) (source : S
   | .git left, .git right => left.path == right.path
   | _, _ => false
 
+private def editableEntries (settings : Json) : Except String (Array Json) :=
+  match settings.getObjVal? "packages" with
+  | .ok value => value.getArr?.mapError (fun _ => "settings.json packages must be an array")
+  | .error _ => .ok #[]
+
 private def editSettings (base : FilePath) (matchEntry : Json → Bool) (source : Option String) :
     IO Unit :=
-  Settings.updateSettings base fun settings => .ok <| Id.run do
-    let entries := PackageSource.entries settings
+  Settings.updateSettings base fun settings => do
+    let entries ← editableEntries settings
     if let some source := source then
       if let some i := entries.findIdx? matchEntry then
         let entry := entries[i]!
@@ -238,14 +243,14 @@ private def editSettings (base : FilePath) (matchEntry : Json → Bool) (source 
 private def readSource (raw : String) : IO Source :=
   IO.ofExcept (parse raw)
 
-private def localCommand (npm : Npm) (base cwd : FilePath) (home : Option FilePath) (settings : Json)
+private def localCommand (npm : Npm) (base cwd : FilePath) (home : Option FilePath) (entries : Array Json)
     (raw : String) (install : Bool) : IO Unit := do
   let original ← readSource raw
   let value ← normalize base cwd home raw original
   let source ← readSource value
   let matchEntry := matchesSource base home source value
   let action := if install then "Installing" else "Removing"
-  if !install && !(PackageSource.entries settings).any matchEntry then
+  if !install && !entries.any matchEntry then
     throw (IO.userError s!"No matching package found for {raw}")
   IO.println s!"{action} {raw}..."
   match source with
@@ -433,31 +438,42 @@ def isCommand : List String → Bool
 
 def run (args : List String) : IO UInt32 := do
   let command :: args := args | return 2
-  let projectLocal := args.any (fun arg => arg == "-l" || arg == "--local")
-  let trust := if args.any (fun arg => arg == "--approve" || arg == "-a") then some true
-    else if args.any (fun arg => arg == "--no-approve" || arg == "-na") then some false else none
+  let localFlag := args.find? (fun arg => arg == "-l" || arg == "--local")
+  if let some flag := localFlag then
+    unless ["install", "remove", "uninstall"].contains command do
+      throw (IO.userError s!"Unknown option {flag} for {command}")
+  let projectLocal := localFlag.isSome
+  let trust := args.foldl (init := (none : Option Bool)) fun trust arg =>
+    match arg with
+    | "-a" | "--approve" => some true
+    | "-na" | "--no-approve" => some false
+    | _ => trust
+  if command == "update" then
+    if let "--extension" :: rest := args.dropWhile (· != "--extension") then
+      unless rest.head?.any (fun arg => !arg.isEmpty && !arg.startsWith "-") do
+        throw (IO.userError "Missing source for --extension")
   let args := args.filter (!["-l", "--local", "-a", "--approve", "-na", "--no-approve"].contains ·)
   if command == "update" && (args.isEmpty || args == ["--models"] || args == ["--all"]) then
     throw (IO.userError "LeanPi does not support self-updates or model catalog updates. Use leanpi update --extensions for packages.")
   let cwd ← IO.FS.realPath (← IO.currentDir)
   let dir ← Tools.absolutePath cwd (← Settings.agentDir).toString
-  IO.FS.createDirAll dir
-  let dir ← IO.FS.realPath dir
+  let dir ← if ← dir.pathExists then IO.FS.realPath dir else pure dir
   let home ← Settings.userHome
   let trust ← Settings.packageTrust dir cwd trust (command == "update")
   let settings ← Settings.load dir cwd trust
   match command, args with
   | "list", [] => listPackages dir cwd home settings
   | "update", ["--extensions"] => updatePackages (← Npm.configured settings) dir cwd home settings none
-  | "update", [source] =>
+  | "update", [source] | "update", ["--extension", source] =>
     if source.startsWith "-" then throw (IO.userError s!"Unknown update option: {source}")
     updatePackages (← Npm.configured settings) dir cwd home settings (some source)
   | "install", [source] | "remove", [source] | "uninstall", [source] =>
     if source.startsWith "-" then throw (IO.userError s!"Unknown package option: {source}")
     if projectLocal && !settings.projectTrusted then
       throw (IO.userError "Project is not trusted. Use --approve to modify local package config.")
+    let entries ← IO.ofExcept (editableEntries (if projectLocal then settings.project else settings.global))
     let base ← if projectLocal then managedPath cwd [".pi"] else pure dir
-    localCommand (← Npm.configured settings) base cwd home (if projectLocal then settings.project else settings.global) source (command == "install")
+    localCommand (← Npm.configured settings) base cwd home entries source (command == "install")
   | _, _ => throw (IO.userError s!"Invalid arguments to leanpi {command}")
   return 0
 

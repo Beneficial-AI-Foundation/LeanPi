@@ -73,12 +73,36 @@ def runCommand (command : Command) (args : String) (showMessage : String → IO 
       prompt.set (some text) }
   prompt.get
 
+private def runHook (extension : Extension) (event : String) (fallback : α) (hook : IO α) : IO α :=
+  try hook catch error => do
+    let _ ← (IO.eprintln s!"Extension {extension.name} {event}: {error}").toBaseIO
+    return fallback
+
 def startSession (extensions : Array Extension) (cwd : System.FilePath)
     (path : Option System.FilePath) (reason : SessionStartReason) : IO Unit := do
-  for extension in extensions do extension.sessionStart { cwd, path, reason }
+  for extension in extensions do
+    runHook extension "session_start" () (extension.sessionStart { cwd, path, reason })
 
 def rewrite (extensions : Array Extension) (text : String) : IO String :=
-  extensions.foldlM (init := text) fun text extension => extension.input text
+  extensions.foldlM (init := text) fun text extension =>
+    runHook extension "input" text (extension.input text)
+
+def beforeToolCall (extensions : Array Extension) (call : ToolCall) : IO (Option String) := do
+  for extension in extensions do
+    if let some reason ← runHook extension "tool_call" none (extension.toolCall call) then
+      return some reason
+  return none
+
+def afterToolCall (extensions : Array Extension) (call : ToolCall) (result : ToolResultMessage) :
+    IO ToolResultMessage :=
+  extensions.foldlM (init := result) fun result extension => do
+    if let some (content, isError) ← runHook extension "tool_result" none (extension.toolResult call result) then
+      return { result with content, isError }
+    return result
+
+def endAgent (extensions : Array Extension) (messages : Array Message) : IO Unit := do
+  for extension in extensions do
+    runHook extension "agent_end" () (extension.agentEnd messages)
 
 end Extension
 end LeanPi

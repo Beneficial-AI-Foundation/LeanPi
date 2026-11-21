@@ -148,8 +148,8 @@ private def execute (config : Config) (call : ToolCall) (reason : StopReason)
     Tools.checkAbort cancelled
     unless config.request.tools.any (·.name == call.name) && call.«namespace».isNone do
       throw (IO.userError s!"Tool {call.name} not found")
-    for extension in config.extensions do
-      if let some reason ← extension.toolCall call then throw (IO.userError reason)
+    if let some reason ← Extension.beforeToolCall config.extensions call then
+      throw (IO.userError reason)
     Tools.checkAbort cancelled
     started.set (some (← IO.monoMsNow))
     let update := fun delta => emit (.toolExecutionUpdate call delta)
@@ -160,16 +160,14 @@ private def execute (config : Config) (call : ToolCall) (reason : StopReason)
   catch error =>
     pure (Tools.text error.toString, true)
   let durationMs ← (← started.get).mapM fun start => return ((← IO.monoMsNow) - start).toFloat
-  let mut result : ToolResultMessage := {
+  let result : ToolResultMessage := {
     toolCallId := call.id
     toolName := call.name
     content
     isError
     durationMs
     timestamp := ← nowMs }
-  for ext in config.extensions do
-    if let some (content, isError) ← ext.toolResult call result then
-      result := { result with content, isError }
+  let result ← Extension.afterToolCall config.extensions call result
   emit (.toolExecutionEnd call result)
   return result
 
@@ -177,7 +175,7 @@ def runMessages (config : Config) (queues : Queues) (initial : Array Message)
     (emit : AgentEvent → IO Unit := fun _ => pure ()) : IO AssistantMessage := do
   let config := { config with request.tools := Extension.declarations config.extensions config.request.tools }
   let finish (messages : Array Message) : IO Unit := do
-    for ext in config.extensions do ext.agentEnd messages
+    Extension.endAgent config.extensions messages
     emit (.agentEnd messages)
   let alreadyRunning ← queues.state.atomically do
     let state ← get

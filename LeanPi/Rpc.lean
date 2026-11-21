@@ -40,8 +40,9 @@ private def Jobs.stop (jobs : Jobs) (rt : Runtime) : IO Unit := do
 private def Jobs.stopShells (jobs : Jobs) : IO Unit := do
   let shells ← jobs.shells.get
   for (cancel, _) in shells do cancel.set true
-  for (_, task) in shells do IO.ofExcept (← IO.wait task)
+  let results ← shells.mapM fun (_, task) => IO.wait task
   jobs.shells.set #[]
+  for result in results do IO.ofExcept result
 
 private def object (key : String) (value : Json) : Json := Json.mkObj [(key, value)]
 
@@ -245,16 +246,16 @@ private def handle (rt : Runtime) (jobs : Jobs) (cmd : Command) : IO (Option Jso
       let saved ← if live.saved.path == some path then Session.load path else pure saved
       let saved := if rt.opts.persist then saved else { saved with path := none }
       let selection : AgentPrint.Args := { resourceTrust := rt.opts.resourceTrust }
-      rt.reset (← remember (← loadLive selection rt.dir cwd rt.catalog saved)) Extension.SessionStartReason.resume
-      rt.sessionDir.set (path.parent.getD sessionDir)
+      rt.reset (← remember (← loadLive selection rt.dir cwd rt.catalog saved))
+        (path.parent.getD sessionDir) .resume
     else
       let dir := if rt.opts.persist then some sessionDir else none
       let saved ← if cmd.kind == "new_session" then Session.create live.cwd dir parent else do
         Session.fork (← IO.ofExcept (Session.branch live.saved leaf)) live.cwd dir
       let selection : AgentPrint.Args := {
         model := some live.model.fullId, thinking := some live.thinking, resourceTrust := rt.opts.resourceTrust }
-      rt.reset (← remember (← loadLive selection rt.dir live.cwd rt.catalog saved))
-        (if cmd.kind == "new_session" then Extension.SessionStartReason.new else .fork)
+      rt.reset (← remember (← loadLive selection rt.dir live.cwd rt.catalog saved)) sessionDir
+        (if cmd.kind == "new_session" then .new else .fork)
     return some (Json.mkObj (field "cancelled" false :: optional "text" selected))
   | "compact" =>
     let focus := (← cmd.readOptional "customInstructions").getD ""
@@ -339,8 +340,8 @@ def run (opts : AgentPrint.Args) (extensions : Array Extension := #[]) : IO UInt
       pending := pending ++ bytes.extract start bytes.size
   finally
     rt.queues.clear
-    jobs.stop rt
-    jobs.stopShells
+    try jobs.stop rt finally
+      try jobs.stopShells finally rt.flushPendingBash
   Terminal.exitCode
 
 end LeanPi.Rpc

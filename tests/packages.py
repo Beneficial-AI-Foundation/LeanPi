@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import runpy
 import subprocess
+import sys
 import tempfile
 
 
@@ -66,6 +67,15 @@ def run_tests():
         (fixture / "package.json").write_text('{"name":"@fixture/demo","version":"1.0.0"}')
         tar = fixture / run("npm", "pack", "--silent", cwd=fixture).strip()
         npm = "npm:" + os.path.relpath(tar, project)
+        # S15: reject before npm touches the install root or settings.
+        config = agent / "settings.json"
+        original = config.read_bytes()
+        for malformed in [None, {"source": npm}]:
+            invalid = json.dumps({"theme": "dark", "packages": malformed}).encode()
+            config.write_bytes(invalid)
+            assert "packages must be an array" in pi("install", npm, failed=True)
+            assert config.read_bytes() == invalid and not (agent / "npm").exists()
+        config.write_bytes(original)
         pi("install", npm)
         assert (agent / "npm/node_modules/@fixture/demo/package.json").exists()
         inventory = pi("list")
@@ -79,6 +89,10 @@ def run_tests():
         }))
         archived_npm = root / "previous-npm"
         installed_npm.rename(archived_npm)
+        # S19: a local flag must never broaden an update to user packages.
+        for args in [("update", "--extensions", "-l"), ("list", "--local")]:
+            assert "Unknown option" in pi(*args, failed=True)
+            assert not installed_npm.exists()
         output = pi("update", "--extensions")
         assert "Updated 1 package" in output and installed_npm.is_dir(), output
         assert settings()["npmCommand"] == ["/usr/bin/env", "--", "npm"]
@@ -96,7 +110,9 @@ def run_tests():
         assert (installed / "prompts/git-demo.md").read_text() == "First version."
         assert settings(project / ".pi") == {"packages": [git]}
         assert "Project packages:" not in pi("list")
-        assert "Project packages:" in pi("list", "--approve")
+        # S20: the last trust flag takes effect, including the short aliases.
+        assert "Project packages:" not in pi("list", "--approve", "-na")
+        assert "Project packages:" in pi("list", "--no-approve", "-a")
         (agent / "trust.json").write_text(json.dumps({str(project): True}))
 
         # HTTPS and shorthand use Pi's host/path layout, with Git redirecting to our local fixture.
@@ -107,6 +123,11 @@ def run_tests():
         pi("remove", "https://fixture.invalid/owner/demo")
         assert not managed.exists()
         assert readme.exists()
+        # S21: the configured ref is a single revision, never a refspec or expression.
+        for ref in ["main:other", "main ", "ma in", "ma\tin", "ma\u2003in", "ma\x1fin",
+                    "main..other", "main^", "~1", "-main", "+main"]:
+            assert "Invalid git package source" in pi("install", f"{git}@{ref}", "-l", failed=True)
+        assert (installed / "prompts/git-demo.md").read_text() == "First version."
 
         readme.write_text("Second version.")
         run("git", "commit", "-am", "fixture two", cwd=remote)
@@ -114,7 +135,8 @@ def run_tests():
         setting = project / ".pi/settings.json"
         setting.write_text(json.dumps({"theme": "custom", "packages": [filtered]}))
         old_config = setting.read_bytes()
-        assert "Updated 1 package" in pi("update", git)
+        # S26: the documented singular flag updates the same configured source.
+        assert "Updated 1 package" in pi("update", "--extension", git)
         assert setting.read_bytes() == old_config
         assert "Project packages:" in pi("list") and f"{git} (filtered)" in pi("list")
         assert (installed / "prompts/git-demo.md").read_text() == "Second version."
@@ -145,6 +167,14 @@ def run_tests():
         pi("remove", npm)
         assert not (agent / "npm/node_modules/@fixture/demo").exists()
         assert settings() == {"theme": "dark", "packages": [], "npmCommand": ["/usr/bin/env", "--", "npm"]}
+        # Revalidate inside the write lock if settings changed during npm's work.
+        concurrent = '{"theme":"light","packages":false}'
+        config.write_text(json.dumps({**settings(), "npmCommand": [
+            sys.executable, "-c", "import pathlib, sys; pathlib.Path(sys.argv[1]).write_text(sys.argv[2])",
+            str(config), concurrent,
+        ]}))
+        assert "packages must be an array" in pi("install", npm, failed=True)
+        assert config.read_text() == concurrent
         assert not (home / ".pi").exists()
         print("Pi package commands passed with local Git and npm fixtures")
 

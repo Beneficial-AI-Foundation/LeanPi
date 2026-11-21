@@ -32,9 +32,20 @@ def validNpmName (name : String) : Bool :=
   | [scope, name] => scope.startsWith "@" && valid (scope.drop 1).toString && valid name
   | _ => false
 
+private def validRevision (ref : String) : Bool :=
+  let invalidChar (c : Char) :=
+    let n := c.toNat
+    n ≤ 32 || (127 ≤ n && n ≤ 160) || (0x2000 ≤ n && n ≤ 0x200A) ||
+      [0x1680, 0x2028, 0x2029, 0x202F, 0x205F, 0x3000].contains n || ":^~?*[\\".contains c
+  !ref.isEmpty && !ref.startsWith "-" && !ref.startsWith "+" && ref != "@" &&
+    !["..", "@{"].any (fun marker => (ref.splitOn marker).length > 1) &&
+    !ref.toList.any invalidChar &&
+    (ref.splitOn "/").all (fun part => !part.isEmpty && !part.startsWith "." && !part.endsWith ".lock") &&
+    !ref.endsWith "."
+
 private def gitSource (source : String) : Option Git := do
   let prefixed := source.startsWith "git:" && !source.startsWith "git://"
-  let url := if prefixed then (source.drop 4).trimAscii.toString else source
+  let url := if prefixed then (source.drop 4).trimAsciiStart.toString else source
   let (origin, host, tail) ← match url.splitOn "://" with
     | [scheme, address] => do
       if scheme == "file" then
@@ -55,13 +66,13 @@ private def gitSource (source : String) : Option Git := do
         guard (host.contains '.' || host == "localhost")
         some ("https://" ++ host ++ "/", host.toLower, String.intercalate "/" rest)
   let parts := tail.splitOn "@"
-  let repoPath := parts.head!
+  let repoPath := if parts.length > 1 then parts.head! else parts.head!.trimAsciiEnd.toString
   let ref := if parts.length > 1 then some (String.intercalate "@" (parts.drop 1)) else none
   let repo := origin ++ (if origin == "file://" then "/" else "") ++ repoPath
   let path := if repoPath.endsWith ".git" then (repoPath.dropEnd 4).toString else repoPath
   let components := path.splitOn "/"
   guard (validPart host && components.length >= 2 && components.all validPart)
-  guard (ref.all fun r => !r.isEmpty && !r.startsWith "-" && !r.contains '\x00')
+  guard (ref.all validRevision)
   return { repo, path := host ++ "/" ++ path, ref }
 
 def parse (source : String) : Except String Source := do
@@ -74,7 +85,7 @@ def parse (source : String) : Except String Source := do
     let count := if spec.startsWith "@" then 2 else 1
     let name := String.intercalate "@" (parts.take count)
     return .npm spec name (if parts.length > count then some (String.intercalate "@" (parts.drop count)) else none)
-  if let some git := gitSource value then return .git git
+  if let some git := gitSource source.trimAsciiStart.toString then return .git git
   if ["git:", "http:", "https:", "ssh:", "file:"].any (value.startsWith ·) then
     throw s!"Invalid git package source: {source}"
   return .local value

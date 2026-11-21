@@ -255,9 +255,26 @@ private def extensionFixture : Extension := {
       IO.FS.withFile path .append fun file => file.putStrLn "agent_end"
 }
 
+private def throwingExtension (mode : String) : Extension := {
+  name := "throwing fixture"
+  sessionStart := fun event => do
+    if mode == "switch" && event.reason == .resume then throw (IO.userError "resume fixture error")
+  input := fun text =>
+    if mode == "agent" then throw (IO.userError "input fixture error") else pure text
+  toolCall := fun _ =>
+    if mode == "agent" then throw (IO.userError "tool call fixture error") else pure none
+  toolResult := fun _ _ =>
+    if mode == "agent" then throw (IO.userError "tool result fixture error") else pure none
+  agentEnd := fun _ => do
+    if mode == "agent" then throw (IO.userError "agent end fixture error")
+}
+
 private def runExtension (args : List String) : IO Unit := do
   let opts ← IO.ofExcept (AgentPrint.arguments args {})
   let extensions := #[extensionFixture]
+  let failure ← IO.getEnv "LEANPI_THROWING_EXTENSION"
+  let extensions := if let some mode := failure then
+    extensions.push (throwingExtension mode) else extensions
   let code ← match opts.mode with
     | "text" => AgentPrint.run opts extensions
     | "json" => JsonMode.run opts extensions

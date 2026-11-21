@@ -108,8 +108,10 @@ def queueFields (queues : Array String × Array String) : List (String × Json) 
 def Runtime.queueUpdate (rt : Runtime) : IO Unit := do
   rt.emit (typed "queue_update" (queueFields (← rt.queues.pending)))
 
-def Runtime.reset (rt : Runtime) (live : LiveSession) (reason : Extension.SessionStartReason) : IO Unit := do
+def Runtime.reset (rt : Runtime) (live : LiveSession) (sessionDir : FilePath)
+    (reason : Extension.SessionStartReason) : IO Unit := do
   rt.live.atomically (set live)
+  rt.sessionDir.set sessionDir
   rt.queues.clear
   rt.modes.set (live.settings.steeringMode, live.settings.followUpMode)
   Extension.startSession rt.extensions live.cwd live.saved.path reason

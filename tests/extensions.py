@@ -11,6 +11,37 @@ rpc_tests = runpy.run_path(str(ROOT / "tests/rpc.py"))
 mock_tests = runpy.run_path(str(ROOT / "tests/mock.py"))
 
 
+def check_throwing_agent_hooks(project, env):
+    # S27: a later hook cannot erase an earlier rewrite or result or skip end events.
+    args = ["--mode", "json", *rpc_tests["MODEL"], "--no-session", "/example allow"]
+    result = subprocess.run([*FIXTURE, *args], cwd=project, env={**env, "LEANPI_THROWING_EXTENSION": "agent"},
+                            capture_output=True, timeout=15)
+    assert result.returncode == 0, result.stderr
+    events = rpc_tests["records"](result.stdout)
+    tool = next(event for event in events if event["type"] == "tool_execution_end")
+    assert tool["result"]["content"] == [
+        {"type": "text", "text": "extension tool ran"},
+        {"type": "text", "text": "after extension tool"},
+    ], tool
+    assert [event["type"] for event in events if event["type"] in ("agent_end", "agent_settled")] == [
+        "agent_end", "agent_settled",
+    ]
+    for hook in ["input", "tool_call", "tool_result", "agent_end"]:
+        assert f"throwing fixture {hook}".encode() in result.stderr, result.stderr
+
+
+def check_throwing_switch_hook(root, project, env):
+    # S28: a failed resume hook must leave a usable session in its own storage directory.
+    target = root / "extension-switch" / "target.jsonl"
+    rpc_tests["seed_session"](target, project, "switch fixture")
+    with rpc_tests["Rpc"]().open(FIXTURE, project, {**env, "LEANPI_THROWING_EXTENSION": "switch"},
+                                 stderr=b"resume fixture error") as rpc:
+        rpc.call("switch_session", sessionPath=str(target))
+        assert rpc.call("get_state")["sessionFile"] == str(target)
+        rpc.call("new_session")
+        assert Path(rpc.call("get_state")["sessionFile"]).parent == target.parent
+
+
 if __name__ == "__main__":
     with rpc_tests["fixture"]() as (root, project, env, _):
         model = rpc_tests["MODEL"]
@@ -58,4 +89,6 @@ if __name__ == "__main__":
             "startup", "agent_end", "startup", "agent_end", "startup", "agent_end", "new",
             "startup", "reload", "agent_end",
         ]
+        check_throwing_agent_hooks(project, env)
+        check_throwing_switch_hook(root, project, env)
         print("Compiled extension commands, tools and hooks passed in print, JSON, RPC and the TUI")
