@@ -23,7 +23,7 @@ private def hex (bytes : ByteArray) : String :=
   String.ofList (bytes.data.toList.flatMap fun byte =>
     [digits[byte.toNat / 16]!, digits[byte.toNat % 16]!])
 
-private def uuid : IO String := do
+def uuid : IO String := do
   let bytes ← IO.getRandomBytes 16
   let data := (bytes.data.set! 6 ((bytes[6]! &&& 15) ||| 64)).set! 8 ((bytes[8]! &&& 63) ||| 128)
   let x := hex ⟨data⟩

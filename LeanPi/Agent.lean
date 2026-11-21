@@ -1,4 +1,5 @@
 import LeanPi.Tools
+import LeanPi.Extension
 import Std.Sync.Mutex
 
 namespace LeanPi.Agent
@@ -63,6 +64,7 @@ structure Config where
   request : ModelRequest
   providerName : String := ""
   cwd : FilePath
+  extensions : Array Extension := #[]
   shellPath : Option String := none
   shellCommandPrefix : Option String := none
   steeringMode : QueueMode := .oneAtATime
@@ -146,24 +148,37 @@ private def execute (config : Config) (call : ToolCall) (reason : StopReason)
     Tools.checkAbort cancelled
     unless config.request.tools.any (·.name == call.name) && call.«namespace».isNone do
       throw (IO.userError s!"Tool {call.name} not found")
+    for extension in config.extensions do
+      if let some reason ← extension.toolCall call then throw (IO.userError reason)
+    Tools.checkAbort cancelled
     started.set (some (← IO.monoMsNow))
-    Tools.run config.cwd call cancelled (fun delta => emit (.toolExecutionUpdate call delta))
-      config.shellPath config.shellCommandPrefix
+    let update := fun delta => emit (.toolExecutionUpdate call delta)
+    let tool := config.extensions.reverse.findSome? fun ext => ext.tools.findRev? (·.declaration.name == call.name)
+    let run := tool.map Extension.Tool.run |>.getD
+      (fun cwd call cancelled update shell commandPrefix => Tools.run cwd call cancelled update shell commandPrefix)
+    run config.cwd call cancelled update config.shellPath config.shellCommandPrefix
   catch error =>
     pure (Tools.text error.toString, true)
   let durationMs ← (← started.get).mapM fun start => return ((← IO.monoMsNow) - start).toFloat
-  let result : ToolResultMessage := {
+  let mut result : ToolResultMessage := {
     toolCallId := call.id
     toolName := call.name
     content
     isError
     durationMs
     timestamp := ← nowMs }
+  for ext in config.extensions do
+    if let some (content, isError) ← ext.toolResult call result then
+      result := { result with content, isError }
   emit (.toolExecutionEnd call result)
   return result
 
 def runMessages (config : Config) (queues : Queues) (initial : Array Message)
     (emit : AgentEvent → IO Unit := fun _ => pure ()) : IO AssistantMessage := do
+  let config := { config with request.tools := Extension.declarations config.extensions config.request.tools }
+  let finish (messages : Array Message) : IO Unit := do
+    for ext in config.extensions do ext.agentEnd messages
+    emit (.agentEnd messages)
   let alreadyRunning ← queues.state.atomically do
     let state ← get
     if state.running then return true
@@ -187,7 +202,7 @@ def runMessages (config : Config) (queues : Queues) (initial : Array Message)
       for message in pending do
         let message ← match message with
           | .user { content := .text text, timestamp } =>
-            pure (.user { content := .text (← config.expandPrompt text), timestamp })
+            pure (.user { content := .text (← config.expandPrompt (← Extension.rewrite config.extensions text)), timestamp })
           | _ => pure message
         emit (.messageStart message)
         emit (.messageEnd message)
@@ -206,18 +221,18 @@ def runMessages (config : Config) (queues : Queues) (initial : Array Message)
           results := results.push result
       emit (.turnEnd message results)
       if [StopReason.error, .aborted, .deferred].contains message.stopReason then
-        emit (.agentEnd added)
+        finish added
         return message
       if ← cancelled then
         let aborted := { message with stopReason := .aborted, errorMessage := some "Request aborted" }
         emit (.error aborted)
-        emit (.agentEnd added)
+        finish added
         return aborted
       pending ← drain true
       if results.isEmpty && pending.isEmpty then
         pending ← drain false
         if pending.isEmpty then
-          emit (.agentEnd added)
+          finish added
           return message
   finally
     queues.state.atomically (modify fun state => { state with running := false })

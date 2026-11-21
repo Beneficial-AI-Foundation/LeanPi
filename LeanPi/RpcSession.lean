@@ -7,6 +7,7 @@ open Lean System Interactive Provider.Http
 structure Runtime where
   dir : FilePath
   opts : AgentPrint.Args
+  extensions : Array Extension
   catalog : ModelCatalog
   live : Std.Mutex LiveSession
   queues : LeanPi.Agent.Queues
@@ -22,7 +23,8 @@ structure Runtime where
   autoRetry : IO.Ref (Option Bool)
   modes : IO.Ref (LeanPi.Agent.QueueMode × LeanPi.Agent.QueueMode)
 
-def Runtime.openSession (opts : AgentPrint.Args) (emit : Json → IO Unit) : IO Runtime := do
+def Runtime.openSession (opts : AgentPrint.Args) (emit : Json → IO Unit)
+    (extensions : Array Extension := #[]) : IO Runtime := do
   let dir ← Settings.agentDir
   let cwd ← IO.currentDir
   let catalog ← loadModels dir
@@ -35,13 +37,23 @@ def Runtime.openSession (opts : AgentPrint.Args) (emit : Json → IO Unit) : IO 
     else Session.create cwd (if opts.persist then some sessionDir else none)
   let cwd ← if opts.session.isSome then Tools.absolutePath cwd (str saved.header "cwd") else pure cwd
   let live ← remember (← loadLive opts dir cwd catalog (← opts.nameSession saved))
+  let reason := if opts.continued || opts.resume || opts.session.isSome then
+    Extension.SessionStartReason.resume else .startup
+  Extension.startSession extensions cwd live.saved.path reason
   return {
-    dir, opts, catalog, live := ← Std.Mutex.new live, queues := ← LeanPi.Agent.Queues.create, emit
+    dir, opts, catalog, extensions, live := ← Std.Mutex.new live, queues := ← LeanPi.Agent.Queues.create, emit
     lifecycle := ← Std.Mutex.new (), pendingBash := ← IO.mkRef #[]
     busy := ← IO.mkRef false, compacting := ← IO.mkRef false, cancelled := ← IO.mkRef false
     retrying := ← IO.mkRef false, retryAborted := ← IO.mkRef false
     autoCompact := ← IO.mkRef none, autoRetry := ← IO.mkRef none
     modes := ← IO.mkRef (live.settings.steeringMode, live.settings.followUpMode) }
+
+def Runtime.command (rt : Runtime) (text : String) : Option (Extension.Command × String) :=
+  Extension.findCommand (Extension.commandsFor rt.extensions) text
+
+def Runtime.showExtensionMessage (rt : Runtime) (message : String) : IO Unit := do
+  rt.emit (typed "extension_ui_request" [("id", toJson (← Session.uuid)), ("method", toJson "notify"),
+    ("message", toJson message), ("notifyType", toJson "info")])
 
 def Runtime.snapshot (rt : Runtime) : BaseIO LiveSession := rt.live.atomically get
 
@@ -77,10 +89,11 @@ def queueFields (queues : Array String × Array String) : List (String × Json) 
 def Runtime.queueUpdate (rt : Runtime) : IO Unit := do
   rt.emit (typed "queue_update" (queueFields (← rt.queues.pending)))
 
-def Runtime.reset (rt : Runtime) (live : LiveSession) : IO Unit := do
+def Runtime.reset (rt : Runtime) (live : LiveSession) (reason : Extension.SessionStartReason) : IO Unit := do
   rt.live.atomically (set live)
   rt.queues.clear
   rt.modes.set (live.settings.steeringMode, live.settings.followUpMode)
+  Extension.startSession rt.extensions live.cwd live.saved.path reason
 
 def Runtime.abort (rt : Runtime) : BaseIO Unit := do
   rt.cancelled.set true
@@ -202,7 +215,7 @@ def Runtime.compact (rt : Runtime) (reason : String) (focus : Option String)
     rt.compacting.set false
 
 def Runtime.userMessage (rt : Runtime) (prompt : String) (images : Array ImageContent) : IO UserMessage := do
-  let prompt ← (← rt.snapshot).resources.expand prompt
+  let prompt ← (← rt.snapshot).resources.expand (← Extension.rewrite rt.extensions prompt)
   let content := .blocks (#[.text { text := prompt }] ++ images.map ContentBlock.image)
   return { content, timestamp := ← nowMs }
 
@@ -219,12 +232,13 @@ def Runtime.submit (rt : Runtime) (user : UserMessage) : IO Unit := do
   let mut retryError : Option String := none
   repeat
     let live ← rt.snapshot
-    let parts ← Prompt.sections rt.dir live.cwd live.settings.tools live.settings.projectTrusted live.resources.skills
+    let tools := Extension.declarations rt.extensions live.settings.tools
+    let parts ← Prompt.sections rt.dir live.cwd tools live.settings.projectTrusted live.resources.skills
     let history ← IO.ofExcept (Session.messages live.saved)
-    let update ← if initial.isEmpty then pure none else Prompt.update history parts live.settings.tools
+    let update ← if initial.isEmpty then pure none else Prompt.update history parts tools
     let prompts := (update.toArray.map Message.system) ++ initial
     let model := live.model
-    let request ← model.request live.thinking (Prompt.render parts) history live.settings.tools
+    let request ← model.request live.thinking (Prompt.render parts) history tools
     let some transport := model.transport | throw (IO.userError "Unsupported model API")
     let retry ← rt.retrySettings live.settings
     let stream (request : ModelRequest) (emit : Emit) (cancelled : BaseIO Bool) :=
@@ -242,7 +256,7 @@ def Runtime.submit (rt : Runtime) (user : UserMessage) : IO Unit := do
     let emit ← JsonMode.events rt.emit willRetry
     let cancelled : BaseIO Bool := do return (← rt.cancelled.get) || (← Terminal.interrupted)
     let result ← LeanPi.Agent.runMessages {
-      provider, providerName := model.provider, request, cwd := live.cwd, cancelled
+      provider, providerName := model.provider, request, cwd := live.cwd, cancelled, extensions := rt.extensions
       shellPath := live.settings.shellPath, shellCommandPrefix := live.settings.shellCommandPrefix
       queueModes := some <$> rt.modes.get, onDequeue := rt.queueUpdate
       prepareMessages := fun _ => do

@@ -1,5 +1,7 @@
 import LeanPi.Prompt
 import LeanPi.Session
+import LeanPi.Rpc
+import LeanPi.JsonMode
 
 open Lean LeanPi System
 
@@ -225,7 +227,46 @@ private def editConflict (cwd : FilePath) : IO Unit := do
       (← IO.FS.readFile path) == concurrent)
   IO.println "S2 edit conflict regression passed"
 
+private def extensionFixture : Extension := {
+  name := "test extension"
+  tools := #[{
+    declaration := {
+      name := "fixture_echo"
+      description := "Echo from the extension"
+      parameters := Json.mkObj [("type", toJson "object")] }
+    run := fun _ _ _ _ _ _ => pure (Tools.text "extension tool ran", false) }]
+  commands := #[{
+    name := "example", description := "Show a message or submit a fixture prompt"
+    run := fun args ctx => do
+      ctx.showMessage ("Extension received " ++ args)
+      unless args == "notice" do ctx.submitPrompt ("raw " ++ args) }]
+  sessionStart := fun event => do
+    if let some path ← IO.getEnv "LEANPI_EXTENSION_TRACE" then
+      IO.FS.withFile path .append fun file => file.putStrLn
+        (match event.reason with
+        | .startup => "startup" | .reload => "reload" | .new => "new" | .resume => "resume" | .fork => "fork")
+  input := pure ∘ (·.replace "raw " "extension ")
+  toolCall := fun call => pure (if (call.arguments.getObjValAs? Bool "block").toOption == some true then
+    some "blocked by extension" else none)
+  toolResult := fun _ result => pure (some (result.content ++ Tools.text "after extension tool", result.isError))
+  agentEnd := fun messages => do
+    check "agentEnd receives run messages" (messages.any fun | .assistant _ => true | _ => false)
+    if let some path ← IO.getEnv "LEANPI_EXTENSION_TRACE" then
+      IO.FS.withFile path .append fun file => file.putStrLn "agent_end"
+}
+
+private def runExtension (args : List String) : IO Unit := do
+  let opts ← IO.ofExcept (AgentPrint.arguments args {})
+  let extensions := #[extensionFixture]
+  let code ← match opts.mode with
+    | "text" => AgentPrint.run opts extensions
+    | "json" => JsonMode.run opts extensions
+    | "rpc" => Rpc.run opts extensions
+    | _ => Interactive.run (← Interactive.providerAgent opts extensions)
+  check "extension fixture exits successfully" (code == 0)
+
 def main : List String → IO Unit
+  | "extension" :: args => runExtension args
   | ["create-session-safety", destination, payload] => do
     let _ ← FileIO.createSession destination (← IO.FS.readBinFile ⟨payload⟩)
     pure ()

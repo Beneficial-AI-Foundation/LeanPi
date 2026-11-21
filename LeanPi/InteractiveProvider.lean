@@ -64,7 +64,7 @@ private def compact (session : IO.Ref LiveSession) (live : LiveSession) (parts :
   emit (.agent (.messageEnd (.compactionSummary summary)))
   return true
 
-def providerAgent (opts : AgentPrint.Args) : IO Agent := do
+def providerAgent (opts : AgentPrint.Args) (extensions : Array Extension := #[]) : IO Agent := do
   let dir ← Settings.agentDir
   let cwd ← IO.currentDir
   let catalog ← loadModels dir
@@ -84,6 +84,10 @@ def providerAgent (opts : AgentPrint.Args) : IO Agent := do
   let newSession (cwd : FilePath) := Session.create cwd persist
   let runtimeCwd ← if opts.session.isSome then Tools.absolutePath cwd (str saved.header "cwd") else pure cwd
   let current ← IO.mkRef (← loadLive opts dir runtimeCwd catalog (← opts.nameSession saved) awaitingSelection)
+  let startExtensionSession (live : LiveSession) (reason : Extension.SessionStartReason) :=
+    Extension.startSession extensions live.cwd live.saved.path reason
+  unless awaitingSelection do
+    startExtensionSession (← current.get) (if opts.session.isSome || opts.continued then .resume else .startup)
   let trustOverrides ← IO.mkRef ([] : List (FilePath × Bool))
   let trustFor (cwd : FilePath) : IO (Option Bool) := do
     return ((← trustOverrides.get).lookup cwd).or opts.resourceTrust
@@ -93,8 +97,10 @@ def providerAgent (opts : AgentPrint.Args) : IO Agent := do
     let saved ← newSession live.cwd
     let live ← remember { live with saved, awaitingSelection := false }
     current.set live
+    startExtensionSession live .startup
     return live
   return {
+    commands := Extension.commandsFor extensions
     models := do
       let model := (← current.get).model
       let candidates := if catalog.models.any (·.fullId == model.fullId) then catalog.models else catalog.models.push model
@@ -111,7 +117,8 @@ def providerAgent (opts : AgentPrint.Args) : IO Agent := do
     sessionInfo := do
       let live ← current.get
       let projected ← IO.ofExcept (Session.projected live.saved)
-      let parts ← Prompt.sections dir live.cwd live.settings.tools live.settings.projectTrusted live.resources.skills
+      let tools := Extension.declarations extensions live.settings.tools
+      let parts ← Prompt.sections dir live.cwd tools live.settings.projectTrusted live.resources.skills
       return {
         id := str live.saved.header "id", name := nameOf live.saved, cwd := some live.cwd
         model := live.model.fullId, thinking := live.thinking, contextWindow := some live.model.contextWindow
@@ -131,9 +138,12 @@ def providerAgent (opts : AgentPrint.Args) : IO Agent := do
       if let some decision := decision then
         trustOverrides.modify fun overrides => (live.cwd, decision) :: overrides.filter (·.1 != live.cwd)
       current.set updated
+      unless startupTrust do startExtensionSession updated .reload
     newSession := do
       let live ← current.get
-      current.set (← remember { live with saved := ← newSession live.cwd, awaitingSelection := false })
+      let updated ← remember { live with saved := ← newSession live.cwd, awaitingSelection := false }
+      current.set updated
+      startExtensionSession updated .new
     nameSession := fun name => do
       let live ← ensure (← current.get)
       let name := ((name.replace "\r" " ").replace "\n" " ").trimAscii.toString
@@ -152,7 +162,9 @@ def providerAgent (opts : AgentPrint.Args) : IO Agent := do
       let cwd := (← current.get).cwd
       let saved ← Session.loadForCwd ⟨path⟩ cwd overrideDir
       let saved := if opts.persist then saved else { saved with path := none }
-      current.set (← loadLive { resourceTrust := ← trustFor cwd } dir cwd catalog saved)
+      let updated ← loadLive { resourceTrust := ← trustFor cwd } dir cwd catalog saved
+      current.set updated
+      startExtensionSession updated .resume
     tree := do
       let saved := (← current.get).saved
       let mut depths : Std.HashMap String Nat := {}
@@ -188,7 +200,9 @@ def providerAgent (opts : AgentPrint.Args) : IO Agent := do
       let parent := (entry.getObjValAs? (Option String) "parentId").toOption.join
       let branch ← IO.ofExcept (Session.branch live.saved parent)
       let saved ← Session.fork branch live.cwd persist
-      current.set (← remember { live with saved, awaitingSelection := false })
+      let updated ← remember { live with saved, awaitingSelection := false }
+      current.set updated
+      startExtensionSession updated .fork
       return message.content.textValue
     enqueue := some fun followUp prompt => if followUp then queues.followUp prompt else queues.steer prompt
     nextPrompt := queues.nextPrompt
@@ -199,7 +213,8 @@ def providerAgent (opts : AgentPrint.Args) : IO Agent := do
       unless result.exitCode == 0 do throw (IO.userError "Could not copy to the clipboard")
     compact := some fun focus emit cancelled => do
       let live ← current.get
-      let parts ← Prompt.sections dir live.cwd live.settings.tools live.settings.projectTrusted live.resources.skills
+      let tools := Extension.declarations extensions live.settings.tools
+      let parts ← Prompt.sections dir live.cwd tools live.settings.projectTrusted live.resources.skills
       let changed ← compact current live parts (some focus) emit cancelled
       emit (.status (if changed then "Context compacted" else "Nothing to compact"))
     submit := fun prompt emit cancelled => do
@@ -207,16 +222,17 @@ def providerAgent (opts : AgentPrint.Args) : IO Agent := do
       let live ← remember live
       current.set live
       let history ← IO.ofExcept (Session.messages live.saved)
-      let parts ← Prompt.sections dir live.cwd live.settings.tools live.settings.projectTrusted live.resources.skills
-      if let some message ← Prompt.update history parts live.settings.tools then
+      let tools := Extension.declarations extensions live.settings.tools
+      let parts ← Prompt.sections dir live.cwd tools live.settings.projectTrusted live.resources.skills
+      if let some message ← Prompt.update history parts tools then
         current.set { live with saved := ← Session.appendMessage live.saved (.system message) }
       let model := live.model
-      let request ← model.request live.thinking (Prompt.render parts) history live.settings.tools
+      let request ← model.request live.thinking (Prompt.render parts) history tools
       let some transport := model.transport | throw (IO.userError "Unsupported model API")
       let provider := { transport with streamContext := some model.stream }
       let compactionFailed ← IO.mkRef false
       let result ← LeanPi.Agent.run {
-        provider, providerName := model.provider, cwd := live.cwd, request, cancelled
+        provider, providerName := model.provider, cwd := live.cwd, request, cancelled, extensions
         shellPath := live.settings.shellPath, shellCommandPrefix := live.settings.shellCommandPrefix
         steeringMode := live.settings.steeringMode, followUpMode := live.settings.followUpMode
         expandPrompt := live.resources.expand

@@ -83,7 +83,7 @@ private def loadSession (opts : Args) (dir cwd : FilePath) (overrideDir : Option
     if let some session ← Session.latest dir cwd then return session
   Session.create cwd (if opts.persist then some dir else none)
 
-private def execute (opts : Args) : IO UInt32 := do
+private def execute (opts : Args) (extensions : Array Extension) : IO UInt32 := do
   let dir ← Settings.agentDir
   let cwd ← IO.Process.getCurrentDir
   let startup ← Settings.load dir cwd opts.resourceTrust
@@ -96,6 +96,14 @@ private def execute (opts : Args) : IO UInt32 := do
   let cwd := targetCwd
   let resources ← Templates.discover dir cwd settings
   for warning in resources.warnings do IO.eprintln warning
+  let reason := if opts.continued || opts.resume || opts.session.isSome then
+    Extension.SessionStartReason.resume else .startup
+  Extension.startSession extensions cwd saved.path reason
+  let mut prompt := String.intercalate " " opts.text
+  if let some (command, args) := Extension.findCommand (Extension.commandsFor extensions) prompt then
+    let some submitted ← Extension.runCommand command args IO.println | return 0
+    prompt := submitted
+  let tools := Extension.declarations extensions settings.tools
   let stored := Session.selectedModel saved
   let model ← Interactive.chooseModel opts.provider opts.model settings (← Interactive.loadModels dir) stored
   let some transport := model.transport | throw (IO.userError "Unsupported model API")
@@ -104,11 +112,11 @@ private def execute (opts : Args) : IO UInt32 := do
   unless stored == some (model.provider, model.id) do
     saved ← Session.append saved (Json.mkObj [("type", toJson "model_change"),
       ("provider", toJson model.provider), ("modelId", toJson model.id)])
-  let parts ← Prompt.sections dir cwd settings.tools settings.projectTrusted resources.skills
-  if let some message ← Prompt.update history parts settings.tools then
+  let parts ← Prompt.sections dir cwd tools settings.projectTrusted resources.skills
+  if let some message ← Prompt.update history parts tools then
     saved ← Session.appendMessage saved (.system message)
   let thinking := model.clamp ((opts.thinking.or ((Session.selectedThinking saved).or settings.defaultThinkingLevel)).getD "off")
-  let request ← model.request thinking (Prompt.render parts) history settings.tools
+  let request ← model.request thinking (Prompt.render parts) history tools
   let session ← IO.mkRef saved
   let queue ← Agent.Queues.create
   let onKey (key : Terminal.Key) : IO Unit := do
@@ -122,12 +130,13 @@ private def execute (opts : Args) : IO UInt32 := do
       providerName := model.provider
       cwd
       request
+      extensions
       shellPath := settings.shellPath
       shellCommandPrefix := settings.shellCommandPrefix
       steeringMode := settings.steeringMode
       followUpMode := settings.followUpMode
       expandPrompt := resources.expand
-      cancelled := Terminal.interrupted } queue (String.intercalate " " opts.text) fun event => do
+      cancelled := Terminal.interrupted } queue prompt fun event => do
         match event with
         | .textDelta _ delta _ =>
           stdout.putStr delta
@@ -144,11 +153,11 @@ private def execute (opts : Args) : IO UInt32 := do
       | .error | .deferred => 1
       | _ => 0
 
-def run (opts : Args) : IO UInt32 := do
+def run (opts : Args) (extensions : Array Extension := #[]) : IO UInt32 := do
   if opts.text.isEmpty then
     (← IO.getStderr).putStrLn "Specify a prompt for -p"
     return 2
-  try execute opts catch error =>
+  try execute opts extensions catch error =>
     (← IO.getStderr).putStrLn error.toString
     return 1
 

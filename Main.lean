@@ -4,14 +4,15 @@ import LeanPi.OAuth
 import LeanPi.JsonMode
 import LeanPi.Rpc
 import LeanPi.Packages
+import LeanPi.Extensions
 
 open LeanPi
 
-private def interactive (opts : AgentPrint.Args) : IO UInt32 := do
+private def interactive (opts : AgentPrint.Args) (extensions : Array Extension) : IO UInt32 := do
   if (← IO.getEnv "LEANPI_TEST_TUI") == some "1" then
     Interactive.run (← Interactive.fixtureAgent)
   else
-    Interactive.run (← Interactive.providerAgent opts) (opts.resume && opts.session.isNone)
+    Interactive.run (← Interactive.providerAgent opts extensions) (opts.resume && opts.session.isNone)
       (String.intercalate " " opts.text) opts.theme
 
 private def authCommand (login : Bool) : IO UInt32 := do
@@ -38,10 +39,10 @@ def main (args : List String) : IO UInt32 := do
     | .ok opts =>
       try
         match opts.mode with
-        | "text" => AgentPrint.run opts
-        | "json" => JsonMode.run opts
-        | "rpc" => Rpc.run opts
-        | _ => interactive opts
+        | "text" => AgentPrint.run opts Extensions.all
+        | "json" => JsonMode.run opts Extensions.all
+        | "rpc" => Rpc.run opts Extensions.all
+        | _ => interactive opts Extensions.all
       catch error =>
         (← IO.getStderr).putStrLn error.toString
         return 1
