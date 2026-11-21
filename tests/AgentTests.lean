@@ -239,8 +239,11 @@ private def extensionFixture : Extension := {
     name := "example", description := "Show a message or submit a fixture prompt"
     run := fun args ctx => do
       ctx.showMessage ("Extension received " ++ args)
-      if args == "notice" then ctx.setStatus "example-status" (some "Example status · ")
-      else if args == "clear" then ctx.setStatus "example-status" none
+      if args == "notice" || args == "clear" then
+        for (key, value) in [
+            ("example-status", "Example status · "), ("example-secondary", "Secondary fixture"),
+            ("example-notice", "[Powerline fixture notice]")] do
+          ctx.setStatus key (if args == "notice" then some value else none)
       else ctx.submitPrompt ("raw " ++ args) }]
   sessionStart := fun event => do
     if let some path ← IO.getEnv "LEANPI_EXTENSION_TRACE" then

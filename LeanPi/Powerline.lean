@@ -204,18 +204,18 @@ private def icon (nerd : Bool) (key : String) : String :=
     ("auto", "󰁨", "AC")]
   (icons.find? (·.1 == key)).map (fun (_, nf, ascii) => if nerd then nf else ascii) |>.getD ""
 
-private def separator (nerd : Bool) (style : String) (right := false) : String :=
+private def separator (nerd : Bool) (style : String) : String :=
   match style with
-  | "powerline" => if nerd then (if right then "" else "") else (if right then "<" else ">")
+  | "powerline" => if nerd then "" else ">"
   | "slash" => "/"
   | "pipe" => "|"
   | "block" => if nerd then "█" else "#"
   | "none" => " "
-  | "ascii" => if right then "<" else ">"
+  | "ascii" => ">"
   | "dot" => if nerd then "·" else "."
-  | "chevron" => if right then "‹" else "›"
+  | "chevron" => "›"
   | "star" => "✦"
-  | _ => if nerd then (if right then "" else "") else "|"
+  | _ => if nerd then "" else "|"
 
 private def detectNerdFonts : IO Bool := do
   match ← IO.getEnv "POWERLINE_NERD_FONTS" with
@@ -468,7 +468,8 @@ private def segment (config : Config) (env : Environment) (s : EditorSnapshot) (
     return (if item.selfColorize || item.color.isEmpty then content else tint item.color content) ++ reset
 
 private def fit (parts : List String) (columns separatorWidth : Nat) : List String × List String := Id.run do
-  let mut room := columns
+  if columns < 2 then return ([], parts)
+  let mut room := columns - 2
   let mut fitted := []
   let mut remaining := parts
   for part in parts do
@@ -483,25 +484,15 @@ private def render (config : Config) (env : Environment) (s : EditorSnapshot) : 
   let style := (text (field config.value "separator")).trimAscii.toString.toLower
   let style := if ["powerline", "powerline-thin", "slash", "pipe", "block", "none", "ascii", "dot",
       "chevron", "star"].contains style then style else config.preset.separator
-  let leftSep := separator env.nerd style
-  let rightSep := separator env.nerd style true
-  let sepWidth := Renderer.width leftSep + 2
-  let body (sep : String) (parts : List String) :=
-    String.intercalate (" " ++ esc ++ "38;5;244m" ++ sep ++ reset ++ " ") parts
-  let parts (ids : List String) := (ids.map (segment config env s)).filter (!·.isEmpty)
-  let (left, overflowLeft) := fit (parts config.left) (s.columns - 2) sepWidth
-  let left := body leftSep left
-  let right := parts config.right
-  let (right, overflowRight) := if overflowLeft.isEmpty then
-      fit right (s.columns - Renderer.width left - (if left.isEmpty then 2 else 3)) sepWidth
-    else ([], right)
-  let right := body rightSep right
-  let spaces := String.ofList (List.replicate (s.columns - Renderer.width left - Renderer.width right - 2) ' ')
-  let primary := if right.isEmpty then
-      if left.isEmpty then #[] else #[" " ++ left ++ reset ++ " "]
-    else #[" " ++ left ++ spaces ++ right ++ reset ++ " "]
-  let secondary := (fit (overflowLeft ++ overflowRight ++ parts config.secondary) (s.columns - 2) sepWidth).1
-  let secondary := if secondary.isEmpty then #[] else #[" " ++ body leftSep secondary ++ reset ++ " "]
+  let sep := separator env.nerd style
+  let sepWidth := Renderer.width sep + 2
+  let row (parts : List String) :=
+    if parts.isEmpty then #[] else
+      #[" " ++ String.intercalate (" " ++ esc ++ "38;5;244m" ++ sep ++ reset ++ " ") parts ++ reset ++ " "]
+  let parts := ((config.left ++ config.right ++ config.secondary).map (segment config env s)).filter (!·.isEmpty)
+  let (top, overflow) := fit parts s.columns sepWidth
+  let primary := row top
+  let secondary := row (fit overflow s.columns sepWidth).1
   let notifications := s.statuses.filterMap fun (key, value) =>
     let content := " " ++ value ++ reset
     if !excluded config key && notification value && Renderer.width content <= s.columns then some content else none

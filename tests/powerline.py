@@ -22,21 +22,21 @@ source = "npm:" + package_name + "@0.19.1"
 model = "Footer Fixture"
 prompt = "powerline fixture"
 response = "Powerline fixture passed"
-# Pi emits relative cursor movement while LeanPi emits absolute movement.
-# Match the printed footer independently of the cursor protocol.
-csi = r"\x1b\[[0-?]*[ -/]*[@-~]"
-ansi = re.compile(csi)
-sgr = r"\x1b\[[0-9;]*m"
-bar = re.compile(r" " + sgr + model + r"(?:[^\r\n\x1b]|" + sgr + r")*?\$0\.02(?:" + sgr + r")* ")
-columns = 120
+editor_marker = "powerline editor marker"
+notification = "[Powerline fixture notice]"
+fixture = [ROOT / ".lake/build/bin/leanpi-agent-tests", "extension"]
+
+# Both fullscreen renderers repaint entire rows with CUP followed by EL.
+paint = re.compile(r"\x1b\[(\d+);1H\x1b\[2K(.*?)(?=\x1b\[\d+;\d+H|\x1b\[\?25[hl]|\Z)", re.S)
+ansi = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\))")
 
 
 @contextmanager
-def terminal(cli, project, env, quit_key="/quit\r"):
+def terminal(cli, project, env, width=120, quit_key="/quit\r"):
     master, slave = pty.openpty()
     try:
         tty = Terminal(master, slave)
-        tty.resize(columns, 30)
+        tty.resize(width, 30)
         with subprocess.Popen([*cli, "--no-session", *project_model], cwd=project, env=env,
                               stdin=slave, stdout=slave, stderr=slave) as child:
             try:
@@ -92,39 +92,81 @@ def pi_oracle(project, env, port):
     version = subprocess.run([*sandbox, str(rpc["PI"]), "--offline", "--version"],
                              check=True, text=True, capture_output=True, env=env, cwd=project)
     assert version.stdout.strip() == "1.5.2", version.stdout
-    return [*sandbox, str(rpc["PI"]), "--offline", "--no-skills", "--no-prompt-templates", "--no-themes"]
+    return [*sandbox, str(rpc["PI"]), "--offline", "--tui-mode", "fullscreen",
+            "--no-skills", "--no-prompt-templates", "--no-themes"]
 
 
-def capture_bar(cli, project, env, quit_key="/quit\r"):
-    with terminal(cli, project, env, quit_key) as tty:
-        def wait_raw(predicate):
+def screen_rows(tty):
+    rows = {}
+    for frame in tty.raw.decode(errors="replace").split("\x1b[?2026l")[:-1]:
+        if "\x1b[2J" in frame:
+            rows.clear()
+        rows.update((int(row), value) for row, value in paint.findall(frame))
+    return [value for _, value in sorted(rows.items())]
+
+
+def capture_bar(cli, project, env, width, quit_key="/quit\r", statuses=False):
+    with terminal(cli, project, env, width, quit_key) as tty:
+        def wait_screen(*markers):
             deadline = time.monotonic() + 6
-            while not predicate():
-                assert tty.read(max(0, deadline - time.monotonic())), tty.raw[-7000:].decode(errors="replace")
+            while True:
+                raw = screen_rows(tty)
+                screen = [ansi.sub("", line).rstrip() for line in raw]
+                if all(any(marker in line for line in screen) for marker in markers):
+                    return raw, screen
+                assert tty.read(max(0, deadline - time.monotonic())), "\n".join(screen)
 
-        wait_raw(lambda: b"think:off" in tty.raw)
+        wait_screen("think:off")
         tty.send(prompt + "\r")
-        wait_raw(lambda: response.encode() in tty.raw and bar.search(tty.raw.decode(errors="replace")) is not None)
-        row = list(bar.finditer(tty.raw.decode(errors="replace")))[-1].group()
-        colors = tuple(re.search(r"(\x1b\[38;2;[\d;]+m)" + label, row)[1]
+        wait_screen(response, "$0.02")
+        if statuses:
+            tty.send("/example notice\r")
+            wait_screen(notification, "Example status", "Secondary fixture")
+        tty.send(editor_marker)
+        raw, screen = wait_screen(editor_marker)
+        editor = next(i for i, line in enumerate(screen) if editor_marker in line)
+        markers = (model, "think:off", "dir project", "footer-fixture", "◫ 1.2k/128k", "cache in:", "$0.02",
+                   "Example status", "Secondary fixture", notification)
+        bar = [i for i, line in enumerate(screen) if any(marker in line for marker in markers)]
+        colors = tuple(next(match[1] for i in bar
+                            if (match := re.search(r"(\x1b\[38;2;[\d;]+m)" + label, raw[i])))
                        for label in (model, "dir project"))
-        return ansi.sub("", row), colors
+        above = [screen[i] for i in bar if i < editor]
+        below = [screen[i] for i in bar if i > editor]
+        tty.send("\x15")
+        return (above, below), colors
+
+
+def install_status_fixture(agent):
+    directory = agent / "extensions"
+    directory.mkdir()
+    (directory / "powerline-fixture.ts").write_text('''export default function (pi) {
+  pi.registerCommand("example", {
+    handler: async (_args, ctx) => {
+      ctx.ui.setStatus("example-status", "Example status · ");
+      ctx.ui.setStatus("example-secondary", "Secondary fixture");
+      ctx.ui.setStatus("example-notice", "[Powerline fixture notice]");
+    },
+  });
+}
+''')
 
 
 def check_commands(project, env, settings_path, config):
-    fixture = [ROOT / ".lake/build/bin/leanpi-agent-tests", "extension"]
-    with terminal(fixture, project, env) as tty:
+    settings_path.write_text(json.dumps(config))
+    with terminal(fixture, project, env, width=200) as tty:
         tty.wait("think:off")
         tty.send("/example notice\r")
-        screen = tty.wait("status · Example status")
+        screen = tty.wait("side · Secondary fixture")
         rows = screen.splitlines()
         primary = next(i for i, row in enumerate(rows) if "status · Example status" in row)
         editor = next(i for i, row in enumerate(rows) if row.startswith("›"))
-        assert primary < editor and rows[primary].endswith("status · Example status"), screen
-        assert len(rows[primary]) == columns - 1, screen
-        assert any(row.strip() == "Example status" for row in rows[editor + 1:]), screen
+        assert primary < editor and rows[primary].endswith(
+            "status · Example status | Example status | side · Secondary fixture"), screen
+        assert rows[primary - 1].strip() == notification, screen
         tty.send("/example clear\r")
-        assert "Example status" not in tty.wait("Extension received clear")
+        screen = tty.wait("Extension received clear")
+        assert not any(marker in screen for marker in ("Example status", "Secondary fixture", notification)), screen
         tty.send("/powerline placement toggle\r")
         screen = tty.wait("Powerline placement set to: below")
         rows = screen.splitlines()
@@ -170,23 +212,38 @@ def main(oracle):
         settings_path.write_text(json.dumps(config))
         listed = subprocess.run([*rpc["LEAN"], "list"], cwd=project, env=env, check=True, capture_output=True, text=True)
         assert "extensions: index.ts (compiled into LeanPi)" in listed.stdout, listed.stdout
-        lean = capture_bar(rpc["LEAN"], project, env)
-        expected = (" Footer Fixture | think:off | dir project | ⎇ footer-fixture *1 +1 ?1 | "
-                    "◫ 1.2k/128k (1.0%) AC | cache in: 200 | $0.02 ")
+        pi = pi_oracle(project, env, port) if oracle else None
+        top = (" Footer Fixture | think:off | dir project | ⎇ footer-fixture *1 +1 ?1 | "
+               "◫ 1.2k/128k (1.0%) AC")
+        overflow = " cache in: 200 | $0.02"
+        full = top + " |" + overflow
         expected_colors = ("\x1b[38;2;215;135;175m", "\x1b[38;2;0;175;175m")
-        assert lean == (expected, expected_colors), lean
-        if oracle:
-            pi = capture_bar(pi_oracle(project, env, port), project, env, "\x04")
-            assert pi == lean, (pi, lean)
-            print(f"Pi 1.5.2 = LeanPi ({columns}×30): {pi[0].strip()}")
-            print("Matching foreground RGB: model 215,135,175; path 0,175,175")
-        else:
-            print("Powerline default row and model/path colours passed")
+
+        def compare(width, expected, statuses=False):
+            cli = fixture if statuses else rpc["LEAN"]
+            lean = capture_bar(cli, project, env, width, statuses=statuses)
+            assert lean == (expected, expected_colors), lean
+            if pi:
+                actual = capture_bar(pi, project, env, width, "\x04", statuses)
+                assert actual == lean, (actual, lean)
+                print(f"Pi 1.5.2 = LeanPi ({width}×30)")
+                for where, rows in zip(("above", "below"), actual[0]):
+                    for row in rows:
+                        print(f"  {where}: {row.strip()}")
+
+        compare(120, ([full], []))
+        compare(100, ([top], [overflow]))
 
         config["powerline"]["customItems"] = {
-            "example": {"statusKey": "example-status", "prefix": "status", "position": "right",
-                        "excludeFromExtensionStatuses": False}}
+            "example-status": {"statusKey": "example-status", "prefix": "status", "position": "right",
+                               "excludeFromExtensionStatuses": False},
+            "example-secondary": {"statusKey": "example-secondary", "prefix": "side", "position": "secondary"}}
         settings_path.write_text(json.dumps(config))
+        if pi:
+            install_status_fixture(agent)
+        with_status = full + " | status · Example status | Example status | side · Secondary fixture"
+        compare(200, ([" " + notification, with_status], []), statuses=True)
+        print("Powerline rows, overflow, statuses and model/path colours passed")
         check_commands(project, env, settings_path, config)
         print("Powerline package filters, status rows, placement, toggle and preset persistence passed")
 
