@@ -211,7 +211,7 @@ private def handle (rt : Runtime) (jobs : Jobs) (cmd : Command) : IO (Option Jso
     let saved ← match cmd.kind with
       | "new_session" => Session.create live.cwd dir path
       | "switch_session" => do
-        let saved ← Session.load ⟨path.getD ""⟩
+        let saved ← Session.load (← Tools.absolutePath live.cwd (path.getD ""))
         pure (if rt.opts.persist then saved else { saved with path := none })
       | "clone" | "fork" => do
         let some id := forkId.or live.saved.leaf |
@@ -229,7 +229,9 @@ private def handle (rt : Runtime) (jobs : Jobs) (cmd : Command) : IO (Option Jso
       | _ => pure live.saved
     let selection : AgentPrint.Args := if cmd.kind == "switch_session" then { resourceTrust := rt.opts.resourceTrust }
       else { model := some live.model.fullId, thinking := some live.thinking, resourceTrust := rt.opts.resourceTrust }
-    rt.reset (← remember (← loadLive selection rt.dir live.cwd rt.catalog saved))
+    -- Like Pi, a switched-to session runs in the cwd recorded in its header.
+    let cwd ← if cmd.kind == "switch_session" then Tools.absolutePath live.cwd (str saved.header "cwd") else pure live.cwd
+    rt.reset (← remember (← loadLive selection rt.dir cwd rt.catalog saved))
     return some (Json.mkObj (field "cancelled" false :: optional "text" selected))
   | "compact" =>
     let focus := (← cmd.readOptional "customInstructions").getD ""
@@ -248,11 +250,12 @@ private def handle (rt : Runtime) (jobs : Jobs) (cmd : Command) : IO (Option Jso
   | "bash" =>
     let command : String ← cmd.require "command"
     let exclude : Option Bool ← cmd.readOptional "excludeFromContext"
-    let cwd := (← rt.snapshot).cwd
+    let live ← rt.snapshot
     let cancel ← IO.mkRef false
     let task ← IO.asTask (prio := .dedicated) do
       try
-        let result ← Tools.executeBash cwd command cancel.get fun delta =>
+        let result ← Tools.executeBash live.cwd command cancel.get (shellPath := live.settings.shellPath)
+            (shellCommandPrefix := live.settings.shellCommandPrefix) fun delta =>
           rt.emit (typed "bash_execution_update" (field "delta" delta :: optional "id" cmd.id))
         rt.recordBash {
           command, output := result.output, exitCode := result.exitCode

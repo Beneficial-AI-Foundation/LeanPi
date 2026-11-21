@@ -96,12 +96,9 @@ structure RetrySettings where
 private def RetrySettings.delay (settings : RetrySettings) (attempt : Nat) : Nat :=
   min settings.maxDelayMs (settings.baseDelayMs * 2 ^ min (attempt - 1) 32)
 
-def Runtime.retrySettings (rt : Runtime) (cwd : FilePath) : IO RetrySettings := do
-  let read (path : FilePath) : IO Json := do
-    let raw ← Settings.readOptional path
-    return raw.bind (Json.parse · |>.toOption) |>.getD .null
-  let layers := #[get (← read (rt.dir / "settings.json")) "retry",
-    get (← read (cwd / ".pi" / "settings.json")) "retry"]
+def Runtime.retrySettings (rt : Runtime) (settings : Settings.Config) : IO RetrySettings := do
+  -- Settings.load already dropped untrusted project settings.
+  let layers := #[get settings.global "retry", get settings.project "retry"]
   let config := layers.foldl (init := ({} : RetrySettings)) fun old layer => {
     enabled := (layer.getObjValAs? Bool "enabled").toOption.getD old.enabled
     maxRetries := (layer.getObjValAs? Nat "maxRetries").toOption.getD old.maxRetries
@@ -139,9 +136,9 @@ private def waitRetry (rt : Runtime) (delay : Nat) (scheduled : IO Unit) : IO Bo
   finally
     rt.retrying.set false
 
-private def Runtime.summarize (rt : Runtime) (cwd : FilePath) (reason : String)
+private def Runtime.summarize (rt : Runtime) (settings : Settings.Config) (reason : String)
     (action : IO α) : IO α := do
-  let retry ← rt.retrySettings cwd
+  let retry ← rt.retrySettings settings
   let mut attempt := 0
   let retried ← IO.mkRef false
   try
@@ -181,7 +178,7 @@ def Runtime.compact (rt : Runtime) (reason : String) (focus : Option String)
       if reason == "manual" && live.saved.entries.back?.any (fun entry => str entry "type" == "compaction") then
         throw (IO.userError "Already compacted")
       let focus := if reason == "overflow" then some "" else focus
-      let some (saved, summary) ← rt.summarize live.cwd reason
+      let some (saved, summary) ← rt.summarize settings reason
           (compactSession live.saved live.model live.thinking settings parts focus rt.cancelled.get (some rt.appendEntry)) |
         throw (IO.userError "Nothing to compact (session too small)")
       let entry := saved.entries.back!
@@ -229,7 +226,7 @@ def Runtime.submit (rt : Runtime) (user : UserMessage) : IO Unit := do
     let model := live.model
     let request ← model.request live.thinking (Prompt.render parts) history live.settings.tools
     let some transport := model.transport | throw (IO.userError "Unsupported model API")
-    let retry ← rt.retrySettings live.cwd
+    let retry ← rt.retrySettings live.settings
     let stream (request : ModelRequest) (emit : Emit) (cancelled : BaseIO Bool) :=
       model.stream request (fun event => emit (match event with
         | .done message => .done { message with thinkingLevel := some live.thinking }
@@ -246,6 +243,7 @@ def Runtime.submit (rt : Runtime) (user : UserMessage) : IO Unit := do
     let cancelled : BaseIO Bool := do return (← rt.cancelled.get) || (← Terminal.interrupted)
     let result ← LeanPi.Agent.runMessages {
       provider, providerName := model.provider, request, cwd := live.cwd, cancelled
+      shellPath := live.settings.shellPath, shellCommandPrefix := live.settings.shellCommandPrefix
       queueModes := some <$> rt.modes.get, onDequeue := rt.queueUpdate
       prepareMessages := fun _ => do
         unless ← rt.cancelled.get do discard (rt.compact "threshold" none)

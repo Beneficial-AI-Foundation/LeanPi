@@ -164,6 +164,9 @@ def tool_rpc(cli, cwd, env, *args):
 
 def check_rpc_commands(root, project, env):
     session_dir = root / "rpc-sessions"
+    agent_settings = Path(env["PI_CODING_AGENT_DIR"]) / "settings.json"
+    settings = json.loads(agent_settings.read_text()) if agent_settings.exists() else {}
+    agent_settings.write_text(json.dumps({**settings, "shellCommandPrefix": "export LEANPI_RPC_PREFIX=prefixed"}))
     with Rpc().open(LEAN, project, env, "--session-dir", str(session_dir), "--name", "Startup name") as rpc:
         initial = rpc.call("get_state")
         assert initial["sessionName"] == "Startup name" and Path(initial["sessionFile"]).parent == session_dir
@@ -198,6 +201,7 @@ def check_rpc_commands(root, project, env):
         events = rpc.until(lambda e: e.get("type") == "response" and e.get("id") == bash)
         assert events[0] == {"type": "bash_execution_update", "id": bash, "delta": "from bash\n"}
         assert events[-1]["data"] == {"output": "from bash\n", "cancelled": False, "truncated": False, "exitCode": 3}
+        assert rpc.call("bash", command='printf "%s" "$LEANPI_RPC_PREFIX"')["output"] == "prefixed"
         cancelled_bash = rpc.send("bash", command="printf 'started\\n'; sleep 4")
         rpc.until(lambda e: e.get("id") == cancelled_bash and e["type"] == "bash_execution_update")
         abort = rpc.send("abort_bash")
