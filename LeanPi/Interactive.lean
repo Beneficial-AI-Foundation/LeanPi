@@ -27,6 +27,7 @@ inductive Event where
 messages, completed messages and tool results in order, then returns. The cancellation
 predicate is already set when the UI calls abort. Session operations run while idle. -/
 structure Agent where
+  commands : Array Extension.Command := #[]
   submit : String → (Event → IO Unit) → BaseIO Bool → IO Unit
   models : IO (Array String)
   switchModel : String → IO Unit
@@ -107,6 +108,7 @@ private structure State where
   quit : Bool := false
   login : Bool := false
   initialPrompt : String := ""
+  extensionCommands : Array Extension.Command := #[]
 
 private def push (queue : Std.Mutex (Array Pending)) (event : Pending) : BaseIO Unit :=
   queue.atomically (modify (·.push event))
@@ -185,6 +187,10 @@ private def trustMenu (state : State) (mode : TrustMenu) : State :=
 
 private def commands (state : State) : Array Choice := Id.run do
   let mut commands := commandTable
+  for command in state.extensionCommands do
+    let id := "/" ++ command.name
+    unless commands.any (·.id == id) do
+      commands := commands.push { id, label := id ++ "  " ++ command.description }
   if (state.resources.paths.setting "enableSkillCommands").getD true then
     commands := commands ++ state.resources.skills.map fun skill =>
       let id := "/skill:" ++ skill.name
@@ -320,6 +326,22 @@ private def command (agent : Agent) (work : Work) (stdout : IO.FS.Stream) (state
       else "Unknown command · " ++ cmd
     return { state with status }
 
+private def submitInput (agent : Agent) (work : Work) (state : State) (text : String)
+    (followUp : Bool := false) : IO State := do
+  let status ← IO.mkRef state.status
+  let prompt ← match Extension.findCommand state.extensionCommands text with
+    | none => pure (some text)
+    | some (command, args) => Extension.runCommand command args status.set
+  let state := { state with status := ← status.get }
+  let some prompt := prompt | return state
+  if state.running then
+    if state.compacting || state.cancelling then return state
+    let some enqueue := agent.enqueue | return { state with status := "A request is running" }
+    enqueue followUp prompt
+    return { state with status := if followUp then "Follow-up queued" else "Steering message queued" }
+  start work (agent.submit prompt)
+  return { state with running := true }
+
 private def selectTheme (state : State) (name : String) : IO State := do
   let palette ← loadTheme state.config.themes name
   saveTheme state.config.dir name
@@ -366,8 +388,7 @@ private def useChoice (agent : Agent) (work : Work) (state : State) (kind : Over
     let updated := resourceDiagnostics { state with config, resources, info := ← agent.sessionInfo, initialPrompt := "" }
     let updated := { updated with status := if trusted then "Project resources loaded" else "Project resources disabled" }
     if state.initialPrompt.isEmpty then return updated
-    start work (agent.submit state.initialPrompt)
-    return { updated with running := true }
+    submitInput agent work updated state.initialPrompt
   | .help => return { state with editor := state.editor.insert (choice.id ++ " ") }
   | .info => return state
 
@@ -477,14 +498,9 @@ private def handleKey (agent : Agent) (work : Work)
     if commandTable.any (·.id == first) then
       let state := { state with editor := state.editor.submitted prompt, completion := none, status := "" }
       return ← command agent work stdout state prompt
-    let cleared := { state with editor := state.editor.submitted prompt, completion := none, scroll := 0 }
-    if state.running then
-      if state.compacting || state.cancelling then return state
-      let some enqueue := agent.enqueue | return { state with status := "A request is running" }
-      enqueue followUp prompt
-      return { cleared with status := if followUp then "Follow-up queued" else "Steering message queued" }
-    start work (agent.submit prompt)
-    return { cleared with status := "", running := true }
+    if state.running && (state.compacting || state.cancelling) then return state
+    let cleared := { state with editor := state.editor.submitted prompt, completion := none, scroll := 0, status := "" }
+    return ← submitInput agent work cleared prompt followUp
   if binding "tui.input.tab" then
     if let some completion ← complete state.editor state.cwd (commands state) then
       return { state with completion := some completion }
@@ -600,13 +616,11 @@ def run (agent : Agent) (resume : Bool := false) (prompt : String := "")
   let mut result ← withWork fun stdout keyboard => do
     let warnings := resources.warnings ++ config.warnings
     let status := (warnings[0]?.getD "").splitOn "\n" |>.head!
-    let state : State := { config, resources, cwd, info, transcript, status }
+    let state : State := { config, resources, cwd, info, transcript, status, extensionCommands := agent.commands }
     let state ← if resume then pure (showMenu { state with editor := state.editor.insert prompt } (.resume true)
         "Resume session" (← agent.sessions))
       else if resources.paths.askToTrust then pure (trustMenu { state with initialPrompt := prompt } .startup)
-      else if prompt.isEmpty then pure state else do
-        start work (agent.submit prompt)
-        pure { state with running := true }
+      else if prompt.isEmpty then pure state else submitInput agent work state prompt
     runScreen agent state work stdout keyboard
   while result.2.login do
     let status ← try

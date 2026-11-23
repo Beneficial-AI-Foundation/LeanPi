@@ -90,7 +90,7 @@ private def contextBody (request : ModelRequest) (codex : Bool := true) : Json :
     | .compactionSummary msg => input := input.push (userInput (.text msg.summary))
     | .bashExecution msg =>
       unless msg.excludeFromContext == some true do
-        input := input.push (userInput (.text s!"$ {msg.command}\n{msg.output}"))
+        input := input.push (userInput (.text msg.contextText))
     | _ => pure ()
   let fields := [("model", toJson request.model), ("instructions", toJson request.systemPrompt), ("input", .arr input),
     ("store", toJson false), ("stream", toJson true)]

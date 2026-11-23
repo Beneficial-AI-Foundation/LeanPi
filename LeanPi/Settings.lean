@@ -91,13 +91,16 @@ private def trustEntries (path : FilePath) (value : Json) : IO (List (String × 
     throw (IO.userError s!"Invalid project trust decisions in {path}")
   return entries
 
-def setTheme (dir : FilePath) (name : String) : IO Unit := do
+/-- Read-modify-write of the global settings.json under Pi's lock; `update` gets an object. -/
+def updateSettings (dir : FilePath) (update : Json → Except String Json) : IO Unit := do
   IO.FS.createDirAll dir
   let path := dir / "settings.json"
   withConfigLock path do
-    let current ← readSettings path
-    let updated := current.setObjVal! "theme" (toJson name)
+    let updated ← IO.ofExcept (update (← readSettings path))
     FileIO.writeInPlace path.toString (configFormat updated |>.pretty |>.toUTF8) none
+
+def setTheme (dir : FilePath) (name : String) : IO Unit :=
+  updateSettings dir fun json => .ok (json.setObjVal! "theme" (toJson name))
 
 def setProjectTrust (dir cwd : FilePath) (trusted : Bool) : IO Unit := do
   IO.FS.createDirAll dir
@@ -136,6 +139,14 @@ private def needsTrust (cwd : FilePath) : IO Bool := do
     if some path != home && (← (path / ".agents" / "skills").pathExists) then return true
     current := path.parent.filter (· != path)
   return false
+
+/-- Package updates consult saved project trust unless the caller explicitly overrides it. -/
+def packageTrust (dir cwd : FilePath) (override : Option Bool) (updating : Bool) : IO (Option Bool) := do
+  if override.isSome then return override
+  let saved ← storedTrust dir cwd
+  if updating then return some (saved.getD false)
+  if saved.isSome || (← needsTrust cwd) then return saved
+  return some true
 
 private def modifier (name : String) : Bool := name.startsWith "+" || name.startsWith "-"
 

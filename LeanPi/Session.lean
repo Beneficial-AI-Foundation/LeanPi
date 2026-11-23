@@ -23,7 +23,7 @@ private def hex (bytes : ByteArray) : String :=
   String.ofList (bytes.data.toList.flatMap fun byte =>
     [digits[byte.toNat / 16]!, digits[byte.toNat % 16]!])
 
-private def uuid : IO String := do
+def uuid : IO String := do
   let bytes ← IO.getRandomBytes 16
   let data := (bytes.data.set! 6 ((bytes[6]! &&& 15) ||| 64)).set! 8 ((bytes[8]! &&& 63) ||| 128)
   let x := hex ⟨data⟩
@@ -59,11 +59,12 @@ private def insert (session : State) (entry : Json) : Except String State := do
     byId := session.byId.insert id entry
     leaf := some id }
 
-def create (cwd : FilePath) (dir : Option FilePath := none) : IO State := do
+def create (cwd : FilePath) (dir : Option FilePath := none) (parent : Option String := none) : IO State := do
   let id ← uuid
   let timestamp ← isoTime
   let header := Json.mkObj [("type", toJson "session"), ("version", toJson (3 : Nat)),
     ("id", toJson id), ("timestamp", toJson timestamp), ("cwd", toJson cwd.toString)]
+  let header := parent.elim header fun path => header.setObjVal! "parentSession" (toJson path)
   let path := dir.map fun dir => dir / s!"{(timestamp.replace ":" "-").replace "." "-"}_{id}.jsonl"
   return { path, header }
 

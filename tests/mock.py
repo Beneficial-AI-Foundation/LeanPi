@@ -108,10 +108,51 @@ class Mock(http.server.BaseHTTPRequestHandler):
                 {"type": "message_stop"},
             ]
         else:
-            assert body["tools"][0]["function"]["parameters"]["required"] == ["path"]
             messages = body["messages"]
-            assert messages[0]["role"] == "system" and messages[1]["content"] == "check compatibility"
-            if len(messages) == 2:
+            assert messages[0]["role"] in ("system", "developer")
+            last_user = next(message["content"] for message in reversed(messages) if message["role"] == "user")
+            if isinstance(last_user, list):
+                last_user = last_user[0]["text"]
+            if last_user.startswith("<conversation>"):
+                assert not body.get("tools")
+                if "hold summary fixture" in last_user:
+                    time.sleep(2)
+                if "retry summaries" in last_user and not getattr(self.server, "retried_summary", False):
+                    self.server.retried_summary = True
+                    self.headers_for(503, 0)
+                    return
+                deltas, reason = [{"content": "fixture summary"}], "stop"
+            elif last_user.startswith("resume"):
+                assert any(message["role"] == "tool" and message["content"] == "after\n" for message in messages)
+                deltas, reason = [{"content": "Resumed fixture"}], "stop"
+            elif last_user == "signal retry fixture" or (
+                    last_user == "retry fixture" and not getattr(self.server, "retried", False)):
+                self.server.retried = True
+                self.headers_for(503, 0)
+                return
+            elif last_user in ("slow fixture", "hold session fixture"):
+                time.sleep(1 if last_user == "hold session fixture" else 0.35)
+                deltas, reason = [{"content": "Finished fixture"}], "stop"
+            elif last_user in ("extension allow", "extension block"):
+                blocked = last_user.endswith("block")
+                assert any(t["function"]["name"] == "fixture_echo" for t in body["tools"])
+                if messages[-1]["role"] == "tool":
+                    content = messages[-1]["content"]
+                    guarded = blocked or "tool_call failed" in content
+                    assert ("blocked by extension" if blocked else "extension tool ran") in content or guarded, content
+                    # Like Pi, tool_result hooks run only for calls that were not blocked.
+                    assert ("after extension tool" in content) != guarded, content
+                    deltas, reason = [{"content": "Extension fixture passed"}], "stop"
+                else:
+                    deltas = [{"tool_calls": [{"index": 0, "id": "ext-1", "type": "function",
+                                               "function": {"name": "fixture_echo",
+                                                            "arguments": json.dumps({"block": blocked})}}]}]
+                    reason = "tool_calls"
+            elif last_user != "check compatibility":
+                deltas, reason = [{"content": "Finished fixture"}], "stop"
+            elif len(messages) == 2:
+                read_tool = next(tool for tool in body["tools"] if tool["function"]["name"] == "read")
+                assert read_tool["function"]["parameters"]["required"] == ["path"]
                 deltas = [{"tool_calls": [{"index": 0, "id": "read-1", "type": "function",
                                            "function": {"name": "read", "arguments": '{"path":'}}]},
                           {"tool_calls": [{"index": 0, "function": {"arguments": '"demo.txt"}'}}]}]
@@ -121,16 +162,25 @@ class Mock(http.server.BaseHTTPRequestHandler):
                 assert messages[3] == {"role": "tool", "tool_call_id": "read-1", "content": "after\n"}
                 deltas = [{"content": "Compatibility passed"}]
                 reason = "stop"
-            events = [{"id": "completion-fixture", "choices": [{"index": 0, "delta": delta}]} for delta in deltas]
+            events = [{"id": "completion-fixture", "object": "chat.completion.chunk",
+                       "created": 0, "model": "wire-fixture",
+                       "choices": [{"index": 0, "delta": delta}]} for delta in deltas]
             events += [
                 {"choices": [{"index": 0, "delta": {}, "finish_reason": reason}]},
                 {"choices": [], "usage": {"prompt_tokens": 5, "completion_tokens": 4, "total_tokens": 9}},
             ]
-        data = "".join("data: " + json.dumps(event) + "\n\n" for event in events).encode()
+        frames = [("data: " + json.dumps(event) + "\n\n").encode() for event in events]
         if not anthropic:
-            data += b"data: [DONE]\n\n"
-        self.headers_for(200, len(data), "text/event-stream")
-        self.wfile.write(data)
+            frames.append(b"data: [DONE]\n\n")
+        self.headers_for(200, sum(map(len, frames)), "text/event-stream")
+        try:
+            for frame in frames:
+                if not anthropic:
+                    # Let both readers observe each provider snapshot before the next chunk changes it.
+                    time.sleep(0.025)
+                self.wfile.write(frame)
+        except (BrokenPipeError, ConnectionResetError):
+            pass  # The abort tests can close a streamed response between frames.
 
     def do_POST(self):
         if self.path in ("/v1/messages", "/chat/completions"):
@@ -314,14 +364,14 @@ def read_until(master, expected):
 
 
 @contextmanager
-def interactive_terminal(args, cwd, env, columns=112):
+def interactive_terminal(args, cwd, env, columns=112, cli=None):
     Terminal = runpy.run_path("tests/tui.py")["Terminal"]
     master, slave = pty.openpty()
     try:
         tty = Terminal(master, slave)
         tty.resize(columns, 36)
         initial = termios.tcgetattr(slave)
-        with subprocess.Popen([BIN / "leanpi", *args], cwd=cwd, env=env, stdin=slave, stdout=slave, stderr=slave) as child:
+        with subprocess.Popen([*(cli or [BIN / "leanpi"]), *args], cwd=cwd, env=env, stdin=slave, stdout=slave, stderr=slave) as child:
             try:
                 yield tty
                 tty.send("/quit\r")

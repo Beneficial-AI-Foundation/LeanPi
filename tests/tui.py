@@ -172,6 +172,24 @@ def run(tty, child, theme):
     return captured
 
 
+def fixture_theme():
+    colors = dict.fromkeys("""
+        accent border borderAccent borderMuted success error warning muted dim text thinkingText
+        selectedBg userMessageBg userMessageText customMessageBg customMessageText customMessageLabel
+        toolPendingBg toolSuccessBg toolErrorBg toolTitle toolOutput mdHeading mdLink mdLinkUrl mdCode
+        mdCodeBlock mdCodeBlockBorder mdQuote mdQuoteBorder mdHr mdListBullet toolDiffAdded
+        toolDiffRemoved toolDiffContext syntaxComment syntaxKeyword syntaxFunction syntaxVariable
+        syntaxString syntaxNumber syntaxType syntaxOperator syntaxPunctuation thinkingOff thinkingMinimal
+        thinkingLow thinkingMedium thinkingHigh thinkingXhigh bashMode
+    """.split(), "")
+    colors.update({"accent": "accent", "border": "#1a4", "thinkingText": "oklch(65% 0.2 140)"})
+    return {
+        "name": "fixture",
+        "vars": {"green": 83, "accent": "green"},
+        "colors": colors,
+    }
+
+
 def main():
     with tempfile.TemporaryDirectory(prefix="leanpi-tui-") as tmp:
         path = Path(tmp)
@@ -179,22 +197,8 @@ def main():
         agent = path / "agent"
         agent.mkdir()
         (agent / "themes").mkdir()
-        colors = dict.fromkeys("""
-            accent border borderAccent borderMuted success error warning muted dim text thinkingText
-            selectedBg userMessageBg userMessageText customMessageBg customMessageText customMessageLabel
-            toolPendingBg toolSuccessBg toolErrorBg toolTitle toolOutput mdHeading mdLink mdLinkUrl mdCode
-            mdCodeBlock mdCodeBlockBorder mdQuote mdQuoteBorder mdHr mdListBullet toolDiffAdded
-            toolDiffRemoved toolDiffContext syntaxComment syntaxKeyword syntaxFunction syntaxVariable
-            syntaxString syntaxNumber syntaxType syntaxOperator syntaxPunctuation thinkingOff thinkingMinimal
-            thinkingLow thinkingMedium thinkingHigh thinkingXhigh bashMode
-        """.split(), "")
-        colors.update({"accent": "accent", "border": "#1a4", "thinkingText": "oklch(65% 0.2 140)"})
         theme = agent / "themes" / "fixture.json"
-        theme.write_text(json.dumps({
-            "name": "fixture",
-            "vars": {"green": 83, "accent": "green"},
-            "colors": colors,
-        }))
+        theme.write_text(json.dumps(fixture_theme()))
         (agent / "keybindings.json").write_text(json.dumps({"app.model.select": ["alt+m"]}))
         env = {**os.environ, "PI_CODING_AGENT_DIR": str(agent), "HOME": tmp, "LEANPI_TEST_TUI": "1"}
 

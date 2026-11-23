@@ -1,4 +1,4 @@
-import LeanPi.Settings
+import LeanPi.PackageSource
 
 namespace LeanPi.Resources
 open Lean System
@@ -22,13 +22,13 @@ private def normal (path : FilePath) : FilePath := Id.run do
     else unless ["", "."].contains component do parts := component :: parts
   return ⟨(if path.isAbsolute then "/" else "") ++ String.intercalate "/" parts.reverse⟩
 
-private def resolve (base : FilePath) (home : Option FilePath) (entry : String) : Option FilePath :=
+def resolve (base : FilePath) (home : Option FilePath) (entry : String) : Option FilePath :=
   let entry := entry.trimAscii.toString
   if entry == "~" then home
   else if entry.startsWith "~/" then home.map fun home => normal (home / (entry.drop 2).toString)
   else some (normal (base / entry))
 
-private def relative (base path : FilePath) : String :=
+def relative (base path : FilePath) : String :=
   let rec diff : List String → List String → List String
     | a :: as, b :: bs => if a == b then diff as bs else List.replicate (as.length + 1) ".." ++ b :: bs
     | as, bs => List.replicate as.length ".." ++ bs
@@ -79,14 +79,17 @@ private def ignored (rules : Array (FilePath × Array String)) (path : FilePath)
   return skip
 
 private inductive Kind where
-  | skills | prompts | themes
+  | skills | prompts | themes | extensions
   deriving BEq
 
 private def Kind.key : Kind → String
-  | .skills => "skills" | .prompts => "prompts" | .themes => "themes"
+  | .skills => "skills" | .prompts => "prompts" | .themes => "themes" | .extensions => "extensions"
 
-private def Kind.suffix : Kind → String
-  | .themes => ".json" | _ => ".md"
+private def Kind.matches (kind : Kind) (name : String) : Bool :=
+  match kind with
+  | .extensions => [".ts", ".js", ".mts", ".mjs", ".cts", ".cjs"].any (name.endsWith ·)
+  | .themes => name.endsWith ".json"
+  | _ => name.endsWith ".md"
 
 private partial def collect (kind : Kind) (dir : FilePath) (recursive agents : Bool)
     (parents : Array FilePath := #[]) (rules : Array (FilePath × Array String) := #[]) :
@@ -104,13 +107,39 @@ private partial def collect (kind : Kind) (dir : FilePath) (recursive agents : B
         if isDir && recursive then
           paths := paths ++ (← collect kind entry.path recursive agents (parents.push real) rules)
         else if !isDir && (kind != .skills || (parents.isEmpty != agents)) &&
-            entry.fileName.endsWith kind.suffix && (← file entry.path) then
+            kind.matches entry.fileName && (← file entry.path) then
           paths := paths.push entry.path
   return paths
 
-private def collectPath (kind : Kind) (path : FilePath) : IO (Array FilePath) := do
-  if ← path.isDir then return ← collect kind path true false
-  if path.toString.endsWith kind.suffix && (← file path) then return #[path]
+private def extensionEntryPoints (dir : FilePath) (home : Option FilePath) : IO (Array FilePath) := do
+  let manifest ← try readJson (dir / "package.json") catch _ => pure .null
+  let declared := ((manifest.getObjVal? "pi").bind (·.getObjValAs? (Array String) "extensions")).toOption.getD #[]
+  let paths ← (declared.filterMap (resolve dir home)).filterM fun path =>
+    if Kind.extensions.matches path.toString then file path else pure false
+  unless paths.isEmpty do return paths
+  for name in ["index.ts", "index.js"] do
+    let path := dir / name
+    if ← file path then return #[path]
+  return #[]
+
+private def collectExtensions (dir : FilePath) (home : Option FilePath) : IO (Array FilePath) := do
+  let direct ← extensionEntryPoints dir home
+  unless direct.isEmpty do return direct
+  let rules := #[(dir, ← ignoreRules dir)]
+  let mut paths := #[]
+  for entry in ← entries dir do
+    unless entry.fileName.startsWith "." || entry.fileName == "node_modules" do
+      let isDir ← entry.path.isDir
+      unless ignored rules entry.path isDir do
+        if isDir then paths := paths ++ (← extensionEntryPoints entry.path home)
+        else if (entry.fileName.endsWith ".ts" || entry.fileName.endsWith ".js") && (← file entry.path) then
+          paths := paths.push entry.path
+  return paths
+
+private def collectPath (kind : Kind) (path : FilePath) (home : Option FilePath) : IO (Array FilePath) := do
+  if ← path.isDir then
+    return ← if kind == .extensions then collectExtensions path home else collect kind path true false
+  if kind.matches path.toString && (← file path) then return #[path]
   return #[]
 
 private def modifier (pattern : String) : Bool :=
@@ -168,13 +197,13 @@ private def packageFiles (path : FilePath) (home : Option FilePath) (kind : Kind
       if filter.getStr?.isOk &&
           ["skills", "prompts", "themes", "extensions"].any (fun field => (pi.getObjVal? field).isOk) then
         return #[]
-      collect kind (path / key) true false
+      collectPath kind (path / key) home
     | some entries => do
       let mut paths := #[]
       for entry in entries do
         unless modifier entry do
           let roots ← if wildcard entry then expandGlob path (entry.splitOn "/") else pure (resolve path home entry).toArray
-          for root in roots do paths := paths ++ (← collectPath kind root)
+          for root in roots do paths := paths ++ (← collectPath kind root home)
       pure (paths.filter fun file => enabled path home file (entries.filter modifier))
   let selected (file : FilePath) :=
     match filter.getObjValAs? (Array String) key with
@@ -190,20 +219,21 @@ private def packageFiles (path : FilePath) (home : Option FilePath) (kind : Kind
     override.getD (deltaPatterns.isNone || (filter.getObjValAs? Bool "autoload").toOption != some false) &&
       (override.isSome || selected file)
 
-private def npmName (spec : String) : String :=
-  let name := String.intercalate "@" ((spec.splitOn "@").take (if spec.startsWith "@" then 2 else 1))
-  name.trimAscii.toString
+def packageExtensions (path : FilePath) (home : Option FilePath) (entry : Json)
+    (delta : Option Json := none) : IO (Array FilePath) := do
+  if ← file path then return if Kind.extensions.matches path.toString then #[path] else #[]
+  packageFiles path home .extensions entry delta
 
-private def gitIdentity (source : String) : Option String := do
-  let source := if source.startsWith "git:" then (source.drop 4).toString else source
-  let url ← (source.splitOn "://")[1]?.or (if source.startsWith "git@" then
-    some (source.replace ":" "/") else if source.startsWith "github.com/" then some source else none)
-  let host :: parts := url.splitOn "/" | none
-  if parts.length < 2 then none else do
-    let host := (host.splitOn "@").getLast?.getD host
-    let rest := ((String.intercalate "/" parts).splitOn "@").head!
-    let rest := if rest.endsWith ".git" then (rest.dropEnd 4).toString else rest
-    return host ++ "/" ++ rest
+def packageRoot (base cwd : FilePath) (home : Option FilePath) (source : PackageSource.Source)
+    (legacy : Option FilePath := none) : IO (Option (String × FilePath)) := do
+  match source with
+  | .npm spec name _ =>
+    let some name ← PackageSource.installedNpmName readJson base cwd spec name | return none
+    let root := base / "npm" / "node_modules" / name
+    let path ← if (← root.pathExists) then pure root else pure ((legacy.map (· / name)).getD root)
+    return some ("npm:" ++ name, path)
+  | .git git => return some ("git:" ++ git.path, base / "git" / git.path)
+  | .local path => return (resolve base home path).map fun root => (root.toString, root)
 
 private structure Package where
   identity : String
@@ -212,30 +242,34 @@ private structure Package where
   user : Bool
   delta : Option Json := none
 
-private def npmRoot : IO (Option FilePath) := do
+def npmRoot : IO (Option FilePath) := do
   try
     let result ← IO.Process.output { cmd := "npm", args := #["root", "-g"] }
     return if result.exitCode == 0 then some ⟨result.stdout.trimAscii.toString⟩ else none
   catch _ => return none
 
-private def packages (dir project : FilePath) (home : Option FilePath)
+private def packages (dir project cwd : FilePath) (home : Option FilePath)
     (global projectSettings : Json) : IO (Array Package × Bool) := do
   let mut sources : Array Package := #[]
   let mut legacy : Option (Option FilePath) := none
   for (base, settings, user) in [(project, projectSettings, false), (dir, global, true)] do
-    for entry in (settings.getObjValAs? (Array Json) "packages").toOption.getD #[] do
-      if let some source := entry.getStr?.toOption.or (entry.getObjValAs? String "source").toOption then
-        let resolved ← if source.startsWith "npm:" then do
-          let name := npmName (source.drop 4).toString
-          let root := base / "npm" / "node_modules" / name
-          if !(← root.pathExists) && user then
-            if legacy.isNone then legacy := some (← npmRoot)
-            pure (some ("npm:" ++ name, (legacy.join.map (· / name)).getD root))
-          else pure (some ("npm:" ++ name, root))
-        else if let some name := gitIdentity source then pure (some ("git:" ++ name, base / "git" / name))
-        else pure ((resolve base home source).map fun root => (root.toString, root))
+    for entry in PackageSource.entries settings do
+      if let some raw := PackageSource.entrySource entry then
+        let .ok source := PackageSource.parse raw |
+          sources := sources.push { identity := raw, root := "", filter := entry, user }
+          continue
+        let resolved ← packageRoot base cwd home source
+        let resolved ← match source, resolved with
+          | .npm _ _ _, some (_, root) =>
+            if user && !(← root.pathExists) then
+              if legacy.isNone then legacy := some (← npmRoot)
+              packageRoot base cwd home source legacy.join
+            else pure resolved
+          | _, _ => pure resolved
         if let some (identity, root) := resolved then
           sources := sources.push { identity, root, filter := entry, user }
+        else
+          sources := sources.push { identity := raw, root := "", filter := entry, user }
   let mut installed := #[]
   let mut seen : Array String := #[]
   let mut skipped := false
@@ -246,7 +280,7 @@ private def packages (dir project : FilePath) (home : Option FilePath)
           let base := (sources.find? fun other => !pkg.user && other.user && other.identity == pkg.identity).getD pkg
           { base with delta := some pkg.filter }
         else pkg
-      if ← pkg.root.isDir then installed := installed.push pkg
+      if pkg.root.toString != "" && (← pkg.root.pathExists) then installed := installed.push pkg
       else skipped := true
   return (installed, skipped)
 
@@ -257,12 +291,25 @@ private def projectAgentDirs (cwd : FilePath) (home : Option FilePath) : IO (Arr
     if ← (ancestor / ".git").pathExists then break
   return dirs
 
+structure SourceInfo where
+  path : FilePath
+  source : String
+  scope : String
+  baseDir : Option FilePath := none
+
+def SourceInfo.toJson (info : SourceInfo) : Json :=
+  Json.mkObj ([("path", Lean.toJson info.path.toString), ("source", Lean.toJson info.source),
+    ("scope", Lean.toJson info.scope),
+    ("origin", Lean.toJson (if info.baseDir.isSome then "package" else "top-level"))] ++
+    info.baseDir.toList.map fun dir => ("baseDir", Lean.toJson dir.toString))
+
 structure Paths where
   dir : FilePath := ""
   cwd : FilePath := ""
   skills : Array FilePath := #[]
   prompts : Array FilePath := #[]
   themes : Array FilePath := #[]
+  sourceInfo : Std.HashMap FilePath SourceInfo := {}
   global : Json := Json.mkObj []
   project : Json := Json.mkObj []
   askToTrust : Bool := false
@@ -276,7 +323,7 @@ private def localPaths (kind : Kind) (base : FilePath) (home : Option FilePath) 
   let mut paths := #[]
   for entry in entries do
     unless modifier entry || wildcard entry do
-      if let some path := resolve base home entry then paths := paths ++ (← collectPath kind path)
+      if let some path := resolve base home entry then paths := paths ++ (← collectPath kind path home)
   return paths.map fun path => (path, enabled base home path patterns)
 
 private def defaultPaths (kind : Kind) (base : FilePath) (home : Option FilePath) (settings : Json)
@@ -286,26 +333,34 @@ private def defaultPaths (kind : Kind) (base : FilePath) (home : Option FilePath
 
 private def paths (kind : Kind) (dir cwd : FilePath) (home : Option FilePath)
     (global projectSettings : Json) (trusted : Bool)
-    (installed : Array Package) : IO (Array FilePath) := do
+    (installed : Array Package) : IO (Array SourceInfo) := do
   let project := cwd / ".pi"
-  let mut paths := #[]
+  let mark (found : Array (FilePath × Bool)) (source scope : String) : Array (SourceInfo × Bool) :=
+    found.map fun (path, enabled) => ({ path, source, scope }, enabled)
+  let mut paths : Array (SourceInfo × Bool) := #[]
   if trusted then
-    paths := (← localPaths kind project home projectSettings) ++ (← defaultPaths kind project home projectSettings)
+    paths := mark (← localPaths kind project home projectSettings) "local" "project" ++
+      mark (← defaultPaths kind project home projectSettings) "auto" "project"
     if kind == .skills then
       for base in ← projectAgentDirs cwd home do
-        paths := paths ++ (← defaultPaths kind base home projectSettings true)
-  paths := paths ++ (← localPaths kind dir home global) ++ (← defaultPaths kind dir home global)
+        paths := paths ++ mark (← defaultPaths kind base home projectSettings true) "auto" "project"
+  paths := paths ++ mark (← localPaths kind dir home global) "local" "user" ++
+    mark (← defaultPaths kind dir home global) "auto" "user"
   if kind == .skills then
-    if let some dir := home then paths := paths ++ (← defaultPaths kind (dir / ".agents") home global true)
+    if let some dir := home then
+      paths := paths ++ mark (← defaultPaths kind (dir / ".agents") home global true) "auto" "user"
   for pkg in installed do
-    paths := paths ++ (← packageFiles pkg.root home kind pkg.filter pkg.delta).map (·, true)
+    let source := pkg.filter.getStr?.toOption.or (pkg.filter.getObjValAs? String "source").toOption
+    let scope := if pkg.user then "user" else "project"
+    paths := paths ++ (← packageFiles pkg.root home kind pkg.filter pkg.delta).map fun path =>
+      ({ path, source := source.getD pkg.identity, scope, baseDir := some pkg.root }, true)
   let mut distinct := #[]
   let mut seen : Std.HashSet FilePath := {}
-  for (path, enabled) in paths do
-    let real ← try IO.FS.realPath path catch _ => pure path
+  for (info, enabled) in paths do
+    let real ← try IO.FS.realPath info.path catch _ => pure info.path
     unless seen.contains real do
       seen := seen.insert real
-      if enabled then distinct := distinct.push path
+      if enabled then distinct := distinct.push info
   return distinct
 
 def discover (dir cwd : FilePath) (settings : Settings.Config)
@@ -318,21 +373,26 @@ def discover (dir cwd : FilePath) (settings : Settings.Config)
   let project := cwd / ".pi"
   let trusted := settings.projectTrusted
   let projectSettings := settings.project
-  let (installed, skipped) ← if packagesEnabled then packages dir project home global projectSettings else pure (#[], false)
-  let packageExtensions ← installed.anyM fun pkg => do
-    let manifest ← try readJson (pkg.root / "package.json") catch _ => pure .null
-    let pi := (manifest.getObjVal? "pi").toOption.getD .null
-    return !(strings pi "extensions").isEmpty || (← (pkg.root / "extensions").isDir)
-  let warnings := if skipped || [global, projectSettings].any (fun settings =>
+  let (installed, skipped) ← if packagesEnabled then packages dir project cwd home global projectSettings else pure (#[], false)
+  let hasPackageExtensions ← installed.anyM fun pkg => do
+    return !(← packageExtensions pkg.root home pkg.filter pkg.delta).isEmpty
+  let mut warnings := #[]
+  if skipped then
+    warnings := warnings.push "Skipped unavailable packages. Run leanpi install <source> or leanpi update --extensions."
+  if [global, projectSettings].any (fun settings =>
       (strings settings "extensions").any (fun setting => !setting.startsWith "-" && !setting.startsWith "!")) ||
       (← (dir / "extensions").isDir) || (trusted && (← (project / "extensions").isDir)) ||
-      packageExtensions then
-    #["Skipped executable Pi extensions and unavailable packages."] else #[]
+      hasPackageExtensions then
+    warnings := warnings.push "Skipped executable Pi extensions. TypeScript and JavaScript extensions are not supported by LeanPi."
+  let skills ← paths .skills dir cwd home global projectSettings trusted installed
+  let prompts ← paths .prompts dir cwd home global projectSettings trusted installed
+  let themes ← paths .themes dir cwd home global projectSettings trusted installed
+  let info := (skills ++ prompts ++ themes).foldl (fun index item => index.insert item.path item)
+    ({} : Std.HashMap FilePath SourceInfo)
   return {
     dir, cwd, global, project := projectSettings, warnings, askToTrust := settings.askToTrust
-    skills := ← paths .skills dir cwd home global projectSettings trusted installed
-    prompts := ← paths .prompts dir cwd home global projectSettings trusted installed
-    themes := ← paths .themes dir cwd home global projectSettings trusted installed }
+    skills := skills.map (·.path), prompts := prompts.map (·.path), themes := themes.map (·.path)
+    sourceInfo := info }
 
 def Paths.setting [FromJson α] (paths : Paths) (key : String) : Option α :=
   (paths.project.getObjValAs? α key).toOption.or (paths.global.getObjValAs? α key).toOption

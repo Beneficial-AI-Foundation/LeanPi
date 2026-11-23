@@ -27,17 +27,23 @@ private def clipTail (bytes : ByteArray) (totalLines lastLineBytes : Nat)
   let reason := if clipped.length == maxLines then "" else " (50.0KB limit)"
   return s!"{String.intercalate "\n" clipped}\n\n[Showing lines {first}-{totalLines} of {totalLines}{reason}. Full output: {path}]"
 
-def bash (cwd : System.FilePath) (call : ToolCall) (cancelled : BaseIO Bool)
-    (update : String → IO Unit) (shellPath shellCommandPrefix : Option String := none) :
-    IO (Array ContentBlock × Bool) := do
-  let command ← argument (α := String) call "command"
+structure BashResult where
+  output : String
+  exitCode : Option Int := none
+  cancelled : Bool := false
+  truncated : Bool := false
+  fullOutputPath : Option String := none
+  deriving ToJson
+
+private def runBash (cwd : System.FilePath) (command : String) (timeout : Option JsonNumber)
+    (cancelled : BaseIO Bool) (update : String → IO Unit)
+    (shellPath shellCommandPrefix : Option String := none) : IO (BashResult × String) := do
   let command := if let some setup := shellCommandPrefix.filter (! ·.isEmpty) then setup ++ "\n" ++ command else command
   let shell := (shellPath.filter (! ·.isEmpty)).getD "/bin/bash"
   if command.contains '\x00' || shell.contains '\x00' then throw (IO.userError "Invalid shell command or path")
   if (shell == "~" || shell.startsWith "~/") && !(← IO.getEnv "HOME").any (! ·.isEmpty) then
     throw (IO.userError "Cannot expand shellPath without a home directory")
   let shell ← absolutePath cwd shell
-  let timeout ← optionalArgument (α := JsonNumber) call "timeout"
   let deadline ← timeout.mapM fun value => do
     let seconds := value.toFloat
     unless seconds.isFinite && seconds > 0 do
@@ -60,7 +66,6 @@ def bash (cwd : System.FilePath) (call : ToolCall) (cancelled : BaseIO Bool)
       let mut currentLineBytes := 0
       let mut tail := ByteArray.empty
       let mut status := ""
-      let mut isError := false
       let mut pipeEnded := false
       let mut idleDeadline := 0
       while true do
@@ -71,7 +76,6 @@ def bash (cwd : System.FilePath) (call : ToolCall) (cancelled : BaseIO Bool)
           else if deadline.any (· <= now) then
             status := s!"Command timed out after {(toJson timeout).compress} seconds"
           if !status.isEmpty then
-            isError := true
             killGroup child.pid (← exited.get).isNone
         if (← exited.get).isNone then
           if let some code ← child.tryWait then
@@ -100,7 +104,6 @@ def bash (cwd : System.FilePath) (call : ToolCall) (cancelled : BaseIO Bool)
         if let some code ← exited.get then
           if pipeEnded || now >= idleDeadline then
             if status.isEmpty && code != 0 then
-              isError := true
               status := if code > 255 then "Command terminated without an exit code" else s!"Command exited with code {code}"
             break
         IO.sleep 10
@@ -108,15 +111,18 @@ def bash (cwd : System.FilePath) (call : ToolCall) (cancelled : BaseIO Bool)
       if currentLineBytes > 0 then
         lastLineBytes := currentLineBytes
         lines := lines + 1
-      let output ← if read > maxBytes || lines > maxLines then do
+      let truncated := read > maxBytes || lines > maxLines
+      let output ← if truncated then do
           keep.set true
           pure (clipTail tail lines lastLineBytes path)
         else pure (String.fromUTF8Lossy tail)
-      let output := if output.isEmpty && !isError then "(no output)" else output
-      let output := if output.isEmpty && status.startsWith "Command exited" then "(no output)" else output
-      let output := if status.isEmpty then output else
-        if output.isEmpty then status else output ++ "\n\n" ++ status
-      return (text output, isError)
+      let wasCancelled := status == "Command aborted"
+      let code ← exited.get
+      let exitCode := if wasCancelled then none else code.filter (· <= 255) |>.map (Int.ofNat ∘ UInt32.toNat)
+      let result : BashResult := {
+        output, exitCode, cancelled := wasCancelled, truncated
+        fullOutputPath := if truncated then some path.toString else none }
+      return (result, status)
     finally
       unless ← keep.get do IO.FS.removeFile path
   catch error =>
@@ -124,5 +130,22 @@ def bash (cwd : System.FilePath) (call : ToolCall) (cancelled : BaseIO Bool)
     if (← exited.get).isNone then
       let _ ← child.wait
     throw error
+
+def executeBash (cwd : System.FilePath) (command : String) (cancelled : BaseIO Bool)
+    (update : String → IO Unit) (shellPath shellCommandPrefix : Option String := none) : IO BashResult := do
+  if ← cancelled then return { output := "", cancelled := true }
+  return (← runBash cwd command none cancelled update shellPath shellCommandPrefix).1
+
+def bash (cwd : System.FilePath) (call : ToolCall) (cancelled : BaseIO Bool)
+    (update : String → IO Unit) (shellPath shellCommandPrefix : Option String := none) :
+    IO (Array ContentBlock × Bool) := do
+  let command ← argument (α := String) call "command"
+  let timeout ← optionalArgument (α := JsonNumber) call "timeout"
+  let (result, status) ← runBash cwd command timeout cancelled update shellPath shellCommandPrefix
+  let output := if result.output.isEmpty && (status.isEmpty || status.startsWith "Command exited")
+    then "(no output)" else result.output
+  let output := if status.isEmpty then output else
+    if output.isEmpty then status else output ++ "\n\n" ++ status
+  return (text output, !status.isEmpty)
 
 end LeanPi.Tools
