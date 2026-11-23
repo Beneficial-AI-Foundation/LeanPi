@@ -178,9 +178,8 @@ private def resolveModel (explicitProvider explicitModel : Option String) (setti
     if name.isEmpty then throw (IO.userError "Specify a non-empty provider")
     if let some id := id then
       if let some model := find name id then return model
-      if (OAuth.extraIndex name).isNone then
-        let fallback := catalog.fallback name id
-        if fallback.transport.isSome then return fallback
+      let fallback := catalog.fallback name id
+      if fallback.transport.isSome then return fallback
       throw (IO.userError s!"Unknown model {name}/{id}")
     if let some model := (find name (defaultModelId name)).or (catalog.models.find? (·.provider == name)) then return model
     throw (IO.userError s!"Unknown provider {name}")

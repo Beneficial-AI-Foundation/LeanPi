@@ -438,11 +438,17 @@ def extra_account_checks(auth, env, server):
         "openai-codex", provider, "openai-codex-3", "openai-codex-4"}
     assert {model["id"] for model in models if model["provider"] == provider} == {
         model["id"] for model in models if model["provider"] == "openai-codex"} | {model_id}
+    missing = subprocess.run([CLI, "--no-session", "-p", "--model", "openai-codex-9/gpt-6.1-sol", "unknown"],
+                             cwd=auth.parent, env=env, capture_output=True, timeout=8)
+    assert missing.returncode == 1 and missing.stderr == b"Unknown model openai-codex-9/gpt-6.1-sol\n"
 
     before_login = {k: v for k, v in load_auth(auth).items() if k != provider}
     with tty(["--no-session"], env) as (proc, fd):
         read_until(fd, f"{provider}/{model_id}".encode())
-        os.write(fd, b"/model openai-codex-2\r")
+        os.write(fd, b"/model gpt-6.1-sol\r")
+        menu = read_until(fd, b"openai-codex-2/gpt-6.1-sol")
+        assert b"Select model" in menu and b"openai-codex/gpt-6.1-sol" in menu
+        os.write(fd, b"\x1b[27u/model openai-codex-2\r")
         read_until(fd, b"GPT-6.2 Sol (#2)")
         os.write(fd, b"\x1b[27u/login openai-codex-2\r")
         authorization(fd, server, "fixture-extra-tui")

@@ -317,10 +317,10 @@ private def command (agent : Agent) (work : Work) (stdout : IO.FS.Stream) (state
     updateSession agent { state with status := "Started a new session" }
   | "/model" =>
     let models ← agent.models
-    let exact := models.find? fun model =>
-      model.id == args || String.intercalate "/" ((model.id.splitOn "/").drop 1) == args
-    if let some model := exact then switchModel agent state model.id else
-      return showMenu state .model "Select model" models args state.info.model
+    if models.any (·.id == args) then return ← switchModel agent state args
+    let candidates := models.filter fun model => String.intercalate "/" ((model.id.splitOn "/").drop 1) == args
+    if let #[model] := candidates then return ← switchModel agent state model.id
+    return showMenu state .model "Select model" models args state.info.model
   | "/name" =>
     if args.isEmpty then
       return { state with status := if state.info.name.isEmpty then "Session has no name" else state.info.name }
