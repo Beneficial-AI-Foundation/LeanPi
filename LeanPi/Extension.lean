@@ -1,4 +1,5 @@
 import LeanPi.Types
+import LeanPi.Tui.Renderer
 
 namespace LeanPi
 
@@ -13,6 +14,35 @@ structure Tool where
 structure CommandContext where
   showMessage : String → IO Unit
   submitPrompt : String → IO Unit
+  setStatus : String → Option String → IO Unit := fun _ _ => pure ()
+
+/-- The TUI supplies these values to a pure editor-row renderer. -/
+structure EditorSnapshot where
+  modelId : String := ""
+  modelName : String := ""
+  provider : String := ""
+  reasoning : Bool := false
+  thinking : String := "off"
+  cwd : FilePath
+  sessionId : String := ""
+  sessionName : String := ""
+  usage : Usage := {}
+  contextTokens : Option Nat := none
+  contextWindow : Nat := 0
+  contextApproximate : Bool := false
+  autoCompact : Bool := true
+  subscription : Bool := false
+  running : Bool := false
+  statuses : Array (String × String) := #[]
+  columns : Nat
+  palette : Tui.Palette
+
+structure EditorRows where
+  above : Array String := #[]
+  below : Array String := #[]
+  deriving BEq
+
+abbrev EditorRenderer := EditorSnapshot → EditorRows
 
 structure Command where
   name : String
@@ -41,6 +71,9 @@ structure Extension where
   toolResult : ToolCall → ToolResultMessage → IO (Option (Array ContentBlock × Bool)) :=
     fun _ _ => pure none
   agentEnd : Array Message → IO Unit := fun _ => pure ()
+  /-- Prepare a pure renderer outside frame drawing. The flag requests a refresh after a
+  write, edit, or completed turn. Returning `none` leaves the built-in footer active. -/
+  prepareEditor : System.FilePath → Bool → IO (Option Extension.EditorRenderer) := fun _ _ => pure none
 
 namespace Extension
 
@@ -62,11 +95,12 @@ def findCommand (commands : Array Command) (text : String) : Option (Command × 
     let handler ← commands.find? (·.name == (command.drop 1).toString)
     return (handler, (text.drop command.length).trimAscii.toString)
 
-def runCommand (command : Command) (args : String) (showMessage : String → IO Unit) :
+def runCommand (command : Command) (args : String) (showMessage : String → IO Unit)
+    (setStatus : String → Option String → IO Unit := fun _ _ => pure ()) :
     IO (Option String) := do
   let prompt ← IO.mkRef none
   command.run args {
-    showMessage
+    showMessage, setStatus
     submitPrompt := fun text => do
       -- shortcut: one prompt per command invocation, extend with queueing if commands need batches.
       if (← prompt.get).isSome then throw (IO.userError "An extension command can submit one prompt")

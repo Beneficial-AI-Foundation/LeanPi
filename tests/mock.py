@@ -148,6 +148,8 @@ class Mock(http.server.BaseHTTPRequestHandler):
                                                "function": {"name": "fixture_echo",
                                                             "arguments": json.dumps({"block": blocked})}}]}]
                     reason = "tool_calls"
+            elif last_user == "powerline fixture":
+                deltas, reason = [{"content": "Powerline fixture passed"}], "stop"
             elif last_user != "check compatibility":
                 deltas, reason = [{"content": "Finished fixture"}], "stop"
             elif len(messages) == 2:
@@ -165,9 +167,13 @@ class Mock(http.server.BaseHTTPRequestHandler):
             events = [{"id": "completion-fixture", "object": "chat.completion.chunk",
                        "created": 0, "model": "wire-fixture",
                        "choices": [{"index": 0, "delta": delta}]} for delta in deltas]
+            usage = {"prompt_tokens": 5, "completion_tokens": 4, "total_tokens": 9}
+            if last_user == "powerline fixture":
+                usage = {"prompt_tokens": 1200, "completion_tokens": 40, "total_tokens": 1240,
+                         "prompt_tokens_details": {"cached_tokens": 200}}
             events += [
                 {"choices": [{"index": 0, "delta": {}, "finish_reason": reason}]},
-                {"choices": [], "usage": {"prompt_tokens": 5, "completion_tokens": 4, "total_tokens": 9}},
+                {"choices": [], "usage": usage},
             ]
         frames = [("data: " + json.dumps(event) + "\n\n").encode() for event in events]
         if not anthropic:

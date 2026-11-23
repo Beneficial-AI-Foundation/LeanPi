@@ -227,6 +227,23 @@ private def editConflict (cwd : FilePath) : IO Unit := do
       (← IO.FS.readFile path) == concurrent)
   IO.println "S2 edit conflict regression passed"
 
+private def deferFixtureStatus (name : String) (ctx : Extension.CommandContext) : IO Unit := do
+  let some root ← IO.getEnv "LEANPI_STATUS_FIXTURE_DIR" |
+    throw (IO.userError "Missing status fixture directory")
+  let dir := FilePath.mk root / name
+  let awaitFile (name : String) : IO Unit := do
+    for _ in [:500] do
+      if ← (dir / name).pathExists then return
+      IO.sleep 20
+    throw (IO.userError ("Missing status fixture signal " ++ name))
+  let _ ← IO.asTask (prio := .dedicated) do
+    awaitFile "publish"
+    ctx.setStatus "example-status" (some ("Deferred fixture " ++ name))
+    IO.FS.writeFile (dir / "published") ""
+    awaitFile "clear"
+    ctx.setStatus "example-status" none
+    IO.FS.writeFile (dir / "cleared") ""
+
 private def extensionFixture : Extension := {
   name := "test extension"
   tools := #[{
@@ -239,7 +256,13 @@ private def extensionFixture : Extension := {
     name := "example", description := "Show a message or submit a fixture prompt"
     run := fun args ctx => do
       ctx.showMessage ("Extension received " ++ args)
-      unless args == "notice" do ctx.submitPrompt ("raw " ++ args) }]
+      if args == "notice" || args == "clear" then
+        for (key, value) in [
+            ("example-status", "Example status · "), ("example-secondary", "Secondary fixture"),
+            ("example-notice", "[Powerline fixture notice]")] do
+          ctx.setStatus key (if args == "notice" then some value else none)
+      else if let ["background", name] := args.splitOn " " then deferFixtureStatus name ctx
+      else ctx.submitPrompt ("raw " ++ args) }]
   sessionStart := fun event => do
     if let some path ← IO.getEnv "LEANPI_EXTENSION_TRACE" then
       IO.FS.withFile path .append fun file => file.putStrLn

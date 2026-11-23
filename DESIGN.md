@@ -28,7 +28,8 @@ Building on macOS requires libyaml for skill and prompt template frontmatter (`b
 
 ## Not yet at parity
 
-- TypeScript and JavaScript extensions do not run. LeanPi loads the skills, prompts and themes that packages provide, and `leanpi list` flags the extension code. Port the ones you need as Lean extensions in `LeanPi/Extensions.lean`.
+- TypeScript and JavaScript extensions do not run. LeanPi loads package skills, prompts and themes, and `leanpi list` identifies unsupported extension code. The compiled Powerline footer is enabled by the `npm:pi-powerline-footer` package setting and uses its extension filters.
+- Powerline features still to port include Bash mode and its transcript, editor stash, delayed send, Powerline Queue and `/queue`, working vibes and `/vibe`, the welcome overlay, `/cd`, quote-reply, auto-follow-up, currency conversion, the last-prompt widget, editor performance probes, and `theme.json` colour overrides.
 - Configured packages that are missing at startup are skipped with a warning, not installed. Run `leanpi install` or `leanpi update --extensions`.
 - RPC and JSON: bash output is not stripped of control sequences, `export_html` writes a plain transcript, threshold compaction runs before a provider call but not after the response, the retry budget resets only when the prompt settles, `prompt` is acknowledged before preparation, and hook failures go to stderr instead of an `extension_error` record.
 - Packages: `file://` URLs are treated as git remotes rather than local paths, git URL identities keep query strings and reject a trailing slash, pnpm's symlinked installs are refused, and remote `.tgz` specs are read as local paths.

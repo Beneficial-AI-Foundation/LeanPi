@@ -1,4 +1,7 @@
 namespace LeanPi.Tui
+
+abbrev Palette := Array (String × (String × String))
+
 namespace Renderer
 
 def esc : String := "\x1b["
@@ -79,6 +82,16 @@ private partial def ansiCells (chars : List Char) (out : Array Cell) : Array Cel
 
 def width (text : String) : Nat :=
   (ansiCells text.toList #[]).foldl (fun total cell => total + cell.columns) 0
+
+/-- Retain colors and text while discarding control commands in an extension status. -/
+def styledLine (text : String) : String :=
+  let text := text.replace "\r\n" " " |>.replace "\r" " " |>.replace "\n" " "
+  (ansiCells text.toList #[]).foldl (init := "") fun out cell =>
+    if cell.chars > 0 then out ++ plain cell.text
+    else if cell.last == 'm' &&
+        ((cell.text.drop 2).dropEnd 1).toString.toList.all (fun c => c.isDigit || c == ';' || c == ':') then
+      out ++ cell.text
+    else out
 
 private def linkEnd : String := "\x1b]8;;\x1b\\"
 

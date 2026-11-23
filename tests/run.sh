@@ -14,3 +14,4 @@ python3 -I tests/mock.py --interactive
 python3 -I tests/rpc.py
 python3 -I tests/packages.py
 python3 -I tests/extensions.py
+python3 -I tests/powerline.py

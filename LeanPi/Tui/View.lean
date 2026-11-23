@@ -117,6 +117,24 @@ def Transcript.used (transcript : Transcript) : Nat × Float × Nat := Id.run do
         cost := cost + usage.cost.total
   return (tokens, cost, context)
 
+def Transcript.editorUsage (transcript : Transcript) : Usage × Option Nat := Id.run do
+  let accumulate (usage : Usage) (reply : AssistantMessage) : Usage :=
+    { input := usage.input + reply.usage.input, output := usage.output + reply.usage.output
+      cacheRead := usage.cacheRead + reply.usage.cacheRead, cacheWrite := usage.cacheWrite + reply.usage.cacheWrite
+      cost := { total := usage.cost.total + reply.usage.cost.total } }
+  let mut usage : Usage := {}
+  let mut latest := none
+  for message in transcript.messages do
+    if let .compactionSummary _ := message then latest := none
+    else if let .assistant reply := message then
+      unless reply.stopReason == .error || reply.stopReason == .aborted do
+        usage := accumulate usage reply
+        if reply.usage.contextTokens > 0 then latest := some reply.usage.contextTokens
+  if let some reply := transcript.partialMessage then
+    usage := accumulate usage reply
+    if reply.usage.contextTokens > 0 then latest := some reply.usage.contextTokens
+  return (usage, latest)
+
 private def stringArg (args : Json) (key : String) : String :=
   (args.getObjValAs? String key).toOption.getD ""
 
@@ -249,24 +267,27 @@ structure FrameInput where
   overlays : Array String
   status : String
   footer : Array String
+  editorRows : Option Extension.EditorRows := none
 
 def frame (input : FrameInput) : Renderer.Frame := Id.run do
-  let { theme, columns, rows, editor, chat, scroll, overlays, status, footer } := input
-  let editorRows := editor.rows (columns - 3)
-  let (cursorRow, cursorCol) := editor.position editorRows
-  let editorLimit := min editorRows.size (max 1 (rows / 4))
-  let firstEditorRow := min (cursorRow - (editorLimit - 1)) (editorRows.size - editorLimit)
+  let { theme, columns, rows, editor, chat, scroll, overlays, status, footer, editorRows } := input
+  let inputRows := editor.rows (columns - 3)
+  let (cursorRow, cursorCol) := editor.position inputRows
+  let editorLimit := min inputRows.size (max 1 (rows / 4))
+  let firstEditorRow := min (cursorRow - (editorLimit - 1)) (inputRows.size - editorLimit)
   let startPrompt := styled theme "accent" "› "
-  let editorLines := (editorRows.extract firstEditorRow (firstEditorRow + editorLimit)).mapIdx
+  let editorLines := (inputRows.extract firstEditorRow (firstEditorRow + editorLimit)).mapIdx
     (fun i line => (if i == 0 then startPrompt else "  ") ++ line.text)
   let header := styled theme "border" ("── " ++ (if status.isEmpty then "LeanPi" else status))
-  let footer := footer.map (styled theme "muted")
-  let chatRoom := rows - editorLines.size - overlays.size - footer.size - 1
+  let room := rows - editorLines.size - overlays.size - 1
+  let above := editorRows.map (fun r => r.above.extract 0 room) |>.getD #[]
+  let below := editorRows.map (fun r => r.below.extract 0 (room - above.size)) |>.getD (footer.map (styled theme "muted"))
+  let chatRoom := room - above.size - below.size
   let chatEnd := chat.size - min scroll (chat.size - chatRoom)
   let visible := if chatRoom == 0 then #[] else chat.extract (chatEnd - chatRoom) chatEnd
   let blank := Array.replicate (chatRoom - visible.size) ""
-  let body := blank ++ visible ++ overlays
-  let lines := (body ++ #[header] ++ editorLines ++ footer).map (Renderer.clip columns)
+  let body := blank ++ visible ++ overlays ++ above
+  let lines := (body ++ #[header] ++ editorLines ++ below).map (Renderer.clip columns)
   let cursor := (body.size + 1 + cursorRow - firstEditorRow, 2 + cursorCol)
   if rows <= 2 then
     return { columns, rows, lines := editorLines.map (Renderer.clip columns)
