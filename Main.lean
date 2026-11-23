@@ -15,19 +15,21 @@ private def interactive (opts : AgentPrint.Args) (extensions : Array Extension) 
     Interactive.run (← Interactive.providerAgent opts extensions) (opts.resume && opts.session.isNone)
       (String.intercalate " " opts.text) opts.theme
 
-private def authCommand (login : Bool) : IO UInt32 := do
+private def authCommand (login : Bool) (provider : String) : IO UInt32 := do
   try
-    if login then OAuth.login else OAuth.logout
-    IO.println (if login then "Signed in to OpenAI Codex" else "Signed out of OpenAI Codex")
+    if login then OAuth.login provider else OAuth.logout provider
+    let action := if login then "Signed in to" else "Signed out of"
+    IO.println s!"{action} {OAuth.displayName provider}"
     return 0
   catch e =>
     (← IO.getStderr).putStrLn e.toString
     return 1
 
 def main (args : List String) : IO UInt32 := do
-  if args == ["--login", "openai-codex"] then authCommand true
-  else if args == ["--logout", "openai-codex"] then authCommand false
-  else if Packages.isCommand args then
+  if let [flag, provider] := args then
+    if ["--login", "--logout"].contains flag && OAuth.isProvider provider then
+      return ← authCommand (flag == "--login") provider
+  if Packages.isCommand args then
     try Packages.run args catch error =>
       IO.eprintln error.toString
       return 1

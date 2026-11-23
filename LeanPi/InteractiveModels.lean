@@ -8,9 +8,10 @@ namespace LeanPi.Interactive
 open Lean System Provider.Http
 
 def Model.transport (model : Model) : Option Provider :=
-  if model.baseUrl.isNone && !["openai-codex", "openai", "anthropic"].contains model.provider then none
+  let codex := OAuth.isProvider model.provider
+  if model.baseUrl.isNone && !codex && !["openai", "anthropic"].contains model.provider then none
   else match model.api with
-  | "openai-codex-responses" => if model.provider == "openai-codex" then some OpenAICodex.provider else none
+  | "openai-codex-responses" => if codex then some OpenAICodex.provider else none
   | "openai-responses" => some OpenAICodex.responsesProvider
   | "openai-completions" => some OpenAIChat.provider
   | "anthropic-messages" => some Anthropic.provider
@@ -66,10 +67,60 @@ private def ModelCatalog.fallback (catalog : ModelCatalog) (provider id : String
   let config := get catalog.providers provider
   overlay (overlay (fallbackModel provider id) config) (get (get config "modelOverrides") id)
 
+private def readOptionalCatalog (path : FilePath) : IO Json := do
+  try
+    let some content ← Settings.readOptional path | return .null
+    return (Json.parse content).toOption.getD .null
+  catch _ => return .null
+
+private def extraCodexIndices (dir : FilePath) : IO (Array Nat) := do
+  let config ← readOptionalCatalog (dir / "multi-pass.json")
+  let subscriptions := (array config "subscriptions").filter (fun entry => str entry "provider" == OAuth.providerId)
+  let mut indices := subscriptions.map (fun entry => nat entry "index")
+  let env := (← IO.getEnv "MULTI_SUB").getD ""
+  let count := (env.splitOn ",").foldl (init := 0) fun count part =>
+    match part.trimAscii.toString.splitOn ":" with
+    | provider :: fields =>
+      if provider != OAuth.providerId then count else
+      let value := fields.headD ""
+      let value := if value.isEmpty then "1" else value.trimAscii.toString
+      let value := if value.startsWith "+" then (value.drop 1).toString else value
+      count + ((value.takeWhile Char.isDigit).toString.toNat?).getD 0
+    | [] => count
+  let mut next := 2
+  -- Pi adds the environment slots before assigning indices to unnumbered file entries.
+  for _ in [indices.size:count] do
+    while indices.contains next do next := next + 1
+    indices := indices.push next
+  let mut result := #[]
+  for index in indices do
+    if index >= 2 then
+      unless result.contains index do result := result.push index
+    else if index == 0 then
+      while indices.contains next do next := next + 1
+      result := result.push next
+      next := next + 1
+  return result
+
+private def codexAccountModels (dir : FilePath) : IO (Array Model) := do
+  let indices ← extraCodexIndices dir
+  if indices.isEmpty then return #[]
+  let cached ← readOptionalCatalog (dir / "models-store.json")
+  let mut models := builtins.filter (·.provider == OAuth.providerId)
+  for entry in array (get cached OAuth.providerId) "models" do
+    let id := str entry "id"
+    if ["gpt-6.2-astra", "gpt-6.2-sol"].contains id && !models.any (·.id == id) then
+      let base := fallbackModel OAuth.providerId id
+      let model := overlay base entry
+      models := models.push { model with api := base.api, baseUrl := base.baseUrl, key := none }
+  return indices.flatMap fun index =>
+    models.map fun model =>
+      { model with provider := s!"{OAuth.providerId}-{index}", name := s!"{model.name} (#{index})" }
+
 def loadModels (dir : FilePath) : IO ModelCatalog := do
-  let some content ← Settings.readOptional (dir / "models.json") | return {}
+  let mut models := builtins ++ (← codexAccountModels dir)
+  let some content ← Settings.readOptional (dir / "models.json") | return { models }
   let .ok data := Json.parse content | throw (IO.userError "Invalid models.json")
-  let mut models := builtins
   for (name, value) in objectFields (get data "providers") do
     let overrides := get value "modelOverrides"
     models := models.map fun model => if model.provider != name then model
@@ -86,7 +137,8 @@ def Model.available (model : Model) : IO Bool := do
   if model.transport.isNone then return false
   let mock := (← IO.getEnv "LEANPI_TEST_PORT").isSome
   if mock && model.api != "openai-codex-responses" then return true
-  let provider ← if mock && (← OAuth.testPort).isNone then pure "leanpi-test" else pure model.provider
+  let provider ← if mock && model.provider == OAuth.providerId && (← OAuth.testPort).isNone then
+    pure "leanpi-test" else pure model.provider
   let saved ← Auth.read provider
   if model.api == "openai-codex-responses" then
     return match saved with
@@ -103,8 +155,7 @@ def Model.available (model : Model) : IO Bool := do
   return !env.isEmpty && (← IO.getEnv env).any (! ·.isEmpty)
 
 private def defaultModelId (provider : String) : String :=
-  match provider with
-  | "openai-codex" => "gpt-6.1-sol"
+  if OAuth.isProvider provider then "gpt-6.1-sol" else match provider with
   | "anthropic" => Anthropic.defaultModel
   | "openai" => OpenAIChat.defaultModel
   | _ => ""
@@ -127,8 +178,9 @@ private def resolveModel (explicitProvider explicitModel : Option String) (setti
     if name.isEmpty then throw (IO.userError "Specify a non-empty provider")
     if let some id := id then
       if let some model := find name id then return model
-      let fallback := catalog.fallback name id
-      if fallback.transport.isSome then return fallback
+      if (OAuth.extraIndex name).isNone then
+        let fallback := catalog.fallback name id
+        if fallback.transport.isSome then return fallback
       throw (IO.userError s!"Unknown model {name}/{id}")
     if let some model := (find name (defaultModelId name)).or (catalog.models.find? (·.provider == name)) then return model
     throw (IO.userError s!"Unknown provider {name}")

@@ -18,7 +18,7 @@ def fixtureAgent : IO Agent := do
   let session ← IO.mkRef ("fixture-session", "")
   let messages ← IO.mkRef (#[] : Array Message)
   return {
-    models := pure models
+    models := pure (models.map fun id => { id, label := id })
     switchModel := model.set
     sessionInfo := do
       let (id, name) ← session.get

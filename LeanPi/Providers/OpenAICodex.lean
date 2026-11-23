@@ -346,7 +346,7 @@ def step (state : StreamState) (event : Sse.Event) : StreamState × Array AgentE
     return updateTool state index slot (input.getD "") input.isSome true
   | _ => return (state, #[])
 
-private def connect (body : Json) (rejected : Option Auth.OAuthCredentials)
+private def connect (provider : String) (body : Json) (rejected : Option Auth.OAuthCredentials)
     (cancelled : BaseIO Bool) (baseUrl : Option String := none)
     (extraHeaders : Array (String × String) := #[]) : IO (Curl.Request × Option Auth.OAuthCredentials) := do
   let mockPort ← IO.getEnv "LEANPI_TEST_PORT"
@@ -362,7 +362,9 @@ private def connect (body : Json) (rejected : Option Auth.OAuthCredentials)
         throw (IO.userError "Mock mode requires a fixture agent directory")
       pure s!"http://127.0.0.1:{port}/backend-api/codex/responses"
   let fixtureOnly := mockPort.isSome && mockOAuth.isNone
-  let credential ← if fixtureOnly then Auth.read "leanpi-test" else OAuth.fresh rejected cancelled
+  let credential ← if fixtureOnly then
+    Auth.read (if provider == OAuth.providerId then "leanpi-test" else provider)
+    else OAuth.fresh provider rejected cancelled
   let some credential := credential | throw (IO.userError "Codex credential missing from auth.json")
   let (bearer, retry) ← match credential with
     | .oauth oauth =>
@@ -449,10 +451,12 @@ private def streamBody (modelId : String)
 
 def provider : Provider where
   stream prompt emit cancelled := streamBody model
-    (fun rejected => connect (requestBody prompt) rejected cancelled) emit cancelled
+    (fun rejected => connect OAuth.providerId (requestBody prompt) rejected cancelled) emit cancelled
   streamContext := some fun request emit cancelled =>
+    let provider := request.providerName.getD OAuth.providerId
     streamBody request.model
-      (fun rejected => connect (contextBody request) rejected cancelled request.baseUrl request.headers) emit cancelled
+      (fun rejected => connect provider (contextBody request) rejected cancelled request.baseUrl request.headers)
+      emit cancelled provider
 
 private def responsesStream (request : ModelRequest) (emit : AgentEvent → IO Unit)
     (cancelled : BaseIO Bool) : IO Unit := do

@@ -80,14 +80,62 @@ private def decode (value : Json) : IO Credential := do
     return .apiKey (← expandKey env key.toList "")
   | _ => throw invalid
 
-private def readEntries (path : System.FilePath) : IO Json := do
+private def readDocument (path : System.FilePath) : IO (String × Json) := do
   let content ← try IO.FS.readFile path catch
     | _ => throw (IO.userError "Could not read auth.json")
-  let content := if content.startsWith (String.singleton (Char.ofNat 0xfeff)) then
+  let text := if content.startsWith (String.singleton (Char.ofNat 0xfeff)) then
     (content.drop 1).toString else content
-  let .ok json := Json.parse content | throw (IO.userError "Invalid auth.json")
+  let .ok json := Json.parse text | throw (IO.userError "Invalid auth.json")
   unless json.getObj?.isOk do throw (IO.userError "Invalid auth.json")
-  return json
+  return (content, json)
+
+private def readEntries (path : System.FilePath) : IO Json :=
+  Prod.snd <$> readDocument path
+
+open Std.Internal.Parsec Std.Internal.Parsec.String in
+-- Use Lean's JSON parser for offsets so other entries keep their original bytes.
+private def editEntry (content provider : String) : IO (Option Json → String) := do
+  let position : Parser String.Pos.Raw := fun it => .success it it.2.offset
+  let locate := do
+    if (← peek!) == Char.ofNat 0xfeff then skip
+    ws
+    skipChar '{'
+    ws
+    let first ← position
+    let mut comma := none
+    while (← peek!) != '}' do
+      let keyStart ← position
+      skipChar '"'
+      let key ← Json.Parser.str
+      ws
+      skipChar ':'
+      ws
+      let valueStart ← position
+      discard Json.Parser.anyCore
+      let separator ← position
+      if key == provider then
+        let followingComma := (← peek!) == ','
+        let removeStart := comma.getD keyStart
+        let removeEnd ← if comma.isNone && followingComma then skip *> position else pure separator
+        let original := content.extract (content.pos! valueStart) (content.pos! separator)
+        let valueEnd : String.Pos.Raw := ⟨valueStart.byteIdx + original.trimAsciiEnd.toString.utf8ByteSize⟩
+        return fun value => match value with
+          | some json => (content.extract content.startPos (content.pos! valueStart)) ++
+            json.compress ++ (content.sliceFrom (content.pos! valueEnd)).copy
+          | none => (content.extract content.startPos (content.pos! removeStart)) ++
+            (content.sliceFrom (content.pos! removeEnd)).copy
+      if (← peek!) == ',' then
+        comma := some separator
+        skip
+        ws
+    let closing ← position
+    return fun value => match value with
+      | none => content
+      | some json => (content.extract content.startPos (content.pos! closing)) ++
+        (if closing == first then "" else ", ") ++
+        (toJson provider).compress ++ ": " ++ json.compress ++ (content.sliceFrom (content.pos! closing)).copy
+  let .ok edit := Parser.run locate content | throw (IO.userError "Invalid auth.json")
+  return edit
 
 private def credentialAt (entries : Json) (provider : String) : IO (Option Credential) :=
   (entries.getObjVal? provider).toOption.mapM decode
@@ -202,7 +250,7 @@ private def ensureAuthFile : IO System.FilePath := do
         | _ => throw (IO.userError "Could not create auth.json")
   IO.FS.realPath path
 
-private def writeEntries (path : System.FilePath) (renew : IO Unit) (next : IO (Json × α))
+private def writeEntries (path : System.FilePath) (renew : IO Unit) (next : IO (String × α))
     (keep : Bool := true) : IO α := do
   let some parent := path.parent | throw (IO.userError "Invalid auth.json path")
   withStagingFile parent fun stage retain => do
@@ -210,7 +258,7 @@ private def writeEntries (path : System.FilePath) (renew : IO Unit) (next : IO (
     runQuiet "/bin/cp" #["-p", path.toString, stage.toString]
     let h ← IO.FS.Handle.mk stage .write
     let (entries, result) ← next
-    h.putStr (entries.pretty)
+    h.putStr entries
     h.flush
     try
       renew
@@ -236,8 +284,9 @@ private def oauthFields (credential : OAuthCredentials) : List (String × Json) 
 def storeOAuth (provider : String) (credential : OAuthCredentials) : IO Unit := do
   let path ← ensureAuthFile
   withLock path (pure false) fun renew => do
-    let entries ← readEntries path
-    writeEntries path renew (pure (entries.setObjVal! provider (Json.mkObj (oauthFields credential)), ()))
+    let (content, _) ← readDocument path
+    let edit ← editEntry content provider
+    writeEntries path renew (pure (edit (some (Json.mkObj (oauthFields credential))), ()))
 
 def remove (provider : String) : IO Unit := do
   let path := (← agentDir) / "auth.json"
@@ -248,10 +297,11 @@ def remove (provider : String) : IO Unit := do
     | .noFileOrDirectory .. => return
     | e => throw e
   withLock path (pure false) fun renew => do
-    let entries ← readEntries path
+    let (content, entries) ← readDocument path
     let .ok members := entries.getObj? | throw (IO.userError "Invalid auth.json")
     if members.contains provider then
-      writeEntries path renew (pure (.obj (members.erase provider), ())) (keep := false)
+      let edit ← editEntry content provider
+      writeEntries path renew (pure (edit none, ())) (keep := false)
 
 /-- Recheck the current credential inside the lock before rotating its refresh token. -/
 def refreshOAuth (provider : String) (cancelled : BaseIO Bool)
@@ -261,15 +311,16 @@ def refreshOAuth (provider : String) (cancelled : BaseIO Bool)
   unless ← path.pathExists do return none
   let path ← IO.FS.realPath path
   withLock path cancelled fun renew => do
-    let entries ← readEntries path
+    let (content, entries) ← readDocument path
     let some (.oauth current) ← credentialAt entries provider | return none
     unless ← needed current do return some current
     if ← cancelled then throw (IO.userError "Request aborted")
+    let edit ← editEntry content provider
     writeEntries path renew do
       let updated ← refresh current renew
       let original := entries.getObjValD provider
       let merged := (oauthFields updated).foldl
         (fun json (key, value) => json.setObjVal! key value) original
-      pure (entries.setObjVal! provider merged, some updated)
+      pure (edit (some merged), some updated)
 
 end LeanPi.Auth

@@ -14,6 +14,19 @@ private def redirectUri := "http://localhost:1455/auth/callback"
 
 def providerId := "openai-codex"
 
+def extraIndex (provider : String) : Option Nat := do
+  let stem := providerId ++ "-"
+  unless provider.startsWith stem do none
+  let suffix := (provider.drop stem.length).toString
+  let index ← suffix.toNat?
+  if index >= 2 && suffix == toString index then some index else none
+
+def isProvider (provider : String) : Bool :=
+  provider == providerId || (extraIndex provider).isSome
+
+def displayName (provider : String) : String :=
+  (extraIndex provider).elim "OpenAI Codex" (fun index => s!"ChatGPT Codex #{index}")
+
 private def alphabet := "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_".toList.toArray
 
 private def base64Url (bytes : ByteArray) : String := Id.run do
@@ -149,13 +162,13 @@ private def needsRefresh (credential : Auth.OAuthCredentials)
     return credential.access == old.access && credential.refresh == old.refresh
   return credential.expires <= (← Auth.nowMs) + 5 * 60 * 1000
 
-def fresh (rejected : Option Auth.OAuthCredentials) (cancelled : BaseIO Bool)
+def fresh (provider : String) (rejected : Option Auth.OAuthCredentials) (cancelled : BaseIO Bool)
     : IO (Option Auth.Credential) := do
   let mockPort ← testPort
-  let credential ← Auth.readLocked providerId cancelled
+  let credential ← Auth.readLocked provider cancelled
   let some (.oauth oauth) := credential | return credential
   unless ← needsRefresh oauth rejected do return credential
-  let refreshed ← Auth.refreshOAuth providerId cancelled (needsRefresh · rejected) fun current renew => do
+  let refreshed ← Auth.refreshOAuth provider cancelled (needsRefresh · rejected) fun current renew => do
     if mockPort.isSome && !(current.refresh.startsWith "fixture-" &&
         syntheticBearer current.access ((accountId current.access).getD "")) then
       throw (IO.userError "Mock OAuth requires a synthetic credential")
@@ -212,7 +225,7 @@ private def startCallback (port : UInt16) (state : String) (result : LoginResult
     ) { maxConnections := 8, maxRequests := 1 }).block
 
 /-- Sign in using Pi's browser flow. The same prompt accepts a code or the redirected URL. -/
-def login : IO Unit := do
+def login (provider : String) : IO Unit := do
   unless ← (← IO.getStdin).isTty do throw (IO.userError "Login requires an interactive terminal")
   let mockPort ← testPort
   let verifier := base64Url (← IO.getRandomBytes 32)
@@ -270,14 +283,14 @@ def login : IO Unit := do
             ("grant_type", "authorization_code"), ("client_id", clientId), ("code", code),
             ("code_verifier", verifier), ("redirect_uri", redirectUri)
           ] "exchange" cancelled
-          Auth.storeOAuth providerId credential
+          Auth.storeOAuth provider credential
           break
         IO.sleep 30
   finally
     if let some callback := callback then callback.shutdownAndWait.block
 
-def logout : IO Unit := do
+def logout (provider : String) : IO Unit := do
   let _ ← testPort
-  Auth.remove providerId
+  Auth.remove provider
 
 end LeanPi.OAuth
