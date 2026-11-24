@@ -27,11 +27,11 @@ These steps are for an Apple Silicon Mac. The build expects Homebrew in `/opt/ho
    mkdir -p ~/.local/bin
    ln -sf "$PWD/.lake/build/bin/leanpi" ~/.local/bin/leanpi
    ```
-   If `echo $PATH` does not include `$HOME/.local/bin`, add `export PATH="$HOME/.local/bin:$PATH"` to `~/.zshrc` and open a new terminal. Run `command -v leanpi` in a new terminal to check.
+   Open a new terminal and run `command -v leanpi`. If it prints nothing, add `export PATH="$HOME/.local/bin:$PATH"` to `~/.zshrc`, open another new terminal and check again.
 7. **Sign in.** If Pi is already signed in to OpenAI Codex (ChatGPT), skip this step: LeanPi uses the same login. Otherwise run `leanpi --login openai-codex`, and the user completes the sign-in in the browser. To use an API key instead, export `ANTHROPIC_API_KEY` or `OPENAI_API_KEY` in the shell, and in `~/.zshrc` for new terminals, then pass the matching `--provider anthropic` or `--provider openai` to `leanpi`.
-8. **Smoke test.** `leanpi -p --no-session "Reply with the single word OK"` must print `OK`. This sends one short request on the user's account and saves no session. If it prints `Codex credential missing from auth.json`, LeanPi picked Codex and has no Codex sign-in: finish step 7.
+8. **Smoke test.** `leanpi -p --no-session "Reply with the single word OK"` must print `OK` (with an API key, add the `--provider` flag from step 7). This sends one short request on the user's account and saves no session. If it prints `Codex credential missing from auth.json`, LeanPi picked Codex and has no Codex sign-in: finish step 7.
 
-Then type `leanpi` in any directory to start the TUI. macOS file names ignore case, so `LeanPi` works too. Type `/help` for the commands; there is no `--help` flag. `/model`, `/new`, `/resume`, `/tree`, `/settings` and `/login` work as in Pi.
+Then type `leanpi` in any directory to start the TUI (with an API key, `leanpi --provider anthropic` or `leanpi --provider openai`). macOS file names ignore case, so `LeanPi` works too. Type `/help` for the commands; there is no `--help` flag. `/model`, `/new`, `/resume`, `/tree`, `/settings` and `/login` work as in Pi.
 
 ## Update and uninstall
 
