@@ -1,6 +1,7 @@
 import LeanPi.AuditCanary
 import LeanPi.Guard
 import LeanPi.PackageSource
+import LeanPi.Settings
 
 /-!
 # Build-time checks for verified code
@@ -47,5 +48,20 @@ error: failed to synthesize instance of type class
 Hint: Type class instance resolution failures can be inspected with the `set_option trace.Meta.synthInstance true` command.
 -/
 #guard_msgs in example (c : ToolCall) : Nonempty (Guard.Permit c) := inferInstance
+
+/-- info: 'LeanPi.Settings.projectInputs_untrusted' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Settings.projectInputs_untrusted
+
+/-- error: Invalid `⟨...⟩` notation: Constructor for `LeanPi.Settings.ProjectAccess` is marked as private -/
+#guard_msgs in example (root : System.FilePath) (settings : Lean.Json) : Settings.ProjectAccess :=
+  ⟨root, settings⟩
+
+/--
+error: failed to synthesize instance of type class
+  Nonempty Settings.ProjectAccess
+
+Hint: Adding the command `deriving instance Nonempty for LeanPi.Settings.ProjectAccess` may allow Lean to derive the missing instance.
+-/
+#guard_msgs in example : Nonempty Settings.ProjectAccess := inferInstance
 
 end LeanPi.Verified

@@ -23,7 +23,7 @@ private structure Npm where
   name : String
 
 private def Npm.configured (settings : Settings.Config) : IO Npm := do
-  let args := ((settings.project.getObjValAs? (Array String) "npmCommand").toOption.or
+  let args := (((Settings.projectSettings settings.project).getObjValAs? (Array String) "npmCommand").toOption.or
     (settings.global.getObjValAs? (Array String) "npmCommand").toOption).getD #[]
   let command := args[0]?.getD "npm"
   if command.isEmpty then throw (IO.userError "Invalid npmCommand: expected a non-empty command")
@@ -282,8 +282,8 @@ private def listPackages (dir cwd : FilePath) (home : Option FilePath) (settings
   let loaded := [("skills", catalog.skills.map (·.path)), ("prompts", catalog.templates.map (·.path)),
     ("themes", themes.map (·.path))]
   let mut printed := false
-  for (base, layer, label, scope) in
-      [(dir, settings.global, "User", "user"), (cwd / ".pi", settings.project, "Project", "project")] do
+  let project := settings.project.map fun access => (access.root / ".pi", access.settings, "Project", "project")
+  for (base, layer, label, scope) in (dir, settings.global, "User", "user") :: project.toList do
     let entries := (PackageSource.entries layer).filterMap fun entry => (entrySource entry).map (entry, ·)
     unless entries.isEmpty do
       if printed then IO.println ""
@@ -376,7 +376,8 @@ private def updatePackages (npm : Npm) (dir cwd : FilePath) (home : Option FileP
   let mut matched := raw.isNone
   let mut updated := #[]
   let offline ← offline
-  for (base, layer, scope) in [(dir, settings.global, ""), (cwd / ".pi", settings.project, " (project)")] do
+  let project := settings.project.map fun access => (access.root / ".pi", access.settings, " (project)", some access.root)
+  for (base, layer, scope, root) in (dir, settings.global, "", none) :: project.toList do
     let value ← raw.mapM fun value => do normalize base cwd home value (← readSource value)
     let input ← value.mapM readSource
     let mut specs := #[]
@@ -387,7 +388,9 @@ private def updatePackages (npm : Npm) (dir cwd : FilePath) (home : Option FileP
         unless matchesSource base home input (value.getD "") entry do continue
       matched := true
       if offline then continue
-      let base ← if scope.isEmpty then pure base else managedPath cwd [".pi"]
+      let base ← match root with
+        | none => pure base
+        | some root => managedPath root [".pi"]
       match ← readSource source with
       | .local _ => pure ()
       | .git sourceGit =>
@@ -473,10 +476,15 @@ def run (args : List String) : IO UInt32 := do
     updatePackages (← Npm.configured settings) dir cwd home settings (some source)
   | "install", [source] | "remove", [source] | "uninstall", [source] =>
     if source.startsWith "-" then throw (IO.userError s!"Unknown package option: {source}")
-    if projectLocal && !settings.projectTrusted then
-      throw (IO.userError "Project is not trusted. Use --approve to modify local package config.")
-    let entries ← IO.ofExcept (editableEntries (if projectLocal then settings.project else settings.global))
-    let base ← if projectLocal then managedPath cwd [".pi"] else pure dir
+    let project ← if projectLocal then
+        match settings.project with
+        | some access => pure (some access)
+        | none => throw (IO.userError "Project is not trusted. Use --approve to modify local package config.")
+      else pure none
+    let entries ← IO.ofExcept (editableEntries ((project.map (·.settings)).getD settings.global))
+    let base ← match project with
+      | some access => managedPath access.root [".pi"]
+      | none => pure dir
     localCommand (← Npm.configured settings) base cwd home entries source (command == "install")
   | _, _ => throw (IO.userError s!"Invalid arguments to leanpi {command}")
   return 0

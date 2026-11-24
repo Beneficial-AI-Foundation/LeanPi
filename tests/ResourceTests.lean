@@ -52,12 +52,16 @@ private def checkDiscovery (root : FilePath) : IO Unit := do
   check "project resources require trust" (untrusted.paths.askToTrust && !untrustedSettings.projectTrusted &&
     untrustedSettings.tools.size > 1 && !(untrusted.skills.any (·.name == "p6-ancestor")) &&
     (untrusted.templates.find? (·.name == "p6-review")).any (·.body == "Global prompt"))
+  check "an untrusted project's settings and roots are not used"
+    (untrustedSettings.project.isNone && untrusted.paths.project.isNone &&
+      untrusted.paths.setting "enableSkillCommands" == some false &&
+      !(untrusted.templates.any (·.name == "p6-nested")))
   let parentKey := (root / "project").toString ++ "/./"
   let trustPath := dir / "trust.json"
   write trustPath ((Json.mkObj [(parentKey, toJson true)]).compress)
   let trustedSettings ← Settings.load dir cwd
   let loaded ← Templates.discover dir cwd trustedSettings
-  let parts ← Prompt.sections dir cwd trustedSettings.tools trustedSettings.projectTrusted loaded.skills
+  let parts ← Prompt.sections dir cwd trustedSettings.tools trustedSettings.project loaded.skills
   check "single normalized trust decision gates system prompt, tools, and resources"
     (trustedSettings.projectTrusted && !loaded.paths.askToTrust &&
       trustedSettings.tools.map (·.name) == #["bash"] && (Prompt.render parts).startsWith "Project system instructions")
@@ -90,7 +94,7 @@ private def checkDiscovery (root : FilePath) : IO Unit := do
   let trust ← Resources.readJson trustPath
   let denied ← Settings.load dir cwd
   let resources ← Templates.discover dir cwd denied
-  let parts ← Prompt.sections dir cwd denied.tools denied.projectTrusted resources.skills
+  let parts ← Prompt.sections dir cwd denied.tools denied.project resources.skills
   check "saving trust removes normalized aliases and preserves other decisions"
     ((trust.getObjValAs? Bool cwd.toString).toOption == some false && !(trust.getObjVal? alias).isOk &&
       (trust.getObjValAs? Bool parentKey).toOption == some true && (trust.getObjVal? "/unrelated").toOption == some .null &&

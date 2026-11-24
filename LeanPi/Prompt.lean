@@ -23,20 +23,21 @@ private def context (dir cwd : FilePath) : IO (List (FilePath × String)) := do
     current := parent.filter (· != path)
   return global.toList ++ ancestors
 
-private def systemFile (dir cwd : FilePath) (trusted : Bool) (name : String) : IO (Option String) := do
-  if trusted then
-    if let some text ← Settings.readOptional (cwd / ".pi" / name) then
+private def systemFile (dir : FilePath) (project : Option Settings.ProjectAccess) (name : String) :
+    IO (Option String) := do
+  if let some project := project then
+    if let some text ← Settings.readOptional (project.root / ".pi" / name) then
       return some text.trimAscii.toString
   return (← Settings.readOptional (dir / name)).map (·.trimAscii.toString)
 
 private def wrapSection (name content : String) : String × String :=
   (name, s!"<{name}>\n{content}\n</{name}>")
 
-def sections (dir cwd : FilePath) (tools : Array ToolDeclaration) (projectTrusted : Bool)
-    (skills : Array Skills.Skill := #[]) :
+def sections (dir cwd : FilePath) (tools : Array ToolDeclaration)
+    (project : Option Settings.ProjectAccess) (skills : Array Skills.Skill := #[]) :
     IO (List (String × String)) := do
   let mut parts := []
-  let custom := (← systemFile dir cwd projectTrusted "SYSTEM.md").getD ""
+  let custom := (← systemFile dir project "SYSTEM.md").getD ""
   if custom.isEmpty then
     let names := tools.toList.map (·.name)
     let toolLines := if names.isEmpty then "(none)" else
@@ -47,7 +48,7 @@ def sections (dir cwd : FilePath) (tools : Array ToolDeclaration) (projectTruste
       wrapSection "tools" (toolLines ++ "\n\nAdditional tools may be available."),
       wrapSection "rules" (String.intercalate "\n" (rules.map ("- " ++ ·)))]
   else parts := [("preamble", custom)]
-  if let some addendum ← systemFile dir cwd projectTrusted "APPEND_SYSTEM.md" then
+  if let some addendum ← systemFile dir project "APPEND_SYSTEM.md" then
     unless addendum.isEmpty do parts := parts ++ [wrapSection "addendum" addendum]
   let files ← context dir cwd
   unless files.isEmpty do

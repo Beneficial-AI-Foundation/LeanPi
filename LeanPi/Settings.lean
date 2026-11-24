@@ -162,12 +162,29 @@ private def applyTools (base entries : Array String) : Array String := Id.run do
       selected := selected.push name
   return selected
 
-structure Config where
-  global : Json := Json.mkObj []
-  project : Json := Json.mkObj []
-  projectTrusted : Bool := false
-  askToTrust : Bool := false
-  sessionDir : Option String := none
+/--
+A trusted project's root directory and settings. Only `load` makes one, from `projectInputs`, so
+project settings and project resource roots are reachable only when the project is trusted. The
+constructor audit in the root module checks that `load` is the only code that uses `mk`.
+-/
+structure ProjectAccess where private mk ::
+  root : FilePath
+  settings : Json
+
+/-- The project's root and settings if the project is trusted, `none` otherwise. -/
+def projectInputs (trusted : Bool) (root : FilePath) (raw : Except ε Json) :
+    Except ε (Option (FilePath × Json)) :=
+  if trusted then raw.map fun settings => some (root, settings) else .ok none
+
+theorem projectInputs_untrusted (root : FilePath) (raw : Except ε Json) :
+    projectInputs false root raw = .ok none := rfl
+
+/-- The settings of a trusted project, or `{}` without one. -/
+def projectSettings (project : Option ProjectAccess) : Json :=
+  (project.map (·.settings)).getD (Json.mkObj [])
+
+/-- The settings that come from the global layer and, when trusted, the project layer. -/
+structure Resolved where
   shellPath : Option String := none
   shellCommandPrefix : Option String := none
   defaultProvider : Option String := none
@@ -177,6 +194,43 @@ structure Config where
   steeringMode : Agent.QueueMode := .oneAtATime
   followUpMode : Agent.QueueMode := .oneAtATime
   tools : Array ToolDeclaration := #[]
+
+/-- Combine the global settings with the project settings, which win where both are set. -/
+def resolve (global : Json) (project : Option Json) : Except String Resolved := do
+  let project := project.getD (Json.mkObj [])
+  let setting (key : String) :=
+    (project.getObjValAs? String key).toOption.or (global.getObjValAs? String key).toOption
+  let shellSetting (key : String) : Except String (Option String) := do
+    let value := (project.getObjVal? key).toOption.or (global.getObjVal? key).toOption
+    match value with
+    | none | some .null => return none
+    | some value =>
+      let .ok value := value.getStr? | throw s!"Expected a string for {key}"
+      return some value
+  let queueMode (value : Option String) : Agent.QueueMode := if value == some "all" then .all else .oneAtATime
+  let mut names := Tools.defaultNames
+  for layer in [global, project] do
+    if let .ok entries := layer.getObjValAs? (Array String) "defaultTools" then
+      names := applyTools names entries
+  return {
+    shellPath := ← shellSetting "shellPath"
+    shellCommandPrefix := ← shellSetting "shellCommandPrefix"
+    defaultProvider := setting "defaultProvider"
+    defaultModel := setting "defaultModel"
+    defaultThinkingLevel := setting "defaultThinkingLevel"
+    compaction := #[global, project].filterMap fun value => (value.getObjVal? "compaction").toOption
+    steeringMode := queueMode ((setting "steeringMode").or (setting "queueMode"))
+    followUpMode := queueMode (setting "followUpMode")
+    tools := names.filterMap Tools.declaration }
+
+structure Config extends Resolved where
+  global : Json := Json.mkObj []
+  /-- Present only when the project is trusted. -/
+  project : Option ProjectAccess := none
+  askToTrust : Bool := false
+  sessionDir : Option String := none
+
+def Config.projectTrusted (config : Config) : Bool := config.project.isSome
 
 def load (dir cwd : FilePath) (override : Option Bool := none) : IO Config := do
   let cwd ← canonical cwd
@@ -189,37 +243,17 @@ def load (dir cwd : FilePath) (override : Option Bool := none) : IO Config := do
     | _ => none)
   let trusted := decision.getD false
   let askToTrust ← if decision.isNone then needsTrust cwd else pure false
-  let project ← if trusted then IO.ofExcept startupProject else pure (Json.mkObj [])
-  let setting (key : String) :=
-    (project.getObjValAs? String key).toOption.or (global.getObjValAs? String key).toOption
-  let shellSetting (key : String) : IO (Option String) := do
-    let value := (project.getObjVal? key).toOption.or (global.getObjVal? key).toOption
-    match value with
-    | none | some .null => return none
-    | some value =>
-      let .ok value := value.getStr? | throw (IO.userError s!"Expected a string for {key}")
-      return some value
-  let queueMode (value : Option String) : Agent.QueueMode := if value == some "all" then .all else .oneAtATime
-  let mut names := Tools.defaultNames
-  for layer in [global, project] do
-    if let .ok entries := layer.getObjValAs? (Array String) "defaultTools" then
-      names := applyTools names entries
+  let project := (← IO.ofExcept (projectInputs trusted cwd startupProject)).map
+    fun (root, settings) => ProjectAccess.mk root settings
+  let resolved ← IO.ofExcept (resolve global (project.map (·.settings)))
   return {
+    toResolved := resolved
     global
     project
-    projectTrusted := trusted
     askToTrust
+    -- Like Pi, `sessionDir` is read from the project settings whether or not they are trusted.
     sessionDir := (startupProject.toOption.bind fun value =>
-      (value.getObjValAs? String "sessionDir").toOption).or (global.getObjValAs? String "sessionDir").toOption
-    shellPath := ← shellSetting "shellPath"
-    shellCommandPrefix := ← shellSetting "shellCommandPrefix"
-    defaultProvider := setting "defaultProvider"
-    defaultModel := setting "defaultModel"
-    defaultThinkingLevel := setting "defaultThinkingLevel"
-    compaction := #[global, project].filterMap fun value => (value.getObjVal? "compaction").toOption
-    steeringMode := queueMode ((setting "steeringMode").or (setting "queueMode"))
-    followUpMode := queueMode (setting "followUpMode")
-    tools := names.filterMap Tools.declaration }
+      (value.getObjValAs? String "sessionDir").toOption).or (global.getObjValAs? String "sessionDir").toOption }
 
 def sessionDirectory (config : Config) (cwd : FilePath) (explicit : Option String) : IO (Option FilePath) := do
   let env ← IO.getEnv "PI_CODING_AGENT_SESSION_DIR"

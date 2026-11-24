@@ -109,7 +109,17 @@ def witnesses : List Witness := [
     generated := [
       "LeanPi.Guard.Permit.casesOn", "LeanPi.Guard.Permit.rec", "LeanPi.Guard.Permit.recOn",
       "_private.LeanPi.Guard.0.LeanPi.Guard.Permit.mk._flat_ctor",
-      "_private.LeanPi.Guard.0.LeanPi.Guard.Permit.mk.sizeOf_spec"] }
+      "_private.LeanPi.Guard.0.LeanPi.Guard.Permit.mk.sizeOf_spec"] },
+  { type := ``LeanPi.Settings.ProjectAccess
+    minters := ["LeanPi.Settings.load"]
+    generated := [
+      "LeanPi.Settings.ProjectAccess.casesOn", "LeanPi.Settings.ProjectAccess.rec",
+      "LeanPi.Settings.ProjectAccess.recOn",
+      "_private.LeanPi.Settings.0.LeanPi.Settings.ProjectAccess.mk._flat_ctor",
+      "_private.LeanPi.Settings.0.LeanPi.Settings.ProjectAccess.mk.inj",
+      "_private.LeanPi.Settings.0.LeanPi.Settings.ProjectAccess.mk.injEq",
+      "_private.LeanPi.Settings.0.LeanPi.Settings.ProjectAccess.mk.noConfusion",
+      "_private.LeanPi.Settings.0.LeanPi.Settings.ProjectAccess.mk.sizeOf_spec"] }
 ]
 
 private def excludedRoots : List Name := [`Init, `Std, `Lean, `Lake]

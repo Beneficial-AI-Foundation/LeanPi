@@ -500,9 +500,11 @@ private def render (config : Config) (env : Environment) (s : EditorSnapshot) : 
   else { above := notifications ++ primary, below := secondary }
 
 def create (paths : Resources.Paths) : IO Extension := do
-  let project := (paths.project.getObjVal? "powerline").toOption
+  -- The trusted project's root and its `powerline` settings, if it has any.
+  let project := paths.project.bind fun access =>
+    (access.settings.getObjVal? "powerline").toOption.map (access.root, ·)
   let global := field paths.global "powerline"
-  let config ← IO.mkRef (parseConfig ((project.map (merge global)).getD global))
+  let config ← IO.mkRef (parseConfig ((project.map fun (_, value) => merge global value).getD global))
   let enabled ← IO.mkRef true
   let git ← IO.mkRef ({} : GitCache)
   let clock ← IO.mkRef (none : Option (Nat × Option Std.Time.PlainTime))
@@ -519,7 +521,7 @@ def create (paths : Resources.Paths) : IO Extension := do
     let output ← IO.Process.output { cmd := "hostname" }
     pure (line (output.stdout.trimAscii.toString.splitOn ".").head!)
     catch _ => pure ""
-  let dir := if project.isSome then paths.cwd / ".pi" else paths.dir
+  let dir := (project.map fun (root, _) => root / ".pi").getD paths.dir
   let persist (update : Json → Json) (message : String) (ctx : Extension.CommandContext) := do
     let saved ← (Settings.updateSettings dir fun settings =>
       .ok (settings.setObjVal! "powerline" (update (field settings "powerline")))).toBaseIO
