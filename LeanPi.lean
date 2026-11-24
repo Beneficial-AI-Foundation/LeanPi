@@ -1,0 +1,163 @@
+import Lean
+import Main
+import LeanPi.Agent
+import LeanPi.AgentPrint
+import LeanPi.AuditCanary
+import LeanPi.Auth
+import LeanPi.Curl
+import LeanPi.Extension
+import LeanPi.Extensions
+import LeanPi.FileIO
+import LeanPi.Frontmatter
+import LeanPi.Interactive
+import LeanPi.InteractiveCatalog
+import LeanPi.InteractiveCompaction
+import LeanPi.InteractiveFixture
+import LeanPi.InteractiveModels
+import LeanPi.InteractiveProvider
+import LeanPi.JsonMode
+import LeanPi.JsonModeEvents
+import LeanPi.OAuth
+import LeanPi.PackageSource
+import LeanPi.Packages
+import LeanPi.Powerline
+import LeanPi.Prompt
+import LeanPi.Providers.Anthropic
+import LeanPi.Providers.HttpStream
+import LeanPi.Providers.OpenAIChat
+import LeanPi.Providers.OpenAICodex
+import LeanPi.Resources
+import LeanPi.Rpc
+import LeanPi.RpcSession
+import LeanPi.RpcViews
+import LeanPi.Session
+import LeanPi.Settings
+import LeanPi.Skills
+import LeanPi.Sse
+import LeanPi.Templates
+import LeanPi.Terminal
+import LeanPi.Tools
+import LeanPi.Tools.Bash
+import LeanPi.Tools.Definitions
+import LeanPi.Tools.Edit
+import LeanPi.Tools.Files
+import LeanPi.Tui.Completion
+import LeanPi.Tui.Config
+import LeanPi.Tui.Editor
+import LeanPi.Tui.Input
+import LeanPi.Tui.Renderer
+import LeanPi.Tui.Theme
+import LeanPi.Tui.View
+import LeanPi.Types
+import LeanPi.Verified
+
+/-!
+# LeanPi root module and constructor audit
+
+`lake build LeanPi` builds every module, including `Main`, and runs the audit below.
+`leanpi` itself never imports this module, so `Lean`'s elaborator stays out of the
+binary.
+
+A witness type proves that a check ran: its constructor is `private`, so only its own
+module can build one. `private` alone is not enough, because the `constructor`
+tactic, generated wrappers such as `mk._flat_ctor`, `opaque` and `extern`
+declarations can all produce a value without naming the constructor in another
+module's source. The audit therefore works on elaborated terms:
+
+1. It scans every constant whose defining module is outside `Init`, `Std`, `Lean`
+   and `Lake` (so every `LeanPi.*` module, `Main` and this file), private ones
+   included, and reads `opaque` bodies too.
+2. For each witness it computes the constructor-like constants: the constructor,
+   then every scanned constant that returns the witness and refers to a
+   constructor-like constant, except the allowed minters.
+3. The constants that refer to a constructor-like constant must be exactly the
+   pinned list: the allowed minters plus the generated constants. Names are pinned
+   exactly, never by prefix.
+4. No scanned constant without a checkable body (a postulate, an `opaque` or foreign
+   declaration, or one with a substituted implementation) may mention a witness type
+   in its type.
+
+A Lean upgrade can rename generated constants. The build then fails and prints the
+observed set; review it and re-pin.
+-/
+
+open Lean
+
+namespace LeanPi.Audit
+
+/-- A witness type, the constants allowed to mint it, and the generated constants that
+also refer to its constructor. Names are compared as printed by `Name.toString`. -/
+structure Witness where
+  type : Name
+  minters : List String
+  generated : List String
+
+/-- Every witness type in the code base. -/
+def witnesses : List Witness := [
+  { type := ``LeanPi.AuditCanary
+    minters := ["LeanPi.AuditCanary.mint"]
+    generated := [
+      "LeanPi.AuditCanary.casesOn", "LeanPi.AuditCanary.rec", "LeanPi.AuditCanary.recOn",
+      "_private.LeanPi.AuditCanary.0.LeanPi.AuditCanary.mk._flat_ctor",
+      "_private.LeanPi.AuditCanary.0.LeanPi.AuditCanary.mk.sizeOf_spec"] }
+]
+
+private def excludedRoots : List Name := [`Init, `Std, `Lean, `Lake]
+
+/-- Whether `name` is defined in this module or in a module outside the excluded roots. -/
+private def inScope (env : Environment) (name : Name) : Bool :=
+  match env.getModuleIdxFor? name with
+  | none => true
+  | some idx =>
+    let mod := env.header.moduleNames[idx.toNat]!
+    !excludedRoots.any (·.isPrefixOf mod)
+
+/-- Whether the type or the value (opaque bodies included) of `info` refers to `targets`. -/
+private def refersTo (info : ConstantInfo) (targets : NameSet) : Bool :=
+  let hit (e : Expr) := e.getUsedConstants.any targets.contains
+  hit info.type || (info.value? (allowOpaque := true)).any hit
+
+private def returns (info : ConstantInfo) (type : Name) : Bool :=
+  info.type.getForallBody.getAppFn.constName? == some type
+
+private def sorted (names : List String) : List String :=
+  (names.toArray.qsort (· < ·)).toList
+
+/-- Check every witness; throw an error that lists every deviation. -/
+def run : CoreM Unit := do
+  let env ← getEnv
+  let scanned := env.constants.toList.filter fun (name, _) => inScope env name
+  let mut problems : Array String := #[]
+  for w in witnesses do
+    let some (.inductInfo ind) := env.find? w.type
+      | problems := problems.push s!"{w.type}: not an inductive type"; continue
+    let minters := w.minters
+    let mut ctorLike : NameSet := ind.ctors.foldl NameSet.insert {}
+    -- Close under "returns the witness and refers to a constructor-like constant".
+    for _ in [0:scanned.length] do
+      let before := ctorLike.size
+      for (name, info) in scanned do
+        unless ctorLike.contains name || minters.contains name.toString do
+          if returns info w.type && refersTo info ctorLike then
+            ctorLike := ctorLike.insert name
+      if ctorLike.size == before then break
+    let observed := sorted <| scanned.filterMap fun (name, info) =>
+      if refersTo info ctorLike then some name.toString else none
+    let expected := sorted (minters ++ w.generated)
+    if observed != expected then
+      let extra := observed.filter (!expected.contains ·)
+      let missing := expected.filter (!observed.contains ·)
+      problems := problems.push
+        s!"{w.type}: constructor referrers differ from the pinned list\n  unexpected: {extra}\n  missing: {missing}\n  observed: {observed}"
+    for (name, info) in scanned do
+      let opaqueLike := match info with
+        | .axiomInfo _ | .opaqueInfo _ => true
+        | _ => isExtern env name || (Compiler.getImplementedBy? env name).isSome
+      if opaqueLike && info.type.getUsedConstants.contains w.type then
+        problems := problems.push s!"{w.type}: {name} has no checkable body (postulate, opaque, foreign or substituted implementation) and its type mentions the witness"
+  unless problems.isEmpty do
+    throwError "constructor audit failed:\n{"\n".intercalate problems.toList}"
+
+end LeanPi.Audit
+
+#eval LeanPi.Audit.run

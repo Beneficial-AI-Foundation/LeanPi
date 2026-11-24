@@ -6,6 +6,10 @@ package LeanPi where
 
 lean_lib LeanPi
 
+-- Makes `Main` importable, so the root module `LeanPi` can audit it.
+lean_lib LeanPiMain where
+  roots := #[`Main]
+
 target shim.o pkg : System.FilePath := do
   let src ← inputTextFile <| pkg.dir / "c" / "shim.c"
   let o := pkg.buildDir / "c" / "shim.o"
