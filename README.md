@@ -8,14 +8,14 @@ These steps are for an Apple Silicon Mac. The build expects Homebrew in `/opt/ho
 
 **For an agent following these steps:** run them in order and check each result before you continue. Three steps can need the user: the Xcode Command Line Tools dialog, the GitHub sign-in in step 4 and the browser sign-in in step 7. Stop at those and ask. Never print or edit `~/.pi/agent/auth.json`.
 
-1. **Xcode Command Line Tools.** `xcode-select -p` must print a path. If it fails, run `xcode-select --install` and wait for the user to finish the dialog. LeanPi links against the macOS 26 SDK in the Command Line Tools, so `ls /Library/Developer/CommandLineTools/SDKs/MacOSX26.sdk` must succeed. Lean 4.36's linker cannot read the newer macOS 27 SDK; if only that one is installed, stop and tell the user.
+1. **Xcode Command Line Tools.** `xcode-select -p` must print a path. If it fails, run `xcode-select --install` and wait for the user to finish the dialog. LeanPi links against the macOS 26 SDK in the Command Line Tools, so `ls /Library/Developer/CommandLineTools/SDKs/MacOSX26.sdk` must succeed. Lean's bundled linker cannot read the newer macOS 27 SDK; if only that one is installed, stop and tell the user.
 2. **Homebrew and libyaml.** `brew --version` must work (see https://brew.sh). Then run `brew install libyaml`.
 3. **elan, the Lean toolchain manager.** If `elan --version` fails, run:
    ```sh
    curl -sSf https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain none
    source "$HOME/.elan/env"
    ```
-   The repository pins Lean 4.36.0 in `lean-toolchain`, and the first build downloads it.
+   The repository pins Lean 4.35.0 in `lean-toolchain`, and the first build downloads it.
 4. **Get the code.** The repository is private: you need access to `Beneficial-AI-Foundation/LeanPi`, and git must be signed in to GitHub (for example `brew install gh`, then `gh auth login` and `gh auth setup-git`). Clone it, or use an existing checkout:
    ```sh
    git clone https://github.com/Beneficial-AI-Foundation/LeanPi.git ~/LeanPi

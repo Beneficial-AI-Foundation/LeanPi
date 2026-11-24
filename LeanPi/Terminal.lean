@@ -1,3 +1,5 @@
+import LeanPi.Compat
+
 namespace LeanPi.Terminal
 
 inductive Key where
