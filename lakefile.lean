@@ -4,11 +4,20 @@ open Lake DSL
 package LeanPi where
   moreLinkArgs := #["-L/opt/homebrew/lib", "-lyaml"]
 
+-- Veil (transition systems, SMT-checked invariants, model checking) is used only by the
+-- `LeanPiSpec` library. `Main` and the `LeanPi` modules never import it, so the `leanpi`
+-- binary does not depend on it.
+require veil from git "https://github.com/verse-lab/veil.git" @ "v4.35.0"
+
 lean_lib LeanPi
 
 -- Makes `Main` importable, so the root module `LeanPi` can audit it.
 lean_lib LeanPiMain where
   roots := #[`Main]
+
+/-- Formal specifications checked with Veil. Build with `lake build LeanPiSpec`. -/
+lean_lib LeanPiSpec where
+  globs := #[.submodules `LeanPiSpec]
 
 target shim.o pkg : System.FilePath := do
   let src ← inputTextFile <| pkg.dir / "c" / "shim.c"
