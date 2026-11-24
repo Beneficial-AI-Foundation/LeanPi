@@ -4,7 +4,9 @@ LeanPi is a Lean 4 port of the [Pi coding agent](https://www.npmjs.com/package/@
 
 ## Install on macOS
 
-**For an agent following these steps:** run them in order and check each result before you continue. Two steps need the user: the Xcode Command Line Tools dialog and the browser sign-in. Stop at those and ask. Never print or edit `~/.pi/agent/auth.json`.
+These steps are for an Apple Silicon Mac. The build expects Homebrew in `/opt/homebrew`, where it lives on Apple Silicon; Intel Macs are untested.
+
+**For an agent following these steps:** run them in order and check each result before you continue. Three steps can need the user: the Xcode Command Line Tools dialog, the GitHub sign-in in step 4 and the browser sign-in in step 7. Stop at those and ask. Never print or edit `~/.pi/agent/auth.json`.
 
 1. **Xcode Command Line Tools.** `xcode-select -p` must print a path. If it fails, run `xcode-select --install` and wait for the user to finish the dialog. LeanPi links against the macOS 26 SDK in the Command Line Tools, so `ls /Library/Developer/CommandLineTools/SDKs/MacOSX26.sdk` must succeed. Lean 4.36's linker cannot read the newer macOS 27 SDK; if only that one is installed, stop and tell the user.
 2. **Homebrew and libyaml.** `brew --version` must work (see https://brew.sh). Then run `brew install libyaml`.
@@ -14,7 +16,7 @@ LeanPi is a Lean 4 port of the [Pi coding agent](https://www.npmjs.com/package/@
    source "$HOME/.elan/env"
    ```
    The repository pins Lean 4.36.0 in `lean-toolchain`, and the first build downloads it.
-4. **Get the code.** Clone it, or use an existing checkout:
+4. **Get the code.** The repository is private: you need access to `Beneficial-AI-Foundation/LeanPi`, and git must be signed in to GitHub (for example `brew install gh`, then `gh auth login` and `gh auth setup-git`). Clone it, or use an existing checkout:
    ```sh
    git clone https://github.com/Beneficial-AI-Foundation/LeanPi.git ~/LeanPi
    cd ~/LeanPi && git switch main && git pull
@@ -25,11 +27,11 @@ LeanPi is a Lean 4 port of the [Pi coding agent](https://www.npmjs.com/package/@
    mkdir -p ~/.local/bin
    ln -sf "$PWD/.lake/build/bin/leanpi" ~/.local/bin/leanpi
    ```
-   If `echo $PATH` does not include `$HOME/.local/bin`, add `export PATH="$HOME/.local/bin:$PATH"` to `~/.zshrc` and open a new terminal. Run `command -v leanpi` to check.
-7. **Sign in.** If Pi is already signed in to OpenAI Codex (ChatGPT), skip this step: LeanPi uses the same login. Otherwise run `leanpi --login openai-codex`, and the user completes the sign-in in the browser.
-8. **Smoke test.** `leanpi -p --no-session "Reply with the single word OK"` must print `OK`. This sends one short request on the user's account and saves no session.
+   Open a new terminal and run `command -v leanpi`. If it prints nothing, add `export PATH="$HOME/.local/bin:$PATH"` to `~/.zshrc`, open another new terminal and check again.
+7. **Sign in.** If Pi is already signed in to OpenAI Codex (ChatGPT), skip this step: LeanPi uses the same login. Otherwise run `leanpi --login openai-codex`, and the user completes the sign-in in the browser. To use an API key instead, export `ANTHROPIC_API_KEY` or `OPENAI_API_KEY` in the shell, and in `~/.zshrc` for new terminals, then pass the matching `--provider anthropic` or `--provider openai` to `leanpi`.
+8. **Smoke test.** `leanpi -p --no-session "Reply with the single word OK"` must print `OK` (with an API key, add the `--provider` flag from step 7). This sends one short request on the user's account and saves no session. If it prints `Codex credential missing from auth.json`, LeanPi picked Codex and has no Codex sign-in: finish step 7.
 
-Then type `leanpi` in any directory to start the TUI. macOS file names ignore case, so `LeanPi` works too. Type `/help` for the commands. `/model`, `/new`, `/resume`, `/tree`, `/settings` and `/login` work as in Pi.
+Then type `leanpi` in any directory to start the TUI (with an API key, `leanpi --provider anthropic` or `leanpi --provider openai`). macOS file names ignore case, so `LeanPi` works too. Type `/help` for the commands; there is no `--help` flag. `/model`, `/new`, `/resume`, `/tree`, `/settings` and `/login` work as in Pi.
 
 ## Update and uninstall
 
