@@ -1,22 +1,28 @@
+/-
+Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
+Released under Apache 2.0 license as described in the file LICENSE.
+Authors: Julia M. Himmel
+-/
+
 /-!
 Backport of `String.fromUTF8Lossy`, which Lean core gained in 4.36.
 
-This copies `Init/Data/String/Lossy.lean` from Lean 4.36 (Apache-2.0, Lean FRO), so decoding
-behaves the same on 4.35. Delete this module when moving to Lean 4.36 or later, where the core
-definition would clash with it.
+Adapted from `src/lean/Init/Data/String/Lossy.lean` in Lean 4.36.0, whose license text is in
+`Compat/LICENSE-Lean`, so decoding behaves the same on 4.35. The helpers are private here. Delete
+this module when moving to Lean 4.36 or later, where the core definition would clash with it.
 -/
 
 namespace String
 
 /-- Index of the first byte at or after `i` that is not a UTF-8 continuation byte. -/
-def skipContinuationBytes (b : ByteArray) (i : Nat) : Nat :=
+private def skipContinuationBytes (b : ByteArray) (i : Nat) : Nat :=
   if h : i < b.size then
     if b[i] &&& 0xc0 == 0x80 then
       skipContinuationBytes b (i + 1)
     else i
   else i
 
-theorem le_skipContinuationBytes (b : ByteArray) (i : Nat) :
+private theorem le_skipContinuationBytes (b : ByteArray) (i : Nat) :
     i ≤ skipContinuationBytes b i := by
   fun_induction skipContinuationBytes with omega
 

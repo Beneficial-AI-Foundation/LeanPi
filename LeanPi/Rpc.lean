@@ -1,5 +1,6 @@
 import LeanPi.RpcViews
 import LeanPi.Tools.Bash
+import LeanPi.Compat.Json
 
 namespace LeanPi.Rpc
 open Lean System Interactive Provider.Http
@@ -312,7 +313,7 @@ def run (opts : AgentPrint.Args) (extensions : Array Extension := #[]) : IO UInt
   let jobs : Jobs := { active := ← IO.mkRef none, shells := ← IO.mkRef #[] }
   let process (bytes : ByteArray) : IO Unit := do
     let line := String.fromUTF8Lossy bytes
-    let result := Json.parse line >>= Command.parse
+    let result := Compat.Json.parse line >>= Command.parse
     match result with
     | .error _ =>
       rt.emit (typed "response" [field "command" "parse", field "success" false,

@@ -1,4 +1,5 @@
 import LeanPi.Agent
+import LeanPi.Compat.Json
 
 namespace LeanPi.Settings
 open Lean System
@@ -21,7 +22,7 @@ def readOptional (path : FilePath) : IO (Option String) := do
 
 private def readSettings (path : FilePath) : IO Json := do
   let some contents ← readOptional path | return Json.mkObj []
-  let .ok value := Json.parse contents | throw (IO.userError s!"Invalid settings JSON in {path}")
+  let .ok value := Compat.Json.parse contents | throw (IO.userError s!"Invalid settings JSON in {path}")
   unless value.getObj?.isOk do throw (IO.userError s!"Expected settings object in {path}")
   return value
 

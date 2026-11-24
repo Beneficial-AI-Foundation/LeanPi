@@ -1,5 +1,6 @@
 import LeanPi.Templates
 import LeanPi.Tui.Theme
+import LeanPi.Compat.Json
 
 namespace LeanPi.Packages
 open Lean System PackageSource
@@ -362,7 +363,7 @@ private def shouldUpdateNpm (npm : Npm) (cwd root : FilePath) (spec : String) : 
   let some installed ← versionOf root | return true
   let result ← (npm.run cwd #["view", spec, "version", "--json"]).toBaseIO
   let .ok text := result | return true
-  let .ok json := Json.parse text | return true
+  let .ok json := Compat.Json.parse text | return true
   if let .ok version := json.getStr? then return newer version installed
   let .ok versions := fromJson? (α := Array String) json | return true
   return versions.any (newer · installed)

@@ -1,5 +1,6 @@
 import LeanPi.Tools.Definitions
 import LeanPi.Tools.Files
+import LeanPi.Compat.Json
 
 namespace LeanPi.Tools
 open Lean System
@@ -11,7 +12,7 @@ private structure Replacement where
 
 private def edits (call : ToolCall) : IO (Array Replacement) := do
   let value := (call.arguments.getObjVal? "edits").toOption.getD .null
-  let value := (value.getStr?.toOption.bind (fun s => (Json.parse s).toOption)).getD value
+  let value := (value.getStr?.toOption.bind (fun s => (Compat.Json.parse s).toOption)).getD value
   let legacy := (fromJson? (α := Replacement) call.arguments).toOption
   let replacements := match fromJson? (α := Array Replacement) value with
     | .ok values => values

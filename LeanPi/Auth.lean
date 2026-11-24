@@ -1,5 +1,6 @@
 import Lean.Data.Json
 import Std.Time.DateTime.Timestamp
+import LeanPi.Compat.Json
 
 namespace LeanPi.Auth
 open Lean
@@ -85,7 +86,7 @@ private def readDocument (path : System.FilePath) : IO (String × Json) := do
     | _ => throw (IO.userError "Could not read auth.json")
   let text := if content.startsWith (String.singleton (Char.ofNat 0xfeff)) then
     (content.drop 1).toString else content
-  let .ok json := Json.parse text | throw (IO.userError "Invalid auth.json")
+  let .ok json := Compat.Json.parse text | throw (IO.userError "Invalid auth.json")
   unless json.getObj?.isOk do throw (IO.userError "Invalid auth.json")
   return (content, json)
 
@@ -111,7 +112,7 @@ private def editEntry (content provider : String) : IO (Option Json → String) 
       skipChar ':'
       ws
       let valueStart ← position
-      discard Json.Parser.anyCore
+      discard Compat.Json.Parser.anyCore
       let separator ← position
       if key == provider then
         let followingComma := (← peek!) == ','

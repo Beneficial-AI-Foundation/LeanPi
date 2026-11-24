@@ -1,6 +1,7 @@
 import LeanPi.Types
 import LeanPi.Tui.Editor
 import Std.Data.HashMap
+import LeanPi.Compat.Json
 
 namespace LeanPi.Tui
 open Lean
@@ -152,7 +153,7 @@ private def toolArgs (call : ToolCall) : String :=
 
 private def editDiff (args : Json) : List (String × String) :=
   let edits := (args.getObjVal? "edits").toOption.getD .null
-  let edits := (edits.getStr?.toOption.bind (Json.parse · |>.toOption)).getD edits
+  let edits := (edits.getStr?.toOption.bind (Compat.Json.parse · |>.toOption)).getD edits
   let edits := edits.getArr?.toOption.getD (if edits.isNull then #[args] else #[edits, args])
   edits.toList.flatMap fun edit =>
     if (edit.getObjValAs? String "oldText").isOk && (edit.getObjValAs? String "newText").isOk then

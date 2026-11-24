@@ -1,4 +1,5 @@
 import LeanPi.Providers.HttpStream
+import LeanPi.Compat.Json
 
 namespace LeanPi.OpenAIChat
 open Lean Provider.Http
@@ -101,13 +102,13 @@ private def stream (request : ModelRequest) (emit : Emit) (cancelled : BaseIO Bo
       for slot in ← pending.get do
         let some (.toolCall call) := (← message.get).content[slot.index]? |
           return ← stop message emit .error "Invalid OpenAI tool call"
-        let arguments := (Json.parse slot.raw).toOption.filter (·.getObj?.isOk)
+        let arguments := (Compat.Json.parse slot.raw).toOption.filter (·.getObj?.isOk)
         if call.id.isEmpty || call.name.isEmpty || (arguments.isNone && reason != .length) then
           return ← stop message emit .error "Invalid OpenAI tool arguments"
         let call := { call with arguments := arguments.getD (Json.mkObj []) }
         emit (.toolCallEnd slot.index call (← put message slot.index (.toolCall call)))
       return ← stop message emit reason
-    let .ok event := Json.parse data | return ← stop message emit .error "Invalid OpenAI SSE JSON"
+    let .ok event := Compat.Json.parse data | return ← stop message emit .error "Invalid OpenAI SSE JSON"
     if !(get event "error").isNull then return ← stop message emit .error
     message.modify fun current => { current with
       responseId := (event.getObjValAs? String "id").toOption.or current.responseId

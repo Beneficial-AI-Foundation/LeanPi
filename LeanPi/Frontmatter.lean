@@ -1,4 +1,5 @@
 import Lean.Data.Json
+import LeanPi.Compat.Json
 
 namespace LeanPi.Frontmatter
 open Lean
@@ -18,7 +19,7 @@ private def plain (value : String) : Json :=
   else if (value.startsWith "0x" && (value.drop 2).toString.toList.all Char.isHexDigit) ||
       (value.startsWith "0o" && (value.drop 2).toString.toList.all (fun c => '0' <= c && c <= '7')) ||
       (value.toInt?).isSome then .null
-  else match Json.parse value with
+  else match Compat.Json.parse value with
     | .ok (.num _) => .null
     | _ => toJson value
 

@@ -2,6 +2,7 @@ import LeanPi.Types
 import LeanPi.Tools.Files
 import Std.Time.Format
 import Std.Data.HashMap
+import LeanPi.Compat.Json
 
 namespace LeanPi.Session
 open Lean System Std.Time
@@ -75,7 +76,7 @@ private def headerParts (data : String) : Except String (Json × List String × 
   let lines := data.splitOn "\n"
   let blank := lines.takeWhile (· |> withoutBom |> String.trimAscii |>.isEmpty)
   let line :: rest := lines.drop blank.length | throw "Empty session"
-  let header ← Json.parse (withoutBom line)
+  let header ← Compat.Json.parse (withoutBom line)
   unless str header "type" == "session" do throw "Expected a Pi session header"
   let _ ← header.getObjValAs? String "id"
   return (header, rest, String.intercalate "\n" (blank ++ [line]))
@@ -89,10 +90,10 @@ private def decode (data : String) : Except String (Json × List String × Strin
 def parse (data : String) (path : Option FilePath := none) : Except String State := do
   let (header, rest, _) ← decode data
   unless header.getObjValAs? Nat "version" matches .ok 3 do throw "Expected a Pi v3 session header"
-  rest.foldlM (fun session line => Json.parse line >>= insert session) { path, header }
+  rest.foldlM (fun session line => Compat.Json.parse line >>= insert session) { path, header }
 
 private def migrate (header : Json) (version : Nat) (lines : List String) : Except String State := do
-  let entries ← lines.toArray.mapM Json.parse
+  let entries ← lines.toArray.mapM Compat.Json.parse
   let id (index : Nat) := s!"legacy-{index}"
   let mut result : State := { path := none, header := header.setObjVal! "version" (toJson (3 : Nat)) }
   for i in [:entries.size] do
@@ -117,7 +118,7 @@ private def malformedTailStart (bytes : ByteArray) : Option Nat := Id.run do
   while start > 0 && bytes[start - 1]! != 10 do start := start - 1
   if start == 0 then return none
   let line := String.fromUTF8? (bytes.extract start stop)
-  return if (line.bind (Json.parse · |>.toOption)).isSome then none else some start
+  return if (line.bind (Compat.Json.parse · |>.toOption)).isSome then none else some start
 
 def load (path : FilePath) (importDir : Option FilePath := none) : IO State := do
   let (identity, bytes) ← FileIO.readRegular path.toString
@@ -132,7 +133,7 @@ def load (path : FilePath) (importDir : Option FilePath := none) : IO State := d
       let result ← migrate header version lines
       return { result with path := some path, importDir := directory }
     unless version == 3 do throw s!"Unsupported session version {version}"
-    let result ← lines.foldlM (fun session line => Json.parse line >>= insert session) { path := some path, header }
+    let result ← lines.foldlM (fun session line => Compat.Json.parse line >>= insert session) { path := some path, header }
     -- Preserve the damaged file and keep the next append from making its bad line interior.
     if malformedTail.isSome then return { result with importDir := directory }
     return { result with

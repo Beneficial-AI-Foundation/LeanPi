@@ -1,5 +1,6 @@
 import LeanPi.Resources
 import LeanPi.Tui.Renderer
+import LeanPi.Compat.Json
 
 namespace LeanPi.Tui
 open Lean System
@@ -18,7 +19,7 @@ private def rgbHex (color : String) : Option (Nat × Nat × Nat) := do
   | _ => none
 
 private def decimal (text : String) : Option Float := do
-  let .num n ← (Json.parse text).toOption | none
+  let .num n ← (Compat.Json.parse text).toOption | none
   return n.toFloat
 
 private def percent (text : String) : Option Float :=
@@ -200,7 +201,7 @@ private def parseTheme (path : FilePath) (json : Json) : Except String Theme := 
 
 private def readTheme (path : FilePath) : IO Theme := do
   let some contents ← Settings.readOptional path | throw (IO.userError s!"Theme file disappeared: {path}")
-  match Json.parse contents >>= parseTheme path with
+  match Compat.Json.parse contents >>= parseTheme path with
   | .ok theme => return theme
   | .error message => throw (IO.userError s!"Invalid theme \"{path}\":\n{message}")
 
