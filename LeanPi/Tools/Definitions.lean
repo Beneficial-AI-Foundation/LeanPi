@@ -1,4 +1,5 @@
 import LeanPi.Types
+import LeanPi.Guard
 
 namespace LeanPi.Tools
 open Lean

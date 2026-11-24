@@ -138,27 +138,33 @@ private def reply (config : Config) (request : ModelRequest) (emit : AgentEvent 
   emit (.error message)
   return message
 
+private def rejectionText (call : ToolCall) : Guard.Rejection → String
+  | .truncated => s!"Tool call \"{call.name}\" was not executed: the response hit the output token limit, so its arguments may be truncated. Re-issue the tool call with complete arguments."
+  | .aborted => "Operation aborted"
+  | .unknownTool => s!"Tool {call.name} not found"
+  | .blocked reason => reason
+
 private def execute (config : Config) (call : ToolCall) (reason : StopReason)
     (emit : AgentEvent → IO Unit) (cancelled : BaseIO Bool) : IO ToolResultMessage := do
   emit (.toolExecutionStart call)
   let started ← IO.mkRef (none : Option Nat)
   let blocked ← IO.mkRef false
   let (content, isError) ← try
-    if reason == .length then
-      throw (IO.userError s!"Tool call \"{call.name}\" was not executed: the response hit the output token limit, so its arguments may be truncated. Re-issue the tool call with complete arguments.")
-    Tools.checkAbort cancelled
-    unless config.request.tools.any (·.name == call.name) && call.«namespace».isNone do
-      throw (IO.userError s!"Tool {call.name} not found")
-    if let some reason ← Extension.beforeToolCall config.extensions call then
-      blocked.set true
-      throw (IO.userError reason)
-    Tools.checkAbort cancelled
-    started.set (some (← IO.monoMsNow))
-    let update := fun delta => emit (.toolExecutionUpdate call delta)
-    let tool := config.extensions.reverse.findSome? fun ext => ext.tools.findRev? (·.declaration.name == call.name)
-    let run := tool.map Extension.Tool.run |>.getD
-      (fun cwd call cancelled update shell commandPrefix => Tools.run cwd call cancelled update shell commandPrefix)
-    run config.cwd call cancelled update config.shellPath config.shellCommandPrefix
+    let known := config.request.tools.any (·.name == call.name) && call.«namespace».isNone
+    let guards := (config.extensions.map fun e => (e.name, e.toolCall)).toList
+    match ← Guard.authorizeCall call (reason == .length) known cancelled guards with
+    | .error rejection =>
+      -- Like Pi, a guard that fails blocks the call instead of allowing it.
+      if let .blocked _ := rejection then blocked.set true
+      throw (IO.userError (rejectionText call rejection))
+    | .ok permit =>
+      started.set (some (← IO.monoMsNow))
+      let update := fun delta => emit (.toolExecutionUpdate call delta)
+      let tool := config.extensions.reverse.findSome? fun ext =>
+        ext.tools.findRev? (·.declaration.name == call.name)
+      let run := tool.map Extension.Tool.run |>.getD fun cwd call permit cancelled update shell
+        commandPrefix => Tools.run cwd call permit cancelled update shell commandPrefix
+      run config.cwd call permit cancelled update config.shellPath config.shellCommandPrefix
   catch error =>
     pure (Tools.text error.toString, true)
   let durationMs ← (← started.get).mapM fun start => return ((← IO.monoMsNow) - start).toFloat

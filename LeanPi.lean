@@ -11,6 +11,7 @@ import LeanPi.Extension
 import LeanPi.Extensions
 import LeanPi.FileIO
 import LeanPi.Frontmatter
+import LeanPi.Guard
 import LeanPi.Interactive
 import LeanPi.InteractiveCatalog
 import LeanPi.InteractiveCompaction
@@ -102,7 +103,13 @@ def witnesses : List Witness := [
     generated := [
       "LeanPi.AuditCanary.casesOn", "LeanPi.AuditCanary.rec", "LeanPi.AuditCanary.recOn",
       "_private.LeanPi.AuditCanary.0.LeanPi.AuditCanary.mk._flat_ctor",
-      "_private.LeanPi.AuditCanary.0.LeanPi.AuditCanary.mk.sizeOf_spec"] }
+      "_private.LeanPi.AuditCanary.0.LeanPi.AuditCanary.mk.sizeOf_spec"] },
+  { type := ``LeanPi.Guard.Permit
+    minters := ["LeanPi.Guard.authorizeCall"]
+    generated := [
+      "LeanPi.Guard.Permit.casesOn", "LeanPi.Guard.Permit.rec", "LeanPi.Guard.Permit.recOn",
+      "_private.LeanPi.Guard.0.LeanPi.Guard.Permit.mk._flat_ctor",
+      "_private.LeanPi.Guard.0.LeanPi.Guard.Permit.mk.sizeOf_spec"] }
 ]
 
 private def excludedRoots : List Name := [`Init, `Std, `Lean, `Lake]

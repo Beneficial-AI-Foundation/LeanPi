@@ -127,7 +127,8 @@ private def replacements (original path : String) (input : Array Replacement) : 
     else s!"No changes made to {path}. The replacements produced identical content."))
   return String.fromUTF8Lossy result
 
-def edit (cwd : FilePath) (call : ToolCall) (cancelled : BaseIO Bool) : IO (Array ContentBlock) := do
+def edit (cwd : FilePath) (call : ToolCall) (_ : Guard.Permit call) (cancelled : BaseIO Bool) :
+    IO (Array ContentBlock) := do
   let path ← argument (α := String) call "path"
   let input ← edits call
   let absolute ← resolvePath cwd path

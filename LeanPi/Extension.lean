@@ -1,4 +1,5 @@
 import LeanPi.Types
+import LeanPi.Guard
 import LeanPi.Tui.Renderer
 
 namespace LeanPi
@@ -8,8 +9,9 @@ open System
 
 structure Tool where
   declaration : ToolDeclaration
-  run : FilePath → ToolCall → BaseIO Bool → (String → IO Unit) →
-    Option String → Option String → IO (Array ContentBlock × Bool)
+  /-- Run the tool. The `Permit` shows that the guards allowed this call. -/
+  run : FilePath → (call : ToolCall) → Guard.Permit call → BaseIO Bool →
+    (String → IO Unit) → Option String → Option String → IO (Array ContentBlock × Bool)
 
 structure CommandContext where
   showMessage : String → IO Unit
@@ -120,14 +122,6 @@ def startSession (extensions : Array Extension) (cwd : System.FilePath)
 def rewrite (extensions : Array Extension) (text : String) : IO String :=
   extensions.foldlM (init := text) fun text extension =>
     runHook extension "input" text (extension.input text)
-
-def beforeToolCall (extensions : Array Extension) (call : ToolCall) : IO (Option String) := do
-  for extension in extensions do
-    -- Like Pi, a guard that fails blocks the call instead of allowing it.
-    let reason ← try extension.toolCall call catch error =>
-      pure (some s!"Extension {extension.name} tool_call failed: {error}")
-    if let some reason := reason then return some reason
-  return none
 
 def afterToolCall (extensions : Array Extension) (call : ToolCall) (result : ToolResultMessage) :
     IO ToolResultMessage :=
