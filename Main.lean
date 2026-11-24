@@ -5,6 +5,7 @@ import LeanPi.JsonMode
 import LeanPi.Rpc
 import LeanPi.Packages
 import LeanPi.Extensions
+import LeanPi.Verified
 
 open LeanPi
 
