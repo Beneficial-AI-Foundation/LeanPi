@@ -60,7 +60,7 @@ binary.
 
 A witness type proves that a check ran: its constructor is `private`, so only its own
 module can build one. `private` alone is not enough, because the `constructor`
-tactic, generated wrappers such as `mk._flat_ctor`, `opaque` and `extern`
+tactic, generated wrappers such as `mk._flat_ctor`, `opaque` and foreign-function
 declarations can all produce a value without naming the constructor in another
 module's source. The audit therefore works on elaborated terms:
 
@@ -75,7 +75,8 @@ module's source. The audit therefore works on elaborated terms:
    exactly, never by prefix.
 4. No scanned constant without a checkable body (a postulate, an `opaque` or foreign
    declaration, or one with a substituted implementation) may mention a witness type
-   in its type.
+   in its type, directly or through scanned definitions such as `abbrev` aliases.
+5. `Main` must be loaded, so that removing `import Main` cannot hide it.
 
 A Lean upgrade can rename generated constants. The build then fails and prints the
 observed set; review it and re-pin.
@@ -117,6 +118,24 @@ private def refersTo (info : ConstantInfo) (targets : NameSet) : Bool :=
   let hit (e : Expr) := e.getUsedConstants.any targets.contains
   hit info.type || (info.value? (allowOpaque := true)).any hit
 
+/-- Whether `e` mentions `type`, directly or through the bodies of scanned definitions
+it uses, such as an `abbrev` alias, at any depth. Fails closed if the walk runs long. -/
+private def mentions (env : Environment) (type : Name) (e : Expr) : Bool := Id.run do
+  let mut todo := e.getUsedConstants.toList
+  let mut seen : NameSet := {}
+  for _ in [0:100000] do
+    match todo with
+    | [] => return false
+    | name :: rest =>
+      todo := rest
+      if name == type then return true
+      unless seen.contains name do
+        seen := seen.insert name
+        if inScope env name then
+          if let some (.defnInfo d) := env.find? name then
+            todo := d.value.getUsedConstants.toList ++ todo
+  return true
+
 private def returns (info : ConstantInfo) (type : Name) : Bool :=
   info.type.getForallBody.getAppFn.constName? == some type
 
@@ -128,6 +147,8 @@ def run : CoreM Unit := do
   let env ← getEnv
   let scanned := env.constants.toList.filter fun (name, _) => inScope env name
   let mut problems : Array String := #[]
+  unless env.header.moduleNames.contains `Main do
+    problems := problems.push "Main is not imported, so the audit cannot see it"
   for w in witnesses do
     let some (.inductInfo ind) := env.find? w.type
       | problems := problems.push s!"{w.type}: not an inductive type"; continue
@@ -153,7 +174,7 @@ def run : CoreM Unit := do
       let opaqueLike := match info with
         | .axiomInfo _ | .opaqueInfo _ => true
         | _ => isExtern env name || (Compiler.getImplementedBy? env name).isSome
-      if opaqueLike && info.type.getUsedConstants.contains w.type then
+      if opaqueLike && mentions env w.type info.type then
         problems := problems.push s!"{w.type}: {name} has no checkable body (postulate, opaque, foreign or substituted implementation) and its type mentions the witness"
   unless problems.isEmpty do
     throwError "constructor audit failed:\n{"\n".intercalate problems.toList}"

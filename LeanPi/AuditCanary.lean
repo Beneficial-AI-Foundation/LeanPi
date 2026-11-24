@@ -4,7 +4,7 @@
 A witness type that exists so the constructor audit in `LeanPi.lean` always has a
 private constructor to watch. `AuditCanary.mint` is the only constant allowed to use
 it. Any other way of building an `AuditCanary` (anonymous constructor, the
-`constructor` tactic, a call to a generated wrapper, an `opaque` or `extern`
+`constructor` tactic, a call to a generated wrapper, an `opaque` or foreign-function
 declaration) must make `lake build LeanPi` fail.
 -/
 

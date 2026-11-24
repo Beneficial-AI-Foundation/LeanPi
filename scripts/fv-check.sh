@@ -2,7 +2,6 @@
 # Source checks for the verified parts of LeanPi.
 #
 #   sh scripts/fv-check.sh              run every check
-#   FV_SKIP_BUILD=1 sh scripts/fv-check.sh   skip `lake build LeanPi`
 #
 # Every check prints "fv-check: <name>: ok", or one "FAIL" line per problem
 # that names the file and line. All checks run; the script exits 1 if any
@@ -23,7 +22,8 @@ cd "$(dirname "$0")/.."
 # Words that may not appear (whole word) in LeanPi.lean, Main.lean or LeanPi/.
 FORBIDDEN_WORDS='sorry admit axiom unsafe native_decide implemented_by csimp'
 
-# The only files that may contain `@[extern`.
+# The only files that may use the `extern` attribute (any form: `@[extern ...]`,
+# `@[inline, extern ...]`, `attribute [extern ...]`); matched as a whole word.
 EXTERN_FILES='
 LeanPi/Curl.lean
 LeanPi/Rpc.lean
@@ -174,10 +174,6 @@ EOF
 #    so building it is itself a check.
 check_build() {
   begin_check build
-  if [ "${FV_SKIP_BUILD:-0}" = 1 ]; then
-    printf 'fv-check: build: skipped (FV_SKIP_BUILD=1)\n'
-    return 0
-  fi
   if ! lake build LeanPi; then
     fail 'lake build LeanPi failed (see the output above)'
   fi
@@ -197,9 +193,9 @@ check_forbidden_words() {
 # 3. Foreign functions only in the files that already bind C code.
 check_extern() {
   begin_check extern
-  ex_hits=$(search -nH -F -e '@[extern' $all_files)
+  ex_hits=$(search -nwH -F -e 'extern' $all_files)
   fail_hits "$EXTERN_FILES" \
-    '@[extern is allowed only in the files listed in EXTERN_FILES (scripts/fv-check.sh)' \
+    'extern is allowed only in the files listed in EXTERN_FILES (scripts/fv-check.sh)' \
     "$ex_hits"
   end_check
 }
@@ -294,7 +290,7 @@ EOF
   end_check
 }
 
-# 7. The root module imports every module, so the audit sees all of them.
+# 7. The root module imports every module and Main, so the audit sees all of them.
 check_root_imports() {
   begin_check root-imports
   if [ ! -f LeanPi.lean ]; then
@@ -305,7 +301,7 @@ check_root_imports() {
   # Module names from lines such as `import LeanPi.Tools` or
   # `public import LeanPi.Tools`.
   ri_imports=$(sed -n -E 's/^[[:space:]]*(public[[:space:]]+)?(meta[[:space:]]+)?import[[:space:]]+(all[[:space:]]+)?([^[:space:]]+).*/\4/p' LeanPi.lean)
-  for ri_file in $tree_files; do
+  for ri_file in $tree_files Main.lean; do
     ri_module=$(printf '%s\n' "${ri_file%.lean}" | tr / .)
     if ! printf '%s\n' "$ri_imports" | grep -qxF -e "$ri_module"; then
       fail "LeanPi.lean does not import $ri_module ($ri_file)"
