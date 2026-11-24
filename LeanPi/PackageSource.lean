@@ -48,9 +48,9 @@ private def validRevision (ref : String) : Bool :=
     (ref.splitOn "/").all (fun part => !part.isEmpty && !part.startsWith "." && !part.endsWith ".lock") &&
     !ref.endsWith "."
 
-/-- A host is one path segment that git cannot read as an option or as `user@host`. -/
+/-- A host is one path segment that git cannot read as an option. -/
 private def validHost (host : String) : Bool :=
-  validPart host && !host.contains '@' && !host.startsWith "-"
+  validPart host && !host.startsWith "-"
 
 /-- The URL prefixes a git source can have. -/
 private def gitPrefixes : List String := ["https://", "http://", "ssh://", "git://", "file://", "git@"]
@@ -95,12 +95,14 @@ private def gitAddress (source : String) : Option (String × String × String) :
       guard prefixed
       if url.startsWith "git@" then
         let [authority, tail] := url.splitOn ":" | none
-        some (authority ++ ":", (authority.drop 4).toString, tail)
+        let host := (authority.drop 4).toString
+        -- The user is `git`, so the host cannot hold another `user@`.
+        guard (!host.contains '@')
+        some (authority ++ ":", host, tail)
       else
-        let authority :: rest := url.splitOn "/" | none
-        let host := (authority.splitOn "@").getLast!
+        let host :: rest := url.splitOn "/" | none
         guard (host.contains '.' || host == "localhost")
-        some ("https://" ++ authority ++ "/", host.toLower, String.intercalate "/" rest)
+        some ("https://" ++ host ++ "/", host.toLower, String.intercalate "/" rest)
 
 private def gitSource (source : String) : Option Git :=
   (gitAddress source).bind fun (origin, host, tail) => gitTail origin host tail
@@ -171,8 +173,9 @@ theorem parse_safe (raw : String) :
     rename_i hspec _ _
     simpa only [Bool.or_eq_true, not_or, Bool.not_eq_true] using hspec
 
--- A host that is a path, `user@host` or an option, and an ssh authority that starts with `-`, are
--- rejected, so a source cannot name a path outside the managed directory or pass an option to ssh.
+-- A host that is a path or an option, a second `user@` in a `git@` source, and an ssh authority
+-- that starts with `-`, are rejected, so a source cannot name a path outside the managed directory
+-- or pass an option to ssh.
 #guard parse "git:git@../../x:a/b" matches .error _
 #guard parse "git:git@foo/bar:a/b" matches .error _
 #guard parse "git:git@a@b:o/r" matches .error _
@@ -193,7 +196,9 @@ private def gitPath (source : String) : Option (String × String × Option Strin
   some ("git@github.com:o/r.git", "github.com/o/r", some "v1")
 #guard gitPath "https://GitHub.com/o/r" == some ("https://GitHub.com/o/r", "github.com/o/r", none)
 #guard gitPath "git:github.com/o/r@main" == some ("https://github.com/o/r", "github.com/o/r", some "main")
-#guard gitPath "git:user@github.com/o/r" == some ("https://user@github.com/o/r", "github.com/o/r", none)
+-- A shorthand source with a user keeps `user@host` as the first segment of its managed path.
+#guard gitPath "git:user@git.example.com/o/r" ==
+  some ("https://user@git.example.com/o/r", "user@git.example.com/o/r", none)
 #guard gitPath "ssh://git@host:2222/o/r" == some ("ssh://git@host:2222/o/r", "host/o/r", none)
 #guard gitPath "file:///srv/o/r" == some ("file:///srv/o/r", "file/srv/o/r", none)
 
