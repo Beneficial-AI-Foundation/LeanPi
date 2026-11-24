@@ -111,7 +111,7 @@ def witnesses : List Witness := [
       "_private.LeanPi.Guard.0.LeanPi.Guard.Permit.mk._flat_ctor",
       "_private.LeanPi.Guard.0.LeanPi.Guard.Permit.mk.sizeOf_spec"] },
   { type := ``LeanPi.Settings.ProjectAccess
-    minters := ["LeanPi.Settings.load"]
+    minters := ["_private.LeanPi.Settings.0.LeanPi.Settings.mintAccess"]
     generated := [
       "LeanPi.Settings.ProjectAccess.casesOn", "LeanPi.Settings.ProjectAccess.rec",
       "LeanPi.Settings.ProjectAccess.recOn",

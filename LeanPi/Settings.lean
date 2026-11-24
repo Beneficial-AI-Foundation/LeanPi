@@ -163,9 +163,9 @@ private def applyTools (base entries : Array String) : Array String := Id.run do
   return selected
 
 /--
-A trusted project's root directory and settings. Only `load` makes one, from `projectInputs`, so
-project settings and project resource roots are reachable only when the project is trusted. The
-constructor audit in the root module checks that `load` is the only code that uses `mk`.
+A trusted project's root directory and settings. Only `mintAccess`, which `load` calls, makes one,
+so project settings and project resource roots are reachable only when the project is trusted. The
+constructor audit in the root module checks that `mintAccess` is the only code that uses `mk`.
 -/
 structure ProjectAccess where private mk ::
   root : FilePath
@@ -178,6 +178,16 @@ def projectInputs (trusted : Bool) (root : FilePath) (raw : Except ε Json) :
 
 theorem projectInputs_untrusted (root : FilePath) (raw : Except ε Json) :
     projectInputs false root raw = .ok none := rfl
+
+/-- The project access for a trust decision: `none` unless the project is trusted. This is the
+only code that makes a `ProjectAccess`. -/
+private def mintAccess (trusted : Bool) (root : FilePath) (raw : Except ε Json) :
+    Except ε (Option ProjectAccess) :=
+  (projectInputs trusted root raw).map fun inputs =>
+    inputs.map fun (root, settings) => ProjectAccess.mk root settings
+
+theorem mintAccess_untrusted (root : FilePath) (raw : Except ε Json) :
+    mintAccess false root raw = .ok none := rfl
 
 /-- The settings of a trusted project, or `{}` without one. -/
 def projectSettings (project : Option ProjectAccess) : Json :=
@@ -243,8 +253,7 @@ def load (dir cwd : FilePath) (override : Option Bool := none) : IO Config := do
     | _ => none)
   let trusted := decision.getD false
   let askToTrust ← if decision.isNone then needsTrust cwd else pure false
-  let project := (← IO.ofExcept (projectInputs trusted cwd startupProject)).map
-    fun (root, settings) => ProjectAccess.mk root settings
+  let project ← IO.ofExcept (mintAccess trusted cwd startupProject)
   let resolved ← IO.ofExcept (resolve global (project.map (·.settings)))
   return {
     toResolved := resolved

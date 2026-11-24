@@ -52,6 +52,9 @@ Hint: Type class instance resolution failures can be inspected with the `set_opt
 /-- info: 'LeanPi.Settings.projectInputs_untrusted' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Settings.projectInputs_untrusted
 
+/-- info: 'LeanPi.Settings.mintAccess_untrusted' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Settings.mintAccess_untrusted
+
 /-- error: Invalid `⟨...⟩` notation: Constructor for `LeanPi.Settings.ProjectAccess` is marked as private -/
 #guard_msgs in example (root : System.FilePath) (settings : Lean.Json) : Settings.ProjectAccess :=
   ⟨root, settings⟩
