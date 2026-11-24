@@ -54,6 +54,8 @@ class Mock(http.server.BaseHTTPRequestHandler):
         if self.path == "/backend-api/codex/responses":
             request = json.loads(body)
             prompt = request["input"][0]["content"][0]["text"]
+            if prompt.startswith("extra account"):
+                assert request["model"] == "gpt-6.2-sol"
             if prompt == "reject interactive":
                 assert request["model"] == "gpt-6.1-terra" and request["reasoning"]["effort"] == "xhigh"
             auth = self.headers["Authorization"]
@@ -112,7 +114,7 @@ def tty(args, env):
     try:
         fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 100, 0, 0))
         saved = termios.tcgetattr(slave)
-        with subprocess.Popen([CLI, *args], stdin=slave, stdout=slave, stderr=slave, env=env) as proc:
+        with subprocess.Popen([CLI, *args], cwd=env["HOME"], stdin=slave, stdout=slave, stderr=slave, env=env) as proc:
             try:
                 yield proc, master
                 assert termios.tcgetattr(slave) == saved
@@ -375,6 +377,102 @@ def logout_permission_check(auth, env):
     print("Logout reports an inaccessible auth.json without removing the credential.", flush=True)
 
 
+def extra_account_checks(auth, env, server):
+    env = {**env, "MULTI_SUB": "openai-codex:3"}
+    provider = "openai-codex-2"
+    model_id = "gpt-6.2-sol"
+    settings = {"defaultProvider": provider, "defaultModel": model_id}
+    config = {"subscriptions": [{"provider": "openai-codex", "index": 2, "label": "Work"},
+                                {"provider": "openai-codex", "index": 0}]}
+    cached = {"openai-codex": {"models": [{"id": model_id, "name": "GPT-6.2 Sol", "contextWindow": 500000},
+                                         {"id": "unregistered", "name": "Unregistered"}]}}
+    for name, data in (("settings", settings), ("multi-pass", config), ("models-store", cached)):
+        (auth.parent / f"{name}.json").write_text(json.dumps(data), encoding="utf-8")
+
+    def credential(label, expires=4102444800000):
+        return {"type": "oauth", "access": bearer(label), "refresh": f"fixture-{label}", "expires": expires}
+
+    before = '\ufeff{\n  "openai-codex" : ' + json.dumps(credential("base"), indent=4) + ',\n'
+    after = ',\n  "another-provider" : {"extra":"英国, }"},\n' + ",\n".join(
+        f'  "openai-codex-{index}" : ' + json.dumps(credential(f"account-{index}"), indent=4)
+        for index in (3, 4, 9)
+    ) + '\n}\n'
+    target = f'  "{provider}" : '
+
+    def set_token(expires):
+        auth.write_bytes((before + target + json.dumps(credential("account-2", expires)) + after).encode())
+
+    def run(*args, input=b""):
+        result = subprocess.run([CLI, "--no-session", *args], cwd=auth.parent, env=env,
+                                input=input, capture_output=True, timeout=8, check=True)
+        assert not result.stderr, result.stderr
+        return result.stdout
+
+    set_token(4102444800000)
+    start = len(server.refreshes)
+    assert run("-p", "extra account print") == "Hi! 👋\n".encode()
+    assert server.requests[-1] == ("extra account print", "Bearer " + bearer("account-2"))
+    assert len(server.refreshes) == start
+
+    set_token(1)
+    assert run("-p", "extra account refreshed") == "Hi! 👋\n".encode()
+    assert server.requests[-1] == ("extra account refreshed", "Bearer " + bearer("rotated"))
+    assert server.refreshes[start:] == ["fixture-account-2"]
+    assert load_auth(auth)[provider]["refresh"] == "fixture-account-2-rotated"
+    contents = auth.read_bytes()
+    assert contents.startswith((before + target).encode()) and contents.endswith(after.encode())
+
+    events = [json.loads(line) for line in run("--mode", "json", "extra account JSON").splitlines()]
+    message = next(event["message"] for event in events if event["type"] == "message_end"
+                   and event["message"]["role"] == "assistant")
+    assert (message["provider"], message["model"]) == (provider, model_id)
+    assert server.requests[-1] == ("extra account JSON", "Bearer " + bearer("rotated"))
+
+    rpc_input = b'{"type":"get_state"}\n{"type":"get_available_models"}\n'
+    state, available = [json.loads(line)["data"] for line in run("--mode", "rpc", input=rpc_input).splitlines()]
+    assert state["model"]["provider"] == provider
+    assert state["model"]["name"] == "GPT-6.2 Sol (#2)"
+    assert state["model"]["contextWindow"] == 500000
+    models = [model for model in available["models"] if model["api"] == "openai-codex-responses"]
+    assert {model["provider"] for model in models} == {
+        "openai-codex", provider, "openai-codex-3", "openai-codex-4"}
+    assert {model["id"] for model in models if model["provider"] == provider} == {
+        model["id"] for model in models if model["provider"] == "openai-codex"} | {model_id}
+    missing = subprocess.run([CLI, "--no-session", "-p", "--model", "openai-codex-9/gpt-6.1-sol", "unknown"],
+                             cwd=auth.parent, env=env, capture_output=True, timeout=8)
+    assert missing.returncode == 1 and missing.stderr == b"Unknown model openai-codex-9/gpt-6.1-sol\n"
+
+    before_login = {k: v for k, v in load_auth(auth).items() if k != provider}
+    with tty(["--no-session"], env) as (proc, fd):
+        read_until(fd, f"{provider}/{model_id}".encode())
+        os.write(fd, b"/model gpt-6.1-sol\r")
+        menu = read_until(fd, b"openai-codex-2/gpt-6.1-sol")
+        assert b"Select model" in menu and b"openai-codex/gpt-6.1-sol" in menu
+        os.write(fd, b"\x1b[27u/model openai-codex-2\r")
+        read_until(fd, b"GPT-6.2 Sol (#2)")
+        os.write(fd, b"\x1b[27u/login openai-codex-2\r")
+        authorization(fd, server, "fixture-extra-tui")
+        os.write(fd, b"fixture-extra-tui\r")
+        read_until(fd, b"Signed in to ChatGPT Codex #2")
+        assert load_auth(auth)[provider]["access"] == bearer("login")
+        os.write(fd, b"/logout openai-codex-2\r")
+        read_until(fd, b"Signed out of ChatGPT Codex #2")
+        os.write(fd, b"\x1b[27u\x04")
+        read_until(fd, b"\x1b[?1049l")
+        assert proc.wait(5) == 0
+    assert load_auth(auth) == before_login
+    with tty(["--login", provider], env) as (proc, fd):
+        authorization(fd, server, "fixture-extra-cli")
+        os.write(fd, b"fixture-extra-cli\r")
+        read_until(fd, b"Signed in to ChatGPT Codex #2")
+        assert proc.wait(5) == 0
+    assert load_auth(auth)[provider]["access"] == bearer("login")
+    subprocess.run([CLI, "--logout", provider], env=env, timeout=5, check=True, capture_output=True)
+    assert load_auth(auth) == before_login
+    print("Extra Codex account passed print, JSON, RPC, and TUI model selection with isolated login and refresh.",
+          flush=True)
+
+
 def main():
     with tempfile.TemporaryDirectory(prefix="leanpi-oauth-", dir="/tmp") as temporary:
         with http.server.ThreadingHTTPServer(("127.0.0.1", 0), Mock) as server:
@@ -384,7 +482,7 @@ def main():
             server.refresh_started, server.finish_refresh = threading.Event(), threading.Event()
             threading.Thread(target=server.serve_forever, daemon=True).start()
             env = {
-                **os.environ, "PI_CODING_AGENT_DIR": temporary,
+                **os.environ, "PI_CODING_AGENT_DIR": temporary, "HOME": temporary, "MULTI_SUB": "",
                 "LEANPI_TEST_OAUTH_PORT": str(server.server_port), "LEANPI_TEST_PORT": str(server.server_port),
                 "NO_PROXY": "127.0.0.1", "no_proxy": "127.0.0.1",
             }
@@ -393,6 +491,7 @@ def main():
                 login_checks(auth, env, server)
                 refresh_checks(auth, env, server)
                 logout_permission_check(auth, env)
+                extra_account_checks(auth, env, server)
                 assert not server.challenges
             finally:
                 server.shutdown()

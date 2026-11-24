@@ -108,7 +108,9 @@ def providerAgent (opts : AgentPrint.Args) (extensions : Array Extension := #[])
     models := do
       let model := (← current.get).model
       let candidates := if catalog.models.any (·.fullId == model.fullId) then catalog.models else catalog.models.push model
-      return (← candidates.filterM Model.available).map Model.fullId
+      return (← candidates.filterM Model.available).map fun model =>
+        { id := model.fullId, label := if (OAuth.extraIndex model.provider).isSome then
+            model.fullId ++ "  " ++ model.name else model.fullId }
     switchModel := fun id => do
       let model := (catalog.models.find? (·.fullId == id)).getD (← current.get).model
       unless model.fullId == id && (← model.available) do throw (IO.userError "Model has no credentials")

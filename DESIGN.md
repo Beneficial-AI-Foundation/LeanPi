@@ -28,6 +28,7 @@ Building on macOS requires libyaml for skill and prompt template frontmatter (`b
 
 ## Not yet at parity
 
+- LeanPi registers the extra Codex accounts from `pi-codex-multi`'s global `multi-pass.json` and `MULTI_SUB`. The extension's `/subs`, project account restrictions, pools, rotation, failover, and quota state are still unported.
 - TypeScript and JavaScript extensions do not run. LeanPi loads package skills, prompts and themes, and `leanpi list` identifies unsupported extension code. The compiled Powerline footer is enabled by the `npm:pi-powerline-footer` package setting and uses its extension filters.
 - Powerline features still to port include Bash mode and its transcript, editor stash, delayed send, Powerline Queue and `/queue`, working vibes and `/vibe`, the welcome overlay, `/cd`, quote-reply, auto-follow-up, currency conversion, the last-prompt widget, editor performance probes, and `theme.json` colour overrides.
 - Configured packages that are missing at startup are skipped with a warning, not installed. Run `leanpi install` or `leanpi update --extensions`.

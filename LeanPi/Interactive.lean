@@ -39,7 +39,7 @@ structure Agent where
   commands : Array Extension.Command := #[]
   extensions : Array Extension := #[]
   submit : String → (Event → IO Unit) → BaseIO Bool → IO Unit
-  models : IO (Array String)
+  models : IO (Array Choice)
   switchModel : String → IO Unit
   newSession : IO Unit
   sessionInfo : IO SessionInfo
@@ -116,7 +116,7 @@ private structure State where
   lastCtrlC : Option Nat := none
   lastEscape : Option Nat := none
   quit : Bool := false
-  login : Bool := false
+  login : Option String := none
   initialPrompt : String := ""
   extensionCommands : Array Extension.Command := #[]
   extensions : Array Extension := #[]
@@ -235,10 +235,6 @@ private def resourceDiagnostics (state : State) : State :=
     let lines := warnings.flatMap fun warning => (warning.splitOn "\n").toArray.filter (!·.isEmpty)
     showMenu { state with status := "Configuration reloaded with warnings" } .info "Resource warnings" (choices lines)
 
-private def modelMenu (agent : Agent) (state : State) (query : String := "") : IO State := do
-  let models ← agent.models
-  return showMenu state .model "Select model" (choices models) query state.info.model
-
 private def settingsMenu (state : State) : State :=
   showMenu state .settings "Settings" #[
     { id := "theme", label := "Theme · " ++ state.config.theme },
@@ -321,8 +317,10 @@ private def command (agent : Agent) (work : Work) (stdout : IO.FS.Stream) (state
     updateSession agent { state with status := "Started a new session" }
   | "/model" =>
     let models ← agent.models
-    let exact := models.find? fun id => id == args || String.intercalate "/" ((id.splitOn "/").drop 1) == args
-    if let some id := exact then switchModel agent state id else modelMenu agent state args
+    if models.any (·.id == args) then return ← switchModel agent state args
+    let candidates := models.filter fun model => String.intercalate "/" ((model.id.splitOn "/").drop 1) == args
+    if let #[model] := candidates then return ← switchModel agent state model.id
+    return showMenu state .model "Select model" models args state.info.model
   | "/name" =>
     if args.isEmpty then
       return { state with status := if state.info.name.isEmpty then "Session has no name" else state.info.name }
@@ -338,12 +336,13 @@ private def command (agent : Agent) (work : Work) (stdout : IO.FS.Stream) (state
     return { state with running := true, compacting := true, status := "Compacting · Esc to abort", scroll := 0 }
   | "/copy" => copyReply agent stdout state
   | "/login" | "/logout" =>
-    if !args.isEmpty && args != OAuth.providerId then
-      return { state with status := s!"Usage {cmd} {OAuth.providerId}" }
-    if cmd == "/login" then return { state with login := true }
+    let provider := if args.isEmpty then OAuth.providerId else args
+    unless OAuth.isProvider provider do
+      return { state with status := s!"Usage {cmd} openai-codex[-N]" }
+    if cmd == "/login" then return { state with login := some provider }
     try
-      OAuth.logout
-      return { state with status := "Signed out of OpenAI Codex" }
+      OAuth.logout provider
+      return { state with status := s!"Signed out of {OAuth.displayName provider}" }
     catch e => return { state with status := e.toString }
   | "/reload" =>
     agent.reloadResources none false
@@ -515,9 +514,9 @@ private def handleKey (agent : Agent) (work : Work)
   if !state.running && (binding "app.model.cycleForward" || binding "app.model.cycleBackward") then
     let models ← agent.models
     if models.isEmpty then return state
-    let current := (models.findIdx? (· == state.info.model)).getD 0
+    let current := (models.findIdx? (·.id == state.info.model)).getD 0
     let step := if binding "app.model.cycleForward" then 1 else models.size - 1
-    return ← switchModel agent state models[(current + step) % models.size]!
+    return ← switchModel agent state models[(current + step) % models.size]!.id
   let page := max 1 (state.rows - 6)
   let scrollBy := if binding "tui.altScreen.pageUp" || binding "tui.altScreen.pageDown" then page
     else if binding "tui.altScreen.halfPageUp" || binding "tui.altScreen.halfPageDown" then max 1 (page / 2)
@@ -601,7 +600,7 @@ private def runScreen (agent : Agent) (initial : State) (work : Work)
   let mut kitty := false
   let mut xterm := false
   let mut dirty := true
-  while !state.quit && !state.login do
+  while !state.quit && state.login.isNone do
     if ← Terminal.interrupted then return (130, state)
     let now ← IO.monoMsNow
     let force := now - lastSize >= 250
@@ -667,7 +666,7 @@ private def runScreen (agent : Agent) (initial : State) (work : Work)
         state ← try handleKey agent work stdout state key catch e =>
           pure { state with status := e.toString, overlay := none }
         dirty := true
-        if state.quit || state.login then break
+        if state.quit || state.login.isSome then break
   return (0, state)
 
 def run (agent : Agent) (resume : Bool := false) (prompt : String := "")
@@ -698,12 +697,12 @@ def run (agent : Agent) (resume : Bool := false) (prompt : String := "")
       else if resources.paths.askToTrust then pure (trustMenu { state with initialPrompt := prompt } .startup)
       else if prompt.isEmpty then pure state else submitInput agent work state prompt
     runScreen agent state work stdout keyboard
-  while result.2.login do
+  while let some provider := result.2.login do
     let status ← try
-      OAuth.login
-      pure "Signed in to OpenAI Codex"
+      OAuth.login provider
+      pure s!"Signed in to {OAuth.displayName provider}"
     catch e => pure e.toString
-    result ← withWork (runScreen agent { result.2 with login := false, status } work)
+    result ← withWork (runScreen agent { result.2 with login := none, status } work)
   return result.1
 
 end LeanPi.Interactive
