@@ -7,6 +7,9 @@ def powerline : String := "npm:pi-powerline-footer"
 
 structure Git where
   repo : String
+  /-- The managed path, host first. Each segment passes `validPart`. -/
+  segments : List String
+  /-- `segments` joined with `/`. -/
   path : String
   ref : Option String
 
@@ -23,7 +26,7 @@ def entrySource (entry : Json) : Option String :=
 
 def validPart (part : String) : Bool :=
   !part.isEmpty && part != "." && part != ".." &&
-    !(part.toList.any fun c => c == '\\' || c == '\x00' || c.isWhitespace) &&
+    !(part.toList.any fun c => c == '/' || c == '\\' || c == '\x00' || c.isWhitespace) &&
     !(["%2e", "%2f", "%5c", "%00"].any fun escape => (part.toLower.splitOn escape).length > 1)
 
 def validNpmName (name : String) : Bool :=
@@ -45,10 +48,38 @@ private def validRevision (ref : String) : Bool :=
     (ref.splitOn "/").all (fun part => !part.isEmpty && !part.startsWith "." && !part.endsWith ".lock") &&
     !ref.endsWith "."
 
-private def gitSource (source : String) : Option Git := do
+/-- A host is one path segment that git cannot read as an option or as `user@host`. -/
+private def validHost (host : String) : Bool :=
+  validPart host && !host.contains '@' && !host.startsWith "-"
+
+/-- The URL prefixes a git source can have. -/
+private def gitPrefixes : List String := ["https://", "http://", "ssh://", "git://", "file://", "git@"]
+
+/-- `git` if it passes the checks that every git source form shares, `none` otherwise. -/
+private def checkGit (host : String) (git : Git) : Option Git :=
+  if validHost host && git.segments.length > 2 && git.segments.all validPart &&
+      git.ref.all validRevision && gitPrefixes.any (git.repo.startsWith ·) then some git
+  else none
+
+/--
+The part of parsing that every git source form shares. `origin` is the start of the repository
+URL, `host` the first segment of the managed path, and `tail` the repository path with an
+optional `@ref`.
+-/
+private def gitTail (origin host tail : String) : Option Git :=
+  let parts := tail.splitOn "@"
+  let repoPath := if parts.length > 1 then parts.head! else parts.head!.trimAsciiEnd.toString
+  let ref := if parts.length > 1 then some (String.intercalate "@" (parts.drop 1)) else none
+  let repo := origin ++ (if origin == "file://" then "/" else "") ++ repoPath
+  let path := if repoPath.endsWith ".git" then (repoPath.dropEnd 4).toString else repoPath
+  let segments := host :: path.splitOn "/"
+  checkGit host { repo, segments, path := "/".intercalate segments, ref }
+
+/-- The start of the repository URL, the host and the rest of a git source, in each form. -/
+private def gitAddress (source : String) : Option (String × String × String) := do
   let prefixed := source.startsWith "git:" && !source.startsWith "git://"
   let url := if prefixed then (source.drop 4).trimAsciiStart.toString else source
-  let (origin, host, tail) ← match url.splitOn "://" with
+  match url.splitOn "://" with
     | [scheme, address] => do
       if scheme == "file" then
         guard (address.startsWith "/" && !address.startsWith "//")
@@ -56,6 +87,8 @@ private def gitSource (source : String) : Option Git := do
       else
         guard (["https", "http", "ssh", "git"].contains scheme)
         let authority :: rest := address.splitOn "/" | none
+        -- ssh would read an authority that starts with `-` as an option.
+        guard (scheme != "ssh" || !authority.startsWith "-")
         let hostname := (((authority.splitOn "@").getLast!).splitOn ":").head!
         some (scheme ++ "://" ++ authority ++ "/", hostname.toLower, String.intercalate "/" rest)
     | _ => do
@@ -64,18 +97,13 @@ private def gitSource (source : String) : Option Git := do
         let [authority, tail] := url.splitOn ":" | none
         some (authority ++ ":", (authority.drop 4).toString, tail)
       else
-        let host :: rest := url.splitOn "/" | none
+        let authority :: rest := url.splitOn "/" | none
+        let host := (authority.splitOn "@").getLast!
         guard (host.contains '.' || host == "localhost")
-        some ("https://" ++ host ++ "/", host.toLower, String.intercalate "/" rest)
-  let parts := tail.splitOn "@"
-  let repoPath := if parts.length > 1 then parts.head! else parts.head!.trimAsciiEnd.toString
-  let ref := if parts.length > 1 then some (String.intercalate "@" (parts.drop 1)) else none
-  let repo := origin ++ (if origin == "file://" then "/" else "") ++ repoPath
-  let path := if repoPath.endsWith ".git" then (repoPath.dropEnd 4).toString else repoPath
-  let components := path.splitOn "/"
-  guard (validPart host && components.length >= 2 && components.all validPart)
-  guard (ref.all validRevision)
-  return { repo, path := host ++ "/" ++ path, ref }
+        some ("https://" ++ authority ++ "/", host.toLower, String.intercalate "/" rest)
+
+private def gitSource (source : String) : Option Git :=
+  (gitAddress source).bind fun (origin, host, tail) => gitTail origin host tail
 
 def parse (source : String) : Except String Source := do
   let value := source.trimAscii.toString
@@ -91,6 +119,83 @@ def parse (source : String) : Except String Source := do
   if ["git:", "http:", "https:", "ssh:", "file:"].any (value.startsWith ·) then
     throw s!"Invalid git package source: {source}"
   return .local value
+
+private theorem checkGit_eq_some {host : String} {git g : Git} (h : checkGit host git = some g) :
+    g = git ∧ git.segments.all validPart = true ∧ gitPrefixes.any (git.repo.startsWith ·) = true ∧
+      git.ref.all validRevision = true := by
+  unfold checkGit at h
+  split at h
+  · rename_i hc
+    cases h
+    simp only [Bool.and_eq_true] at hc
+    exact ⟨rfl, hc.1.1.2, hc.2, hc.1.2⟩
+  · cases h
+
+private theorem gitTail_safe {origin host tail : String} {g : Git}
+    (h : gitTail origin host tail = some g) :
+    g.segments.all validPart = true ∧ g.path = "/".intercalate g.segments ∧
+      gitPrefixes.any (g.repo.startsWith ·) = true ∧ g.ref.all validRevision = true := by
+  have ⟨hg, h1, h2, h3⟩ := checkGit_eq_some h
+  subst hg
+  exact ⟨h1, rfl, h2, h3⟩
+
+private theorem gitSource_safe {source : String} {g : Git} (h : gitSource source = some g) :
+    g.segments.all validPart = true ∧ g.path = "/".intercalate g.segments ∧
+      (g.repo.startsWith "https://" ∨ g.repo.startsWith "http://" ∨ g.repo.startsWith "ssh://" ∨
+        g.repo.startsWith "git://" ∨ g.repo.startsWith "file://" ∨ g.repo.startsWith "git@") ∧
+      ∀ r, g.ref = some r → r.startsWith "-" = false := by
+  obtain ⟨⟨origin, host, tail⟩, -, h⟩ := Option.bind_eq_some_iff.mp h
+  have ⟨h1, h2, h3, h4⟩ := gitTail_safe h
+  refine ⟨h1, h2, by simpa [gitPrefixes] using h3, fun r hr => ?_⟩
+  rw [hr] at h4
+  simp_all [validRevision]
+
+/-- What every parsed package source satisfies: a git source has only valid path segments, a
+known URL prefix and no ref that starts with `-`; an npm spec is not empty and does not start
+with `-`. -/
+theorem parse_safe (raw : String) :
+    (∀ g, parse raw = .ok (.git g) →
+      g.segments.all validPart = true ∧ g.path = "/".intercalate g.segments ∧
+      (g.repo.startsWith "https://" ∨ g.repo.startsWith "http://" ∨ g.repo.startsWith "ssh://" ∨
+        g.repo.startsWith "git://" ∨ g.repo.startsWith "file://" ∨ g.repo.startsWith "git@") ∧
+      ∀ r, g.ref = some r → r.startsWith "-" = false) ∧
+    (∀ s n v, parse raw = .ok (.npm s n v) → s.isEmpty = false ∧ s.startsWith "-" = false) := by
+  refine ⟨fun g h => ?_, fun s n v h => ?_⟩ <;> unfold parse at h <;>
+    simp only [bind, Except.bind, pure, Except.pure, throw, throwThe, MonadExceptOf.throw] at h <;>
+    repeat' split at h
+  all_goals try (cases h; done)
+  · cases h
+    exact gitSource_safe ‹_›
+  all_goals
+    cases h
+    rename_i hspec _ _
+    simpa only [Bool.or_eq_true, not_or, Bool.not_eq_true] using hspec
+
+-- A host that is a path, `user@host` or an option, and an ssh authority that starts with `-`, are
+-- rejected, so a source cannot name a path outside the managed directory or pass an option to ssh.
+#guard parse "git:git@../../x:a/b" matches .error _
+#guard parse "git:git@foo/bar:a/b" matches .error _
+#guard parse "git:git@a@b:o/r" matches .error _
+#guard parse "git:git@-oProxyCommand=x:o/r" matches .error _
+#guard parse "ssh://-oProxyCommand=x@host/a/b" matches .error _
+#guard parse "https://-host/o/r" matches .error _
+#guard parse "git:github.com/o/../r" matches .error _
+#guard parse "git:github.com/o/r@-main" matches .error _
+
+private def gitPath (source : String) : Option (String × String × Option String) :=
+  match parse source with
+  | .ok (.git g) => some (g.repo, g.path, g.ref)
+  | _ => none
+
+-- Valid sources keep their repository URL, managed path and ref.
+#guard gitPath "ssh://git@github.com/o/r" == some ("ssh://git@github.com/o/r", "github.com/o/r", none)
+#guard gitPath "git:git@github.com:o/r.git@v1" ==
+  some ("git@github.com:o/r.git", "github.com/o/r", some "v1")
+#guard gitPath "https://GitHub.com/o/r" == some ("https://GitHub.com/o/r", "github.com/o/r", none)
+#guard gitPath "git:github.com/o/r@main" == some ("https://github.com/o/r", "github.com/o/r", some "main")
+#guard gitPath "git:user@github.com/o/r" == some ("https://user@github.com/o/r", "github.com/o/r", none)
+#guard gitPath "ssh://git@host:2222/o/r" == some ("ssh://git@host:2222/o/r", "host/o/r", none)
+#guard gitPath "file:///srv/o/r" == some ("file:///srv/o/r", "file/srv/o/r", none)
 
 def archivePath (spec : String) : Option String :=
   if spec.startsWith "file:" then some (spec.drop 5).toString

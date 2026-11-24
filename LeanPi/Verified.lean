@@ -1,4 +1,5 @@
 import LeanPi.AuditCanary
+import LeanPi.PackageSource
 
 /-!
 # Build-time checks for verified code
@@ -21,5 +22,8 @@ namespace LeanPi.Verified
 
 /-- error: Invalid `⟨...⟩` notation: Constructor for `LeanPi.AuditCanary` is marked as private -/
 #guard_msgs in example : AuditCanary := ⟨⟩
+
+/-- info: 'LeanPi.PackageSource.parse_safe' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms PackageSource.parse_safe
 
 end LeanPi.Verified

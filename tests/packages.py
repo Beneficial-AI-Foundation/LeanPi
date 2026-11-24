@@ -127,6 +127,9 @@ def run_tests():
         for ref in ["main:other", "main ", "ma in", "ma\tin", "ma\u2003in", "ma\x1fin",
                     "main..other", "main^", "~1", "-main", "+main"]:
             assert "Invalid git package source" in pi("install", f"{git}@{ref}", "-l", failed=True)
+        # A host is never a path, `user@host` or an option, so no source leaves the managed directory.
+        for source in ["git:git@../../x:a/b", "git:git@foo/bar:a/b", "ssh://-oProxyCommand=x@host/a/b"]:
+            assert "Invalid git package source" in pi("install", source, "-l", failed=True)
         assert (installed / "prompts/git-demo.md").read_text() == "First version."
 
         readme.write_text("Second version.")
