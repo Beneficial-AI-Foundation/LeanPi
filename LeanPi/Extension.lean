@@ -9,7 +9,8 @@ open System
 
 structure Tool where
   declaration : ToolDeclaration
-  /-- Run the tool. The `Permit` shows that the guards allowed this call. -/
+  /-- Run the tool. The `Permit` shows that the guards allowed this call. Call `Tool.invoke`,
+  which also checks that the permitted call is a call of this tool, not this field. -/
   run : FilePath → (call : ToolCall) → Guard.Permit call → BaseIO Bool →
     (String → IO Unit) → Option String → Option String → IO (Array ContentBlock × Bool)
 
