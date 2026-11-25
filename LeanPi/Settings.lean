@@ -205,8 +205,10 @@ structure Resolved where
   followUpMode : Agent.QueueMode := .oneAtATime
   tools : Array ToolDeclaration := #[]
 
-/-- Combine the global settings with the project settings, which win where both are set. -/
-def resolve (global : Json) (project : Option Json) : Except String Resolved := do
+/-- Combine the global settings with the project settings, which win where both are set.
+Private: `load` is the only caller, and it passes project settings only from a
+`ProjectAccess`. -/
+private def resolve (global : Json) (project : Option Json) : Except String Resolved := do
   let project := project.getD (Json.mkObj [])
   let setting (key : String) :=
     (project.getObjValAs? String key).toOption.or (global.getObjValAs? String key).toOption
