@@ -13,6 +13,15 @@ structure Tool where
   run : FilePath → (call : ToolCall) → Guard.Permit call → BaseIO Bool →
     (String → IO Unit) → Option String → Option String → IO (Array ContentBlock × Bool)
 
+/-- Run `tool` for `call`. A `Permit` names the call, not the tool, so this first checks
+that `call` is a call of this tool. -/
+def Tool.invoke (tool : Tool) (cwd : FilePath) (call : ToolCall) (permit : Guard.Permit call)
+    (cancelled : BaseIO Bool) (update : String → IO Unit)
+    (shellPath shellCommandPrefix : Option String) : IO (Array ContentBlock × Bool) := do
+  unless tool.declaration.name == call.name do
+    throw (IO.userError s!"Tool {tool.declaration.name} cannot run a {call.name} call")
+  tool.run cwd call permit cancelled update shellPath shellCommandPrefix
+
 structure CommandContext where
   showMessage : String → IO Unit
   submitPrompt : String → IO Unit

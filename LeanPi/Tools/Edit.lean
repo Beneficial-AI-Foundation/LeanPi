@@ -129,6 +129,7 @@ private def replacements (original path : String) (input : Array Replacement) : 
 
 def edit (cwd : FilePath) (call : ToolCall) (_ : Guard.Permit call) (cancelled : BaseIO Bool) :
     IO (Array ContentBlock) := do
+  requireTool call "edit"
   let path ← argument (α := String) call "path"
   let input ← edits call
   let absolute ← resolvePath cwd path

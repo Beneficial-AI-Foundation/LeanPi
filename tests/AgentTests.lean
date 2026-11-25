@@ -177,7 +177,22 @@ private def testGuards (cwd : FilePath) : IO Unit := do
   check "abort during a guard stops the tool" (!(← ran.get) && aborted.size == 1 &&
     aborted.all (·.isError) && aborted.all (ContentBlock.texts ·.content == "Operation aborted"))
   check "abort after the guards still runs tool_result hooks" (← hooked.get)
-  IO.println "Throwing guard and abort during a guard passed"
+  -- A permit names its call, so a runner refuses a permitted call of another tool.
+  let target := cwd / "permit-for-read.txt"
+  let readCall := call "read" [("path", toJson target.toString), ("content", toJson "x")]
+  let readPermit ← permit readCall
+  let wrote ← try
+      discard <| Tools.write cwd readCall readPermit (pure false)
+      pure true
+    catch _ => pure false
+  check "write refuses a permit for a read call" (!wrote && !(← target.pathExists))
+  ran.set false
+  let invoked ← try
+      discard <| tool.invoke cwd readCall readPermit (pure false) (fun _ => pure ()) none none
+      pure true
+    catch _ => pure false
+  check "an extension tool refuses a permit for another tool's call" (!invoked && !(← ran.get))
+  IO.println "Throwing guard, abort during a guard, and permits for another tool passed"
 
 private def testSession : IO Unit := do
   let fixture ← Session.load "tests/fixtures/session-v3.jsonl"

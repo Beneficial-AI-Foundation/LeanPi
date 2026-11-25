@@ -51,6 +51,7 @@ def imageAttachment? (bytes : ByteArray) : Option ImageContent :=
 
 def read (cwd : FilePath) (call : ToolCall) (_ : Guard.Permit call) (cancelled : BaseIO Bool) :
     IO (Array ContentBlock) := do
+  requireTool call "read"
   let path ← argument (α := String) call "path"
   let offset ← optionalArgument (α := JsonNumber) call "offset"
   let limit ← optionalArgument (α := JsonNumber) call "limit"
@@ -134,6 +135,7 @@ def read (cwd : FilePath) (call : ToolCall) (_ : Guard.Permit call) (cancelled :
 
 def write (cwd : FilePath) (call : ToolCall) (_ : Guard.Permit call) (cancelled : BaseIO Bool) :
     IO (Array ContentBlock) := do
+  requireTool call "write"
   let path ← argument (α := String) call "path"
   let content ← argument (α := String) call "content"
   let absolute ← resolvePath cwd path

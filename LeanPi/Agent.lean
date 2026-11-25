@@ -162,7 +162,7 @@ private def execute (config : Config) (call : ToolCall) (reason : StopReason)
       let update := fun delta => emit (.toolExecutionUpdate call delta)
       let tool := config.extensions.reverse.findSome? fun ext =>
         ext.tools.findRev? (·.declaration.name == call.name)
-      let run := tool.map Extension.Tool.run |>.getD fun cwd call permit cancelled update shell
+      let run := tool.map Extension.Tool.invoke |>.getD fun cwd call permit cancelled update shell
         commandPrefix => Tools.run cwd call permit cancelled update shell commandPrefix
       run config.cwd call permit cancelled update config.shellPath config.shellCommandPrefix
   catch error =>

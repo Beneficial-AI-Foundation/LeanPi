@@ -68,6 +68,12 @@ def argument [FromJson α] (call : ToolCall) (key : String) : IO α :=
 def optionalArgument [FromJson α] (call : ToolCall) (key : String) : IO (Option α) :=
   if (call.arguments.getObjVal? key).isOk then some <$> argument call key else pure none
 
+/-- Fail unless `call` is a call of the tool `name`. A `Permit` names the call, not the tool,
+so each runner checks that the permitted call is its own. -/
+def requireTool (call : ToolCall) (name : String) : IO Unit :=
+  unless call.name == name do
+    throw (IO.userError s!"Tool {name} cannot run a {call.name} call")
+
 def text (value : String) : Array ContentBlock :=
   #[.text { text := value }]
 
