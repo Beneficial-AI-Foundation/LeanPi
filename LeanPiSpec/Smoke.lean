@@ -9,8 +9,9 @@ A lock-based mutex: a process may enter the critical section only while the lock
 it frees the lock when it leaves. The file checks the `mutex` safety property twice:
 
 * `#model_check` explores every reachable state of a two-process instance;
-* `#check_invariants` proves with SMT (cvc5) that `mutex` and `locked_if_critical` together are
-  an inductive invariant, for any number of processes.
+* `#check_invariants` checks with the SMT solver cvc5 that `mutex` and `locked_if_critical`
+  together are an inductive invariant, for any number of processes. Veil trusts cvc5's answer:
+  it does not rebuild it as a Lean proof.
 
 Building this file runs both checks; `lake build LeanPiSpec` fails if either fails.
 -/
