@@ -174,8 +174,8 @@ theorem parse_safe (raw : String) :
     simpa only [Bool.or_eq_true, not_or, Bool.not_eq_true] using hspec
 
 -- A host that is a path or an option, a second `user@` in a `git@` source, and an ssh authority
--- that starts with `-`, are rejected, so a source cannot name a path outside the managed directory
--- or pass an option to ssh.
+-- that starts with `-`, are rejected, so a source's managed path cannot leave the managed directory
+-- as text, and a source cannot pass an option to ssh. Symlinks on disk are not checked.
 #guard parse "git:git@../../x:a/b" matches .error _
 #guard parse "git:git@foo/bar:a/b" matches .error _
 #guard parse "git:git@a@b:o/r" matches .error _
