@@ -4,6 +4,8 @@ import LeanPi.Agent
 import LeanPi.AgentPrint
 import LeanPi.AuditCanary
 import LeanPi.Auth
+import LeanPi.Compat
+import LeanPi.Compat.Json
 import LeanPi.Curl
 import LeanPi.Extension
 import LeanPi.Extensions

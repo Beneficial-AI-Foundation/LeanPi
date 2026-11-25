@@ -3,6 +3,7 @@ import LeanPi.Settings
 import LeanPi.Providers.OpenAICodex
 import LeanPi.Providers.Anthropic
 import LeanPi.Providers.OpenAIChat
+import LeanPi.Compat.Json
 
 namespace LeanPi.Interactive
 open Lean System Provider.Http
@@ -70,7 +71,7 @@ private def ModelCatalog.fallback (catalog : ModelCatalog) (provider id : String
 private def readOptionalCatalog (path : FilePath) : IO Json := do
   try
     let some content ← Settings.readOptional path | return .null
-    return (Json.parse content).toOption.getD .null
+    return (Compat.Json.parse content).toOption.getD .null
   catch _ => return .null
 
 private def extraCodexIndices (dir : FilePath) : IO (Array Nat) := do
@@ -120,7 +121,7 @@ private def codexAccountModels (dir : FilePath) : IO (Array Model) := do
 def loadModels (dir : FilePath) : IO ModelCatalog := do
   let mut models := builtins ++ (← codexAccountModels dir)
   let some content ← Settings.readOptional (dir / "models.json") | return { models }
-  let .ok data := Json.parse content | throw (IO.userError "Invalid models.json")
+  let .ok data := Compat.Json.parse content | throw (IO.userError "Invalid models.json")
   for (name, value) in objectFields (get data "providers") do
     let overrides := get value "modelOverrides"
     models := models.map fun model => if model.provider != name then model

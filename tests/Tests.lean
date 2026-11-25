@@ -1,6 +1,7 @@
 import LeanPi.Providers.OpenAICodex
 import LeanPi.Terminal
 import Std.Sync.Mutex
+import LeanPi.Compat.Json
 
 open Lean LeanPi
 
@@ -45,7 +46,7 @@ private def testJson : IO Unit := do
   let value := toJson assistant
   check "message wire role" (value.getObjValAs? String "role" == .ok "assistant")
   check "wire stop reason" (value.getObjValAs? String "stopReason" == .ok "toolUse")
-  check "assistant JSON round trip" ((Json.parse value.compress >>= fromJson? (α := Message)) == .ok assistant)
+  check "assistant JSON round trip" ((Compat.Json.parse value.compress >>= fromJson? (α := Message)) == .ok assistant)
   let samples := [
     "{\"role\":\"system\",\"content\":\"Instructions\",\"timestamp\":42}",
     "{\"role\":\"user\",\"content\":[{\"type\":\"image\",\"data\":\"AA==\",\"mimeType\":\"image/png\"}],\"timestamp\":42}",
@@ -53,7 +54,7 @@ private def testJson : IO Unit := do
     "{\"role\":\"branchSummary\",\"summary\":\"fixture\",\"fromId\":null,\"timestamp\":42}",
     "{\"role\":\"plugin\",\"extra\":true,\"timestamp\":42}"]
   for sample in samples do
-    let message ← IO.ofExcept (Json.parse sample >>= fromJson? (α := Message))
+    let message ← IO.ofExcept (Compat.Json.parse sample >>= fromJson? (α := Message))
     check "Pi message JSON round trip" ((fromJson? (toJson message) : Except String Message) == .ok message)
   IO.println "Pi JSON round trips passed"
 
@@ -96,9 +97,9 @@ private def testProvider : IO Unit := do
   let #[.thinking thinking, .text text] := message.content |
     throw (IO.userError "Unexpected Codex content blocks")
   check "thinking and encrypted signature" (thinking.thinking == "Plan" &&
-    (Json.parse (thinking.thinkingSignature.getD "") >>= (·.getObjValAs? String "encrypted_content")) == .ok "fixture")
+    (Compat.Json.parse (thinking.thinkingSignature.getD "") >>= (·.getObjValAs? String "encrypted_content")) == .ok "fixture")
   check "text final content and signature" (text.text == "Hi! 👋" &&
-    (Json.parse (text.textSignature.getD "") >>= (·.getObjValAs? String "id")) == .ok "msg_fixture")
+    (Compat.Json.parse (text.textSignature.getD "") >>= (·.getObjValAs? String "id")) == .ok "msg_fixture")
   check "terminal done event" (match events.back? with | some (.done final) => final == message | _ => false)
   let (tools, toolEvents) ← foldFixture "tests/fixtures/codex-tools.sse"
   let fragments := toolEvents.toList.filterMap fun evt => match evt with
@@ -108,9 +109,9 @@ private def testProvider : IO Unit := do
   let #[.toolCall lookup, .toolCall custom] := tools.message.content |
     throw (IO.userError "Unexpected tool content blocks")
   check "function call assembly" (lookup.id == "call_fixture|fc_fixture" &&
-    lookup.«namespace» == some "test" && Json.parse (joined 0) == .ok lookup.arguments &&
+    lookup.«namespace» == some "test" && Compat.Json.parse (joined 0) == .ok lookup.arguments &&
     lookup.arguments.getObjValAs? String "query" == .ok "hi")
-  check "custom tool assembly" (Json.parse (joined 1) == .ok custom.arguments &&
+  check "custom tool assembly" (Compat.Json.parse (joined 1) == .ok custom.arguments &&
     custom.arguments.getObjValAs? String "input" == .ok "first\n\"second\"\n")
   check "tool use stop reason" (tools.message.stopReason == .toolUse)
   let (bad, _) := OpenAICodex.step (OpenAICodex.initial 42)

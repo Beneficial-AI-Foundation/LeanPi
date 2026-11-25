@@ -1,4 +1,5 @@
 import LeanPi.Providers.HttpStream
+import LeanPi.Compat.Json
 
 namespace LeanPi.Anthropic
 open Lean Provider.Http
@@ -88,7 +89,7 @@ private def stream (request : ModelRequest) (emit : Emit) (cancelled : BaseIO Bo
       ("content-type", "application/json"), ("accept", "text/event-stream")] request.headers
     Curl.openRequest "POST" url headers (body request).compress.toUTF8
   receive openRequest message emit cancelled fun data => do
-    let .ok event := Json.parse data | return ← stop message emit .error "Invalid Anthropic SSE JSON"
+    let .ok event := Compat.Json.parse data | return ← stop message emit .error "Invalid Anthropic SSE JSON"
     let kind := str event "type"
     if kind == "error" then return ← stop message emit .error
     if kind == "message_start" then
@@ -138,7 +139,7 @@ private def stream (request : ModelRequest) (emit : Emit) (cancelled : BaseIO Bo
       | .toolCall call =>
         let raw := (((← pending.get).find? (·.1 == index)).map Prod.snd).getD ""
         pending.modify (·.filter (·.1 != index))
-        let parsed := if raw.isEmpty then .ok call.arguments else Json.parse raw
+        let parsed := if raw.isEmpty then .ok call.arguments else Compat.Json.parse raw
         let .ok arguments := parsed | return ← stop message emit .error "Invalid Anthropic tool arguments"
         unless arguments.getObj?.isOk do return ← stop message emit .error "Invalid Anthropic tool arguments"
         let call := { call with arguments }

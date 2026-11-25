@@ -1,3 +1,4 @@
+import LeanPi.Compat
 import LeanPi.Tui.Renderer
 
 namespace LeanPi.Tui

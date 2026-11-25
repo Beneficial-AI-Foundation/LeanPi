@@ -2,6 +2,7 @@ import LeanPi.Prompt
 import LeanPi.Session
 import LeanPi.Rpc
 import LeanPi.JsonMode
+import LeanPi.Compat.Json
 
 open Lean LeanPi System
 
@@ -318,7 +319,7 @@ def main : List String → IO Unit
     FileIO.writeInPlace path "closed".toUTF8 none
   | ["tool", cwd, name, args] => do
     let (output, failed) ← Tools.run ⟨cwd⟩
-      { id := "data-safety", name, arguments := ← IO.ofExcept (Json.parse args) }
+      { id := "data-safety", name, arguments := ← IO.ofExcept (Compat.Json.parse args) }
       (pure false) (fun _ => pure ())
     if failed then throw (IO.userError (ContentBlock.texts output))
     IO.println (ContentBlock.texts output)

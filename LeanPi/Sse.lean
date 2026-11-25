@@ -1,3 +1,5 @@
+import LeanPi.Compat
+
 namespace LeanPi.Sse
 
 structure Event where

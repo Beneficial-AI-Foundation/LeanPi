@@ -1,11 +1,12 @@
 import LeanPi.PackageSource
+import LeanPi.Compat.Json
 
 namespace LeanPi.Resources
 open Lean System
 
 def readJson (path : FilePath) : IO Json := do
   let some text ← Settings.readOptional path | return Json.mkObj []
-  IO.ofExcept (Json.parse text)
+  IO.ofExcept (Compat.Json.parse text)
 
 def ancestors (cwd : FilePath) : List FilePath := Id.run do
   let mut path := some cwd

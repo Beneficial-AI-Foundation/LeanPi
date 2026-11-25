@@ -1,3 +1,4 @@
+import LeanPi.Compat
 import LeanPi.Tools.Definitions
 import LeanPi.FileIO
 

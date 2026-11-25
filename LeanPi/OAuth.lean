@@ -2,6 +2,7 @@ import LeanPi.Auth
 import LeanPi.Curl
 import LeanPi.Terminal
 import Std.Http.Server
+import LeanPi.Compat.Json
 
 namespace LeanPi.OAuth
 open Lean Std Std.Http
@@ -65,7 +66,7 @@ private def decodeBase64 (part : String) : Option ByteArray := do
 def accountId (bearer : String) : Option String := do
   let [_, claim, _] := bearer.splitOn "." | none
   let text ← String.fromUTF8? (← decodeBase64 claim)
-  let json ← (Json.parse text).toOption
+  let json ← (Compat.Json.parse text).toOption
   let auth ← (json.getObjVal? "https://api.openai.com/auth").toOption
   (auth.getObjValAs? String "chatgpt_account_id").toOption.filter (! ·.isEmpty)
 
@@ -146,7 +147,7 @@ private def requestTokens (mockPort : Option Nat) (params : List (String × Stri
     pure body
   finally Curl.close req
   let some text := String.fromUTF8? payload | throw invalid
-  let .ok json := Json.parse text | throw invalid
+  let .ok json := Compat.Json.parse text | throw invalid
   let .ok access := json.getObjValAs? String "access_token" | throw invalid
   let .ok refresh := json.getObjValAs? String "refresh_token" | throw invalid
   let .ok expiresIn := json.getObjValAs? Nat "expires_in" | throw invalid
@@ -200,8 +201,15 @@ private def claim (result : LoginResult) (input : Except String String) : BaseIO
     set (some input)
     return true
 
+/-- The HTTP-date form from RFC 9110, as Lean 4.36's `DateTime.toHTTPDateString` writes it. -/
+private def httpDate : Time.GenericFormat (.only .GMT) :=
+  datespec("eee, dd MMM uuuu HH:mm:ss 'GMT'")
+
 private def oauthPage (status : Status) (message : String) : Async.Async (Response Body.Any) := do
-  let builder := (Response.withStatus status).header! "cache-control" "no-store"
+  -- Lean 4.35's server would add `Date` from the system time-zone files; use fixed UTC rules.
+  let now := Time.DateTime.ofTimestamp (← Time.Timestamp.now) Time.TimeZone.ZoneRules.UTC
+  let builder := (Response.withStatus status).header! "date" (httpDate.format now)
+  let builder := builder.header! "cache-control" "no-store"
   let builder := builder.header! "content-type" "text/html; charset=utf-8"
   let body ← Body.Full.ofString s!"<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><title>OpenAI sign-in</title><p>{message}</p>"
   return builder.body (Body.Any.ofBody body)

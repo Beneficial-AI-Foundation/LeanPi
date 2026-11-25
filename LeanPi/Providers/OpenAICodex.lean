@@ -3,6 +3,7 @@ import LeanPi.Providers.HttpStream
 import LeanPi.Curl
 import LeanPi.Sse
 import LeanPi.Types
+import LeanPi.Compat.Json
 
 namespace LeanPi.OpenAICodex
 open Lean
@@ -55,14 +56,14 @@ private def assistantInput (message : AssistantMessage) (model provider : String
   let sameModel := message.provider == provider && message.model == model
   return message.content.filterMap fun
     | .text block =>
-      let signature := (block.textSignature.bind fun sig => (Json.parse sig).toOption).getD .null
+      let signature := (block.textSignature.bind fun sig => (Compat.Json.parse sig).toOption).getD .null
       let metadata := if sameModel then
         (["id", "phase"].filterMap fun key => (str? signature key).map fun value => (key, toJson value))
         else []
       some (Json.mkObj ([("type", toJson "message"), ("role", toJson "assistant"), ("status", toJson "completed"),
         ("content", toJson #[(wireText "output_text" block.text).setObjVal! "annotations" (.arr #[])])] ++ metadata))
     | .thinking block => if sameModel then block.thinkingSignature.bind fun sig =>
-        (Json.parse sig).toOption.filter (fun item => str item "type" == "reasoning")
+        (Compat.Json.parse sig).toOption.filter (fun item => str item "type" == "reasoning")
       else none
     | .toolCall call =>
       let itemId := (call.id.splitOn "|")[1]?
@@ -137,7 +138,7 @@ private def fail (state : StreamState) (message : String) (reason : StopReason :
   (state, #[.error state.message])
 
 private def jsonArguments (raw : String) : Option Json := do
-  let json ← (Json.parse raw).toOption
+  let json ← (Compat.Json.parse raw).toOption
   if json.getObj?.isOk then some json else none
 
 private def customArguments (raw : String) : Json :=
@@ -282,7 +283,7 @@ private def complete (state : StreamState) (response : Json) :
     if str item "type" == "reasoning" && !(field item "encrypted_content").isNull then
       if let some (_, index) := state.reasoningIds.find? (·.1 == str item "id") then
         if let .thinking block := state.message.content[index]! then
-          if let .ok saved := Json.parse (block.thinkingSignature.getD "") then
+          if let .ok saved := Compat.Json.parse (block.thinkingSignature.getD "") then
             if (field saved "encrypted_content").isNull then
               let saved := saved.setObjVal! "encrypted_content" (field item "encrypted_content")
               state := put state index (.thinking { block with thinkingSignature := some saved.compress })
@@ -313,7 +314,7 @@ def step (state : StreamState) (event : Sse.Event) : StreamState × Array AgentE
   if state.message.stopReason != .pending then return (state, #[])
   let data := event.data.trimAscii.toString
   if data.isEmpty || data == "[DONE]" then return (state, #[])
-  let .ok json := Json.parse data | return fail state "Invalid Codex SSE JSON"
+  let .ok json := Compat.Json.parse data | return fail state "Invalid Codex SSE JSON"
   let kind := (str? json "type").getD event.event
   let response := field json "response"
   let item := field json "item"

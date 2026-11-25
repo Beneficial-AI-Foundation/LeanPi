@@ -1,6 +1,6 @@
 # LeanPi design
 
-Goal: a Lean 4.36.0 TUI coding agent equivalent to Pi (@earendil-works/pi-coding-agent 1.5.2, reference at ~/.local/lib/node_modules/@earendil-works/pi-coding-agent).
+Goal: a Lean 4.35.0 TUI coding agent equivalent to Pi (@earendil-works/pi-coding-agent 1.5.2, reference at ~/.local/lib/node_modules/@earendil-works/pi-coding-agent).
 
 ## Decisions (settled with the user)
 1. Scope: everything feasible (core, skills, templates, themes, RPC/JSON modes, extensions, package manager). Build order below; the TUI must not be starved by breadth.
@@ -8,7 +8,7 @@ Goal: a Lean 4.36.0 TUI coding agent equivalent to Pi (@earendil-works/pi-coding
 3. HTTP/SSE: libcurl through a Lake C target (curl_multi pull API; Lean drives the loop, no C-to-Lean callbacks).
 4. Terminal: stty raw mode + ANSI + differential renderer; C shim for resize/poll only if flaky.
 5. Compatibility: read/write Pi's JSONL sessions, settings.json, AGENTS.md.
-6. Plain Lean 4.36, no Mathlib, no proofs. Use Lean.Data.Json and Std (Std.Async TCP exists, so the OAuth callback server needs no C).
+6. Plain Lean 4.35, no Mathlib, no proofs. Use Lean.Data.Json and Std (Std.Async TCP exists, so the OAuth callback server needs no C).
 7. Extensions: Lean modules compiled in.
 8. Autonomous; local commits only; no push or PR without asking.
 
