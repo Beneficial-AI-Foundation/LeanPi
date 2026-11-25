@@ -178,7 +178,7 @@ private def installGit (npm : Npm) (base cwd : FilePath) (source : Git) : IO Uni
     IO.FS.createDirAll (target.parent.getD target)
     ensureFile (base / "git" / ".gitignore") "*\n!.gitignore\n"
     removeMarker target
-    let _ ← git cwd #["clone", source.repo, target.toString]
+    let _ ← git cwd #["clone", "--", source.repo, target.toString]
     try
       if let some ref := source.ref then discard (git target #["checkout", ref, "--"])
       gitDeps npm target
