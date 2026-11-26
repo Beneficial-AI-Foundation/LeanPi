@@ -358,6 +358,9 @@ private def accepts (locked provider : String) (value : Option Json) (text : Str
 #guard !accepts "{\"s\" : 1, \"p\": 2}" "p" none "{\"s\":1}"
 -- The locked text must be one valid object too, so a duplicate sibling cannot be dropped.
 #guard !accepts "{\"s\":1,\"s\":2,\"p\":1}" "p" (some (toJson (2 : Nat))) "{\"s\":1,\"p\":2}"
+-- The parser itself rejects duplicate keys, also when the byte frame would not catch them.
+#guard (parseDoc "{\"s\":1,\"s\":2}" matches .error _)
+#guard (parseDoc "{\"s\":1,\"t\":2}" matches .ok _)
 -- The target must hold exactly the new value: dropped, unchanged or reformatted fails.
 #guard !accepts "{\"a\": 1, \"p\": 1}" "p" (some (toJson (2 : Nat))) "{\"a\": 1}"
 #guard !accepts "{\"a\": 1, \"p\": 1}" "p" (some (toJson (2 : Nat))) "{\"a\": 1, \"p\": 1}"
