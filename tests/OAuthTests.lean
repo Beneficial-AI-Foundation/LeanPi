@@ -63,6 +63,59 @@ private def authFixtures : IO Unit := do
     | .error _ => false
   check "logging out of the last entry leaves {}" empty
 
+  -- A fresh credential never reaches the splicer.
+  IO.FS.writeFile path fresh
+  let never : String → String → IO (Option Json → String) := fun _ _ =>
+    throw (IO.userError "Test failed: the splicer ran for a fresh credential")
+  discard <| Auth.refreshOAuth "p" (pure false) (fun _ => pure false) noRefresh never
+
+  -- A faulty splicer is rejected for login and refresh. auth.json keeps its bytes, and the
+  -- recovery file holds only the new entry.
+  let splicedAs (sibling : String) : String → String → IO (Option Json → String) := fun _ _ =>
+    pure fun value => "{" ++ sibling ++ ", \"p\": " ++ (value.getD .null).compress ++ "}"
+  let faulty : List (String × String × (String → String → IO (Option Json → String))) := [
+    ("a sibling's -0 becomes 0", "\"n\": -0", splicedAs "\"n\": 0"),
+    ("a sibling value's U+FFFD becomes a lone surrogate", "\"s\": \"\\ufffd\"",
+      splicedAs "\"s\": \"\\ud800\""),
+    ("a sibling key's U+FFFD becomes a lone surrogate", "\"\\ufffd\": 1",
+      splicedAs "\"\\ud800\": 1"),
+    ("the new token is dropped", "\"n\": 1", fun content _ => pure fun _ => content)]
+  for (label, sibling, splice) in faulty do
+    for operation in ["login", "refresh"] do
+      let before := "{" ++ sibling ++ ", \"p\": " ++ oauthEntry "old" ++ "}"
+      IO.FS.writeFile path before
+      let result ← (if operation == "login" then Auth.storeOAuth "p" (credential "new") splice
+        else discard <| Auth.refreshOAuth "p" (pure false) (fun _ => pure true)
+          (fun _ _ => pure (credential "new")) splice).toBaseIO
+      let case := s!"{operation} when {label}"
+      let message := match result with
+        | .ok _ => ""
+        | .error error => toString error
+      check s!"{case}: fails" result.isOk.not
+      check s!"{case}: says the recovery file holds only the entry"
+        ((message.splitOn "Recovery file with only the p entry").length == 2)
+      check s!"{case}: auth.json keeps its bytes" ((← IO.FS.readFile path) == before)
+      let stages ← stagingDirs dir
+      check s!"{case}: one recovery file" (stages.size == 1)
+      for stage in stages do
+        let recovery ← IO.FS.readFile (stage / "auth.json")
+        check s!"{case}: the recovery file holds the new token"
+          (storedRefresh recovery "p" == some "refresh-new")
+        let only := match Auth.parseDoc recovery with
+          | .ok json => (json.getObj?.toOption.map (·.size)) == some 1
+          | .error _ => false
+        check s!"{case}: the recovery file holds only that entry" only
+        IO.FS.removeDirAll stage
+
+  -- A provider name that is not ASCII is refused, so the key "\ud800", which decodes to
+  -- U+FFFD, cannot be removed as provider "\uFFFD". Logout writes nothing.
+  let surrogateKey := "{\"\\ud800\": 1}"
+  IO.FS.writeFile path surrogateKey
+  let removed ← (Auth.remove "\uFFFD").toBaseIO
+  check "a non-ASCII provider's logout fails" removed.isOk.not
+  check "a non-ASCII provider's logout writes nothing" ((← IO.FS.readFile path) == surrogateKey)
+  check "a rejected logout keeps no recovery file" (← stagingDirs dir).isEmpty
+
 def main (args : List String) : IO Unit := do
   if args == ["auth-fixtures"] then
     authFixtures

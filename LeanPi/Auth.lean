@@ -399,43 +399,97 @@ private def ensureAuthFile : IO System.FilePath := do
         | _ => throw (IO.userError "Could not create auth.json")
   IO.FS.realPath path
 
-private def writeEntries (path : System.FilePath) (renew : IO Unit) (next : IO (String × α))
+/-- The change a write makes to the target provider's entry. -/
+inductive Change where
+  /-- Set the entry to this value. -/
+  | set (value : Json)
+  /-- Remove the entry. -/
+  | remove
+
+/-- What `writeEntries` does after reading auth.json under the lock. -/
+inductive Plan (α : Type) where
+  /-- Return this result and write nothing. -/
+  | unchanged (result : α)
+  /-- Run this effect, which may refresh a token, then write its change. -/
+  | change (effect : IO (Change × α))
+
+/-- Keep `stage` as a recovery file that only the user can read, then fail with `message`, or with
+`privateMessage` if its permissions could not be set. -/
+private def retainRecovery (stage : System.FilePath) (retain : BaseIO Unit)
+    (message privateMessage : String) : IO α := do
+  retain
+  try
+    IO.setAccessRights stage { user := { read := true, write := true } }
+    runQuiet "/bin/chmod" #["-N", stage.toString]
+  catch _ => throw (IO.userError privateMessage)
+  throw (IO.userError message)
+
+/--
+Change `provider`'s entry in auth.json, inside the caller's lock, in this order:
+1. read auth.json;
+2. ask `plan` what to do; `.unchanged` returns at once and writes nothing;
+3. locate the entry with `splice`, which may throw, before any effect;
+4. stage a copy of auth.json;
+5. run the effect, which may refresh a token;
+6. splice the new value in and check the text with `checkSplice`;
+7. install the checked text.
+
+If the check fails, auth.json is left as it is. Login and refresh (`keep`) then keep the new value
+alone in a recovery file, built without `splice`; logout keeps nothing.
+-/
+private def writeEntries (path : System.FilePath) (renew : IO Unit) (provider : String)
+    (plan : Json → IO (Plan α)) (splice : String → String → IO (Option Json → String) := editEntry)
     (keep : Bool := true) : IO α := do
-  let some parent := path.parent | throw (IO.userError "Invalid auth.json path")
-  withStagingFile parent fun stage retain => do
-    -- Preserve existing mode and ACLs inside the private staging directory.
-    runQuiet "/bin/cp" #["-p", path.toString, stage.toString]
-    let h ← IO.FS.Handle.mk stage .write
-    let (entries, result) ← next
-    h.putStr entries
-    h.flush
-    try
-      renew
-      IO.FS.rename stage path
-    catch _ =>
-      -- Logout acquired nothing new, so a retry is safe and no snapshot is kept.
-      unless keep do throw (IO.userError "Could not install auth.json")
-      -- A refresh may have invalidated the only token in the installed file.
-      retain
+  let (content, old) ← readDocument path
+  match ← plan old with
+  | .unchanged result => return result
+  | .change effect =>
+    let edit ← splice content provider
+    let some parent := path.parent | throw (IO.userError "Invalid auth.json path")
+    withStagingFile parent fun stage retain => do
+      -- Preserve existing mode and ACLs inside the private staging directory.
+      runQuiet "/bin/cp" #["-p", path.toString, stage.toString]
+      let h ← IO.FS.Handle.mk stage .write
+      let (change, result) ← effect
+      let value := match change with
+        | .set value => some value
+        | .remove => none
+      let some checked := checkSplice content provider value (edit value) | do
+        let rejected := "the edited text failed its check, so auth.json was not changed"
+        let some value := value.filter fun _ => keep |
+          throw (IO.userError s!"Could not update auth.json: {rejected}")
+        -- Built without the splicer, so a faulty splice cannot lose a new or rotated token.
+        h.putStr (Json.mkObj [(provider, value)]).compress
+        h.flush
+        retainRecovery stage retain
+          s!"Could not update auth.json: {rejected}. Recovery file with only the {provider} entry retained at {stage}"
+          s!"Could not update auth.json: {rejected}, and the recovery file permissions could not be set. Recovery file with only the {provider} entry is in a private directory at {stage}"
+      h.putStr checked.text
+      h.flush
       try
-        IO.setAccessRights stage { user := { read := true, write := true } }
-        runQuiet "/bin/chmod" #["-N", stage.toString]
+        renew
+        IO.FS.rename stage path
       catch _ =>
-        throw (IO.userError s!"Could not install auth.json or set recovery file permissions. Recovery file is in a private directory at {stage}")
-      throw (IO.userError s!"Could not install auth.json. Recovery file retained at {stage}")
-    return result
+        -- Logout acquired nothing new, so a retry is safe and no snapshot is kept.
+        unless keep do throw (IO.userError "Could not install auth.json")
+        -- A refresh may have invalidated the only token in the installed file.
+        retainRecovery stage retain s!"Could not install auth.json. Recovery file retained at {stage}"
+          s!"Could not install auth.json or set recovery file permissions. Recovery file is in a private directory at {stage}"
+      return result
 
 private def oauthFields (credential : OAuthCredentials) : List (String × Json) := [
   ("type", toJson "oauth"), ("access", toJson credential.access),
   ("refresh", toJson credential.refresh), ("expires", toJson credential.expires),
   ("accountId", toJson credential.accountId)]
 
-def storeOAuth (provider : String) (credential : OAuthCredentials) : IO Unit := do
+/-- Store a new OAuth credential. `splice` is a test seam; its output still has to pass
+`checkSplice`. -/
+def storeOAuth (provider : String) (credential : OAuthCredentials)
+    (splice : String → String → IO (Option Json → String) := editEntry) : IO Unit := do
   let path ← ensureAuthFile
-  withLock path (pure false) fun renew => do
-    let (content, _) ← readDocument path
-    let edit ← editEntry content provider
-    writeEntries path renew (pure (edit (some (Json.mkObj (oauthFields credential))), ()))
+  withLock path (pure false) fun renew =>
+    writeEntries path renew provider (splice := splice) fun _ =>
+      pure (.change (pure (.set (Json.mkObj (oauthFields credential)), ())))
 
 def remove (provider : String) : IO Unit := do
   let path := (← agentDir) / "auth.json"
@@ -445,31 +499,31 @@ def remove (provider : String) : IO Unit := do
   catch
     | .noFileOrDirectory .. => return
     | e => throw e
-  withLock path (pure false) fun renew => do
-    let (content, entries) ← readDocument path
-    let .ok members := entries.getObj? | throw (IO.userError "Invalid auth.json")
-    if members.contains provider then
-      let edit ← editEntry content provider
-      writeEntries path renew (pure (edit none, ())) (keep := false)
+  withLock path (pure false) fun renew =>
+    writeEntries path renew provider (keep := false) fun entries => do
+      let .ok members := entries.getObj? | throw (IO.userError "Invalid auth.json")
+      return if members.contains provider then .change (pure (.remove, ())) else .unchanged ()
 
-/-- Recheck the current credential inside the lock before rotating its refresh token. -/
+/-- Recheck the current credential inside the lock before rotating its refresh token. `splice`
+is a test seam; its output still has to pass `checkSplice`. -/
 def refreshOAuth (provider : String) (cancelled : BaseIO Bool)
     (needed : OAuthCredentials → IO Bool)
-    (refresh : OAuthCredentials → IO Unit → IO OAuthCredentials) : IO (Option OAuthCredentials) := do
+    (refresh : OAuthCredentials → IO Unit → IO OAuthCredentials)
+    (splice : String → String → IO (Option Json → String) := editEntry) :
+    IO (Option OAuthCredentials) := do
   let path := (← agentDir) / "auth.json"
   unless ← path.pathExists do return none
   let path ← IO.FS.realPath path
-  withLock path cancelled fun renew => do
-    let (content, entries) ← readDocument path
-    let some (.oauth current) ← credentialAt entries provider | return none
-    unless ← needed current do return some current
-    if ← cancelled then throw (IO.userError "Request aborted")
-    let edit ← editEntry content provider
-    writeEntries path renew do
-      let updated ← refresh current renew
-      let original := entries.getObjValD provider
-      let merged := (oauthFields updated).foldl
-        (fun json (key, value) => json.setObjVal! key value) original
-      pure (edit (some merged), some updated)
+  withLock path cancelled fun renew =>
+    writeEntries path renew provider (splice := splice) fun entries => do
+      let some (.oauth current) ← credentialAt entries provider | return .unchanged none
+      unless ← needed current do return .unchanged (some current)
+      if ← cancelled then throw (IO.userError "Request aborted")
+      return .change do
+        let updated ← refresh current renew
+        let original := entries.getObjValD provider
+        let merged := (oauthFields updated).foldl
+          (fun json (key, value) => json.setObjVal! key value) original
+        return (.set merged, some updated)
 
 end LeanPi.Auth
