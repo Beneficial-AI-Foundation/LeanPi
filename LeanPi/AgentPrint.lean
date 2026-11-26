@@ -112,7 +112,7 @@ private def execute (opts : Args) (extensions : Array Extension) : IO UInt32 := 
   unless stored == some (model.provider, model.id) do
     saved ← Session.append saved (Json.mkObj [("type", toJson "model_change"),
       ("provider", toJson model.provider), ("modelId", toJson model.id)])
-  let parts ← Prompt.sections dir cwd tools settings.projectTrusted resources.skills
+  let parts ← Prompt.sections dir cwd tools settings.project resources.skills
   if let some message ← Prompt.update history parts tools then
     saved ← Session.appendMessage saved (.system message)
   let thinking := model.clamp ((opts.thinking.or ((Session.selectedThinking saved).or settings.defaultThinkingLevel)).getD "off")

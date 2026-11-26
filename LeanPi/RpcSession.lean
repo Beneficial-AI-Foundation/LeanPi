@@ -134,8 +134,8 @@ private def RetrySettings.delay (settings : RetrySettings) (attempt : Nat) : Nat
   min settings.maxDelayMs (settings.baseDelayMs * 2 ^ min (attempt - 1) 32)
 
 def Runtime.retrySettings (rt : Runtime) (settings : Settings.Config) : IO RetrySettings := do
-  -- Settings.load already dropped untrusted project settings.
-  let layers := #[get settings.global "retry", get settings.project "retry"]
+  -- Project settings exist only for a trusted project.
+  let layers := #[get settings.global "retry", get (Settings.projectSettings settings.project) "retry"]
   let config := layers.foldl (init := ({} : RetrySettings)) fun old layer => {
     enabled := (layer.getObjValAs? Bool "enabled").toOption.getD old.enabled
     maxRetries := (layer.getObjValAs? Nat "maxRetries").toOption.getD old.maxRetries
@@ -201,7 +201,7 @@ def Runtime.compact (rt : Runtime) (reason : String) (focus : Option String)
     (willRetry : Bool := false) : IO (Option Json) := do
   let live ← rt.snapshot
   let settings ← rt.settings live
-  let parts ← Prompt.sections rt.dir live.cwd settings.tools settings.projectTrusted live.resources.skills
+  let parts ← Prompt.sections rt.dir live.cwd settings.tools settings.project live.resources.skills
   let before ← IO.ofExcept (Session.projected live.saved)
   let config := compactionSettings settings live.model
   if reason == "threshold" then
@@ -257,7 +257,7 @@ def Runtime.submit (rt : Runtime) (user : UserMessage) : IO Unit := do
   repeat
     let live ← rt.snapshot
     let tools := Extension.declarations rt.extensions live.settings.tools
-    let parts ← Prompt.sections rt.dir live.cwd tools live.settings.projectTrusted live.resources.skills
+    let parts ← Prompt.sections rt.dir live.cwd tools live.settings.project live.resources.skills
     let history ← IO.ofExcept (Session.messages live.saved)
     let update ← if initial.isEmpty then pure none else Prompt.update history parts tools
     let prompts := (update.toArray.map Message.system) ++ initial

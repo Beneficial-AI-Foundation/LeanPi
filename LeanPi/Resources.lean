@@ -255,11 +255,12 @@ def npmRoot : IO (Option FilePath) := do
     return if result.exitCode == 0 then some ⟨result.stdout.trimAscii.toString⟩ else none
   catch _ => return none
 
-private def packages (dir project cwd : FilePath) (home : Option FilePath)
-    (global projectSettings : Json) : IO (Array Package × Bool) := do
+private def packages (dir : FilePath) (project : Option (FilePath × Json)) (cwd : FilePath)
+    (home : Option FilePath) (global : Json) : IO (Array Package × Bool) := do
   let mut sources : Array Package := #[]
   let mut legacy : Option (Option FilePath) := none
-  for (base, settings, user) in [(project, projectSettings, false), (dir, global, true)] do
+  let layers := (project.map fun (base, settings) => (base, settings, false)).toList ++ [(dir, global, true)]
+  for (base, settings, user) in layers do
     for entry in PackageSource.entries settings do
       if let some raw := PackageSource.entrySource entry then
         let .ok source := PackageSource.parse raw |
@@ -319,7 +320,8 @@ structure Paths where
   themes : Array FilePath := #[]
   sourceInfo : Std.HashMap FilePath SourceInfo := {}
   global : Json := Json.mkObj []
-  project : Json := Json.mkObj []
+  /-- Present only when the project is trusted. -/
+  project : Option Settings.ProjectAccess := none
   askToTrust : Bool := false
   warnings : Array String := #[]
   compiledPackages : Array String := #[]
@@ -340,19 +342,18 @@ private def defaultPaths (kind : Kind) (base : FilePath) (home : Option FilePath
   let paths ← collect kind (base / kind.key) (kind == .skills) agents
   return paths.map fun path => (path, enabled base home path ((strings settings kind.key).filter modifier))
 
-private def paths (kind : Kind) (dir cwd : FilePath) (home : Option FilePath)
-    (global projectSettings : Json) (trusted : Bool)
-    (installed : Array Package) : IO (Array SourceInfo) := do
-  let project := cwd / ".pi"
+private def paths (kind : Kind) (dir : FilePath) (home : Option FilePath) (global : Json)
+    (access : Option Settings.ProjectAccess) (installed : Array Package) : IO (Array SourceInfo) := do
   let mark (found : Array (FilePath × Bool)) (source scope : String) : Array (SourceInfo × Bool) :=
     found.map fun (path, enabled) => ({ path, source, scope }, enabled)
   let mut paths : Array (SourceInfo × Bool) := #[]
-  if trusted then
-    paths := mark (← localPaths kind project home projectSettings) "local" "project" ++
-      mark (← defaultPaths kind project home projectSettings) "auto" "project"
+  if let some access := access then
+    let project := access.root / ".pi"
+    paths := mark (← localPaths kind project home access.settings) "local" "project" ++
+      mark (← defaultPaths kind project home access.settings) "auto" "project"
     if kind == .skills then
-      for base in ← projectAgentDirs cwd home do
-        paths := paths ++ mark (← defaultPaths kind base home projectSettings true) "auto" "project"
+      for base in ← projectAgentDirs access.root home do
+        paths := paths ++ mark (← defaultPaths kind base home access.settings true) "auto" "project"
   paths := paths ++ mark (← localPaths kind dir home global) "local" "user" ++
     mark (← defaultPaths kind dir home global) "auto" "user"
   if kind == .skills then
@@ -379,10 +380,10 @@ def discover (dir cwd : FilePath) (settings : Settings.Config)
   let dir := normal (processDir / dir)
   let home ← Settings.userHome
   let global := settings.global
-  let project := cwd / ".pi"
-  let trusted := settings.projectTrusted
-  let projectSettings := settings.project
-  let (installed, skipped) ← if packagesEnabled then packages dir project cwd home global projectSettings else pure (#[], false)
+  let access := settings.project
+  let project := access.map fun access => (access.root / ".pi", access.settings)
+  let projectSettings := Settings.projectSettings access
+  let (installed, skipped) ← if packagesEnabled then packages dir project cwd home global else pure (#[], false)
   let mut hasPackageExtensions := false
   let mut compiledPackages := #[]
   for pkg in installed do
@@ -394,20 +395,23 @@ def discover (dir cwd : FilePath) (settings : Settings.Config)
     warnings := warnings.push "Skipped unavailable packages. Run leanpi install <source> or leanpi update --extensions."
   if [global, projectSettings].any (fun settings =>
       (strings settings "extensions").any (fun setting => !setting.startsWith "-" && !setting.startsWith "!")) ||
-      (← (dir / "extensions").isDir) || (trusted && (← (project / "extensions").isDir)) ||
+      (← (dir / "extensions").isDir) || (← match project with
+        | some (base, _) => (base / "extensions").isDir
+        | none => pure false) ||
       hasPackageExtensions then
     warnings := warnings.push "Skipped executable Pi extensions. TypeScript and JavaScript extensions are not supported by LeanPi."
-  let skills ← paths .skills dir cwd home global projectSettings trusted installed
-  let prompts ← paths .prompts dir cwd home global projectSettings trusted installed
-  let themes ← paths .themes dir cwd home global projectSettings trusted installed
+  let skills ← paths .skills dir home global access installed
+  let prompts ← paths .prompts dir home global access installed
+  let themes ← paths .themes dir home global access installed
   let info := (skills ++ prompts ++ themes).foldl (fun index item => index.insert item.path item)
     ({} : Std.HashMap FilePath SourceInfo)
   return {
-    dir, cwd, global, project := projectSettings, warnings, compiledPackages, askToTrust := settings.askToTrust
+    dir, cwd, global, project := access, warnings, compiledPackages, askToTrust := settings.askToTrust
     skills := skills.map (·.path), prompts := prompts.map (·.path), themes := themes.map (·.path)
     sourceInfo := info }
 
 def Paths.setting [FromJson α] (paths : Paths) (key : String) : Option α :=
-  (paths.project.getObjValAs? α key).toOption.or (paths.global.getObjValAs? α key).toOption
+  ((Settings.projectSettings paths.project).getObjValAs? α key).toOption.or
+    (paths.global.getObjValAs? α key).toOption
 
 end LeanPi.Resources

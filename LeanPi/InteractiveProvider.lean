@@ -124,7 +124,7 @@ def providerAgent (opts : AgentPrint.Args) (extensions : Array Extension := #[])
       let live ← current.get
       let projected ← IO.ofExcept (Session.projected live.saved)
       let tools := Extension.declarations extensions live.settings.tools
-      let parts ← Prompt.sections dir live.cwd tools live.settings.projectTrusted live.resources.skills
+      let parts ← Prompt.sections dir live.cwd tools live.settings.project live.resources.skills
       let powerline := live.resources.paths.compiledPackages.contains Powerline.package
       let subscription ← if powerline && live.model.api == "openai-codex-responses" then do
           let provider := if (← IO.getEnv "LEANPI_TEST_PORT").isSome && (← OAuth.testPort).isNone then
@@ -238,7 +238,7 @@ def providerAgent (opts : AgentPrint.Args) (extensions : Array Extension := #[])
     compact := some fun focus emit cancelled => do
       let live ← current.get
       let tools := Extension.declarations extensions live.settings.tools
-      let parts ← Prompt.sections dir live.cwd tools live.settings.projectTrusted live.resources.skills
+      let parts ← Prompt.sections dir live.cwd tools live.settings.project live.resources.skills
       let changed ← compact current live parts (some focus) emit cancelled
       emit (.status (if changed then "Context compacted" else "Nothing to compact"))
     submit := fun prompt emit cancelled => do
@@ -247,7 +247,7 @@ def providerAgent (opts : AgentPrint.Args) (extensions : Array Extension := #[])
       current.set live
       let history ← IO.ofExcept (Session.messages live.saved)
       let tools := Extension.declarations extensions live.settings.tools
-      let parts ← Prompt.sections dir live.cwd tools live.settings.projectTrusted live.resources.skills
+      let parts ← Prompt.sections dir live.cwd tools live.settings.project live.resources.skills
       if let some message ← Prompt.update history parts tools then
         current.set { live with saved := ← Session.appendMessage live.saved (.system message) }
       let model := live.model
