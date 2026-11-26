@@ -440,11 +440,14 @@ private def updatePackages (npm : Npm) (dir cwd : FilePath) (home : Option FileP
     for line in updated do IO.println s!"  {line}"
 
 def isCommand : List String → Bool
-  | command :: _ => ["install", "remove", "uninstall", "list", "update"].contains command
+  | command :: _ => ["install", "remove", "uninstall", "list", "update", "update-packages"].contains command
   | _ => false
 
 def run (args : List String) : IO UInt32 := do
   let command :: args := args | return 2
+  -- `update-packages` is `update --extensions`, or `update <source>` when a source is given.
+  let (command, args) := if command != "update-packages" then (command, args)
+    else ("update", if args.any (fun arg => !arg.startsWith "-") then args else "--extensions" :: args)
   let localFlag := args.find? (fun arg => arg == "-l" || arg == "--local")
   if let some flag := localFlag then
     unless ["install", "remove", "uninstall"].contains command do
@@ -461,7 +464,7 @@ def run (args : List String) : IO UInt32 := do
         throw (IO.userError "Missing source for --extension")
   let args := args.filter (!["-l", "--local", "-a", "--approve", "-na", "--no-approve"].contains ·)
   if command == "update" && (args.isEmpty || args == ["--models"] || args == ["--all"]) then
-    throw (IO.userError "LeanPi does not support self-updates or model catalog updates. Use leanpi update --extensions for packages.")
+    throw (IO.userError "LeanPi does not support model catalog updates. Use leanpi --update for LeanPi and leanpi update-packages for packages.")
   let cwd ← IO.FS.realPath (← IO.currentDir)
   let dir ← Tools.absolutePath cwd (← Settings.agentDir).toString
   let dir ← if ← dir.pathExists then IO.FS.realPath dir else pure dir

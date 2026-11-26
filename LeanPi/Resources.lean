@@ -392,7 +392,7 @@ def discover (dir cwd : FilePath) (settings : Settings.Config)
       else hasPackageExtensions := true
   let mut warnings := #[]
   if skipped then
-    warnings := warnings.push "Skipped unavailable packages. Run leanpi install <source> or leanpi update --extensions."
+    warnings := warnings.push "Skipped unavailable packages. Run leanpi install <source> or leanpi update-packages."
   if [global, projectSettings].any (fun settings =>
       (strings settings "extensions").any (fun setting => !setting.startsWith "-" && !setting.startsWith "!")) ||
       (← (dir / "extensions").isDir) || (← match project with
