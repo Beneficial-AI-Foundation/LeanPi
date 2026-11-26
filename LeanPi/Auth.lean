@@ -353,6 +353,9 @@ private def accepts (locked provider : String) (value : Option Json) (text : Str
   "{\"a\":1,\"b\":2, \"c\":3, \"p\":2}"
 #guard !accepts "{\"a\":1,\"p\":1}" "p" (some (toJson (2 : Nat))) "\uFEFF{\"a\":1,\"p\":2}"
 #guard !accepts "\uFEFF{\"a\":1,\"p\":1}" "p" (some (toJson (2 : Nat))) "{\"a\":1,\"p\":2}"
+-- The same holds when the target is added or removed.
+#guard !accepts "{\"s\" : 1}" "p" (some (toJson (2 : Nat))) "{\"s\":1, \"p\":2}"
+#guard !accepts "{\"s\" : 1, \"p\": 2}" "p" none "{\"s\":1}"
 -- The locked text must be one valid object too, so a duplicate sibling cannot be dropped.
 #guard !accepts "{\"s\":1,\"s\":2,\"p\":1}" "p" (some (toJson (2 : Nat))) "{\"s\":1,\"p\":2}"
 -- The target must hold exactly the new value: dropped, unchanged or reformatted fails.
@@ -393,8 +396,9 @@ private def editChecks (locked provider : String) (value : Option Json) : IO Boo
   expect "add to { }" "{ }" (some new)
   expect "add to {\\n}" "{\n}" (some new)
   expect "add after a newline" "{\"a\": 1\n}" (some new)
-  -- Removing the only entry leaves an empty object.
+  -- Setting the only entry, and removing it, which leaves an empty object.
   for only in ["{\"p\": 1}", "{\n  \"p\": {\"refresh\": \"old\"}\n}\n"] do
+    expect "set the only entry" only (some new)
     expect "remove the only entry" only none
     let .ok empty := parseDoc ((← editEntry only "p") none) | throw (IO.userError "parse")
     unless empty == Json.mkObj [] do throw (IO.userError "the only entry left a non-empty object")
