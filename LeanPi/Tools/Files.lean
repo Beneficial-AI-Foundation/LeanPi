@@ -49,7 +49,9 @@ private def base64 (bytes : ByteArray) : String := Id.run do
 def imageAttachment? (bytes : ByteArray) : Option ImageContent :=
   (mimeType bytes).map fun mimeType => { data := base64 bytes, mimeType }
 
-def read (cwd : FilePath) (call : ToolCall) (cancelled : BaseIO Bool) : IO (Array ContentBlock) := do
+def read (cwd : FilePath) (call : ToolCall) (_ : Guard.Permit call) (cancelled : BaseIO Bool) :
+    IO (Array ContentBlock) := do
+  requireTool call "read"
   let path ← argument (α := String) call "path"
   let offset ← optionalArgument (α := JsonNumber) call "offset"
   let limit ← optionalArgument (α := JsonNumber) call "limit"
@@ -131,7 +133,9 @@ def read (cwd : FilePath) (call : ToolCall) (cancelled : BaseIO Bool) : IO (Arra
     return text s!"{output}\n\n[{total - start - count} more lines in file. Use offset={start + count + 1} to continue.]"
   return text output
 
-def write (cwd : FilePath) (call : ToolCall) (cancelled : BaseIO Bool) : IO (Array ContentBlock) := do
+def write (cwd : FilePath) (call : ToolCall) (_ : Guard.Permit call) (cancelled : BaseIO Bool) :
+    IO (Array ContentBlock) := do
+  requireTool call "write"
   let path ← argument (α := String) call "path"
   let content ← argument (α := String) call "content"
   let absolute ← resolvePath cwd path

@@ -12,6 +12,12 @@ private def check (label : String) (condition : Bool) : IO Unit :=
 private def call (name : String) (args : List (String × Json)) : ToolCall :=
   { id := "fixture-" ++ name, name, arguments := Json.mkObj args }
 
+/-- A permit for `call` from `Guard.authorizeCall` with no guards, as the agent gives one. -/
+private def permit (call : ToolCall) : IO (Guard.Permit call) := do
+  match ← Guard.authorizeCall call false true (pure false) [] with
+  | .ok permit => pure permit
+  | .error _ => throw (IO.userError s!"Test failed: no permit for {call.name}")
+
 private def blockTexts (messages : Array Message) : Array String :=
   messages.filterMap fun
     | .user msg => some msg.content.textValue
@@ -72,22 +78,24 @@ private def testAgent (cwd : FilePath) : IO Unit := do
 
 private def testTools (cwd : FilePath) : IO Unit := do
   let write := call "write" [("path", toJson "sub/note.txt"), ("content", toJson "one\ntwo\nthree\n")]
-  let (written, failed) ← Tools.run cwd write (pure false) (fun _ => pure ())
+  let (written, failed) ← Tools.run cwd write (← permit write) (pure false) (fun _ => pure ())
   check "write creates parent and reports path" (!failed && ContentBlock.texts written == "Successfully wrote to sub/note.txt")
   let read := call "read" [("path", toJson "sub/note.txt"), ("offset", toJson (2 : Nat)), ("limit", toJson (1 : Nat))]
-  let (data, _) ← Tools.run cwd read (pure false) (fun _ => pure ())
+  let (data, _) ← Tools.run cwd read (← permit read) (pure false) (fun _ => pure ())
   check "read range notice" (ContentBlock.texts data == "two\n\n[2 more lines in file. Use offset=3 to continue.]")
   let wide := String.ofList (List.replicate (Tools.maxBytes + 1) 'x')
   IO.FS.writeFile (cwd / "wide.txt") (wide ++ "\nlast")
-  let (limited, _) ← Tools.run cwd (call "read" [("path", toJson "wide.txt")]) (pure false) (fun _ => pure ())
+  let readWide := call "read" [("path", toJson "wide.txt")]
+  let (limited, _) ← Tools.run cwd readWide (← permit readWide) (pure false) (fun _ => pure ())
   check "read rejects first overlong line with continuation advice"
     ((ContentBlock.texts limited).startsWith "[Line 1 is 50.0KB, exceeds 50.0KB limit.")
   IO.FS.writeFile (cwd / "many.txt") (String.join (List.replicate 2001 "line\n"))
-  let (limited, _) ← Tools.run cwd (call "read" [("path", toJson "many.txt")]) (pure false) (fun _ => pure ())
+  let readMany := call "read" [("path", toJson "many.txt")]
+  let (limited, _) ← Tools.run cwd readMany (← permit readMany) (pure false) (fun _ => pure ())
   check "read truncates at 2000 lines"
     ((ContentBlock.texts limited).endsWith "[Showing lines 1-2000 of 2002. Use offset=2001 to continue.]")
   let tail := call "bash" [("command", toJson "cat wide.txt")]
-  let (output, failed) ← Tools.run cwd tail (pure false) (fun _ => pure ())
+  let (output, failed) ← Tools.run cwd tail (← permit tail) (pure false) (fun _ => pure ())
   let output := ContentBlock.texts output
   check "bash drops an incomplete first line at the byte cap"
     (!failed && output.startsWith "last\n\n[Showing lines 2-2 of 2 (50.0KB limit). Full output: ")
@@ -99,20 +107,92 @@ private def testTools (cwd : FilePath) : IO Unit := do
   IO.FS.writeFile mixed "first\r\nsecond\nthird\r\n"
   let edit := call "edit" [("path", toJson "mixed.txt"), ("edits", toJson #[Json.mkObj [
     ("oldText", toJson "second"), ("newText", toJson "two\nand a half")]])]
-  let _ ← Tools.run cwd edit (pure false) (fun _ => pure ())
+  let _ ← Tools.run cwd edit (← permit edit) (pure false) (fun _ => pure ())
   check "edit preserves mixed line endings" ((← IO.FS.readFile mixed) == "first\r\ntwo\nand a half\nthird\r\n")
   let bash := call "bash" [("command", toJson "printf ready; sleep 3"), ("timeout", toJson (0.2 : Float))]
   let began ← IO.monoMsNow
   let gotOutputAt ← IO.mkRef 0
-  let (output, failed) ← Tools.run cwd bash (pure false) (fun _ => do gotOutputAt.set (← IO.monoMsNow))
+  let (output, failed) ← Tools.run cwd bash (← permit bash) (pure false) (fun _ => do gotOutputAt.set (← IO.monoMsNow))
   check "bash timeout terminates process group quickly" ((← IO.monoMsNow) - began < 1500)
   check "bash emits data before timeout" ((← gotOutputAt.get) > 0 && (← gotOutputAt.get) - began < 200)
   check "bash timeout text" (failed && ContentBlock.texts output == "ready\n\nCommand timed out after 0.2 seconds")
   let abort := call "bash" [("command", toJson "printf ready; sleep 3")]
   let cancelled ← IO.mkRef false
-  let (output, failed) ← Tools.run cwd abort cancelled.get (fun _ => cancelled.set true)
+  let (output, failed) ← Tools.run cwd abort (← permit abort) cancelled.get (fun _ => cancelled.set true)
   check "bash abort text" (failed && ContentBlock.texts output == "ready\n\nCommand aborted")
   IO.println "Tool write, read ranges and caps, mixed-EOL edit, live bash output, truncation, timeout, and abort passed"
+
+/-- A guard that throws blocks the call, and an abort during a guard stops it, as in Pi. -/
+private def testGuards (cwd : FilePath) : IO Unit := do
+  let ran ← IO.mkRef false
+  let hooked ← IO.mkRef false
+  let cancelled ← IO.mkRef false
+  let results ← IO.mkRef (#[] : Array ToolResultMessage)
+  let guarded := call "fixture_guarded" []
+  let tool : Extension.Tool := {
+    declaration := {
+      name := "fixture_guarded"
+      description := "Record that the tool ran"
+      parameters := Json.mkObj [("type", toJson "object")] }
+    run := fun _ _ _ _ _ _ _ => do
+      ran.set true
+      pure (Tools.text "guarded tool ran", false) }
+  let runWith (guard : ToolCall → IO (Option String)) : IO (Array ToolResultMessage) := do
+    ran.set false
+    hooked.set false
+    cancelled.set false
+    results.set #[]
+    let provider : Provider := {
+      stream := fun _ _ _ => throw (IO.userError "Expected conversation context")
+      streamContext := some fun request emit _ => do
+        let first := !request.messages.any fun | .toolResult _ => true | _ => false
+        emit (.done {
+          content := if first then #[.toolCall guarded] else Tools.text "done"
+          api := "fixture", provider := "fixture", model := "fixture", timestamp := ← nowMs
+          stopReason := if first then .toolUse else .stop }) }
+    let extension : Extension := {
+      name := "guard fixture"
+      tools := #[tool]
+      toolCall := guard
+      toolResult := fun _ _ => do
+        hooked.set true
+        pure none }
+    discard <| Agent.run {
+      provider, cwd
+      extensions := #[extension]
+      cancelled := cancelled.get
+      request := { model := "fixture", systemPrompt := "fixture", messages := #[], tools := #[] } }
+      (← Agent.Queues.create) "start" fun
+        | .toolExecutionEnd _ result => results.modify (·.push result)
+        | _ => pure ()
+    results.get
+  let blocked ← runWith fun _ => throw (IO.userError "guard fixture error")
+  check "throwing guard blocks the tool" (!(← ran.get) && blocked.size == 1 &&
+    blocked.all (·.isError) && blocked.all fun result =>
+      ContentBlock.texts result.content == "Extension guard fixture tool_call failed: guard fixture error")
+  check "blocked call skips tool_result hooks" (!(← hooked.get))
+  let aborted ← runWith fun _ => do
+    cancelled.set true
+    pure none
+  check "abort during a guard stops the tool" (!(← ran.get) && aborted.size == 1 &&
+    aborted.all (·.isError) && aborted.all (ContentBlock.texts ·.content == "Operation aborted"))
+  check "abort after the guards still runs tool_result hooks" (← hooked.get)
+  -- A permit names its call, so a runner refuses a permitted call of another tool.
+  let target := cwd / "permit-for-read.txt"
+  let readCall := call "read" [("path", toJson target.toString), ("content", toJson "x")]
+  let readPermit ← permit readCall
+  let wrote ← try
+      discard <| Tools.write cwd readCall readPermit (pure false)
+      pure true
+    catch _ => pure false
+  check "write refuses a permit for a read call" (!wrote && !(← target.pathExists))
+  ran.set false
+  let invoked ← try
+      discard <| tool.invoke cwd readCall readPermit (pure false) (fun _ => pure ()) none none
+      pure true
+    catch _ => pure false
+  check "an extension tool refuses a permit for another tool's call" (!invoked && !(← ran.get))
+  IO.println "Throwing guard, abort during a guard, and permits for another tool passed"
 
 private def testSession : IO Unit := do
   let fixture ← Session.load "tests/fixtures/session-v3.jsonl"
@@ -223,7 +303,7 @@ private def editConflict (cwd : FilePath) : IO Unit := do
           IO.FS.writeFile path concurrent
         changed.set result.isOk
       return false
-    let error ← ioError (Tools.edit cwd edit cancelled)
+    let error ← ioError (Tools.edit cwd edit (← permit edit) cancelled)
     check "S2 edit detects content and inode changes" (error.contains "File changed" && (← changed.get) &&
       (← IO.FS.readFile path) == concurrent)
   IO.println "S2 edit conflict regression passed"
@@ -252,7 +332,7 @@ private def extensionFixture : Extension := {
       name := "fixture_echo"
       description := "Echo from the extension"
       parameters := Json.mkObj [("type", toJson "object")] }
-    run := fun _ _ _ _ _ _ => pure (Tools.text "extension tool ran", false) }]
+    run := fun _ _ _ _ _ _ _ => pure (Tools.text "extension tool ran", false) }]
   commands := #[{
     name := "example", description := "Show a message or submit a fixture prompt"
     run := fun args ctx => do
@@ -318,9 +398,8 @@ def main : List String → IO Unit
       check "S21 failed writes release their descriptor" (error.contains "File too large")
     FileIO.writeInPlace path "closed".toUTF8 none
   | ["tool", cwd, name, args] => do
-    let (output, failed) ← Tools.run ⟨cwd⟩
-      { id := "data-safety", name, arguments := ← IO.ofExcept (Compat.Json.parse args) }
-      (pure false) (fun _ => pure ())
+    let call : ToolCall := { id := "data-safety", name, arguments := ← IO.ofExcept (Compat.Json.parse args) }
+    let (output, failed) ← Tools.run ⟨cwd⟩ call (← permit call) (pure false) (fun _ => pure ())
     if failed then throw (IO.userError (ContentBlock.texts output))
     IO.println (ContentBlock.texts output)
   | ["append-safety", path, count] => do
@@ -338,6 +417,7 @@ def main : List String → IO Unit
     IO.FS.withTempDir fun dir => do
       testAgent dir
       testTools dir
+      testGuards dir
       editConflict dir
       sessionSafety dir
   | _ => throw (IO.userError "Unknown agent test mode")

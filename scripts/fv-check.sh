@@ -42,6 +42,7 @@ LeanPi/Tools/Bash.lean
 # audit over elaborated terms that runs when LeanPi.lean is built.
 WITNESSES='
 AuditCanary
+Permit
 '
 
 # Files that may write a witness constructor without counting (the audit
@@ -56,6 +57,7 @@ LeanPi/Verified.lean
 # LeanPi/ and Main.lean. Files under tests/ are not scanned.
 CALL_SITE_LIMITS='
 executeBash: LeanPi/Tools/Bash.lean LeanPi/Rpc.lean
+authorizeCall: LeanPi/Guard.lean LeanPi/Agent.lean
 '
 
 # Number of lines per file that contain the string literal ".pi" or

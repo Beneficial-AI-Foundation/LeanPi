@@ -136,9 +136,10 @@ def executeBash (cwd : System.FilePath) (command : String) (cancelled : BaseIO B
   if ← cancelled then return { output := "", cancelled := true }
   return (← runBash cwd command none cancelled update shellPath shellCommandPrefix).1
 
-def bash (cwd : System.FilePath) (call : ToolCall) (cancelled : BaseIO Bool)
+def bash (cwd : System.FilePath) (call : ToolCall) (_ : Guard.Permit call) (cancelled : BaseIO Bool)
     (update : String → IO Unit) (shellPath shellCommandPrefix : Option String := none) :
     IO (Array ContentBlock × Bool) := do
+  requireTool call "bash"
   let command ← argument (α := String) call "command"
   let timeout ← optionalArgument (α := JsonNumber) call "timeout"
   let (result, status) ← runBash cwd command timeout cancelled update shellPath shellCommandPrefix
