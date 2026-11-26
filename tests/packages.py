@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import runpy
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -48,8 +49,13 @@ def run_tests():
 
         (agent / "settings.json").write_text('{"theme":"dark"}')
         assert pi("list") == "No packages installed.\n"
-        for args in [("update",), ("update", "--models")]:
+        for args in [("update", "--models"), ("update", "--all")]:
             assert "LeanPi does not support" in pi(*args, failed=True)
+        # --update runs scripts/update.sh only from a binary inside a LeanPi checkout.
+        lone = root / "lone" / "leanpi"
+        lone.parent.mkdir()
+        shutil.copy2(BIN, lone)
+        assert "Cannot update" in run(str(lone), "--update", failed=True)
 
         for directory in ("skills/demo", "prompts", "themes", "extensions/nested"):
             (fixture / directory).mkdir(parents=True)
@@ -156,9 +162,9 @@ def run_tests():
         assert (root / "outside" / "canary").exists() and setting.read_bytes() == old_config
         installed.unlink()
         warning = pi("-p", "--no-session", "no package startup install", failed=True)
-        assert "leanpi install <source> or leanpi update --extensions" in warning, warning
+        assert "leanpi install <source> or leanpi update-packages" in warning, warning
         assert not installed.exists()
-        assert "Updated 1 package" in pi("update", "--extensions")
+        assert "Updated 1 package" in pi("update-packages")
         assert installed.is_dir()
         pi("uninstall", git, "-l")
 

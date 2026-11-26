@@ -35,7 +35,8 @@ Then type `leanpi` in any directory to start the TUI (with an API key, `leanpi -
 
 ## Update and uninstall
 
-- Update: `cd ~/LeanPi && git pull && lake build`. The link in `~/.local/bin` then runs the new build.
+- Update: `leanpi --update` (or `leanpi update`). It runs `scripts/update.sh` in the checkout the binary was built from: `git pull --ff-only`, then `lake build`. The link in `~/.local/bin` then runs the new build. A build from before this command existed needs `cd ~/LeanPi && git pull && lake build` once.
+- Update Pi packages: `leanpi update-packages` updates every installed package, `leanpi update-packages <source>` one. Pi's `leanpi update --extensions` still works.
 - Try an unmerged branch: `git switch <branch> && lake build`. Switch back to `main` and rebuild to return.
 - Uninstall: `rm ~/.local/bin/leanpi`, then delete the checkout if you like.
 
