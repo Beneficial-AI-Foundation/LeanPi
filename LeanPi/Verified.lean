@@ -77,7 +77,7 @@ Hint: Adding the command `deriving instance Nonempty for LeanPi.Settings.Project
 /-- error: Invalid `⟨...⟩` notation: Constructor for `LeanPi.Auth.CheckedSplice` is marked as private -/
 #guard_msgs in example (locked provider : String) (value : Option Lean.Json)
     (c : Auth.CheckedSplice locked provider value) : Auth.CheckedSplice locked provider value :=
-  ⟨c.text, c.ascii, c.valid, c.frame⟩
+  ⟨c.text, c.ascii, c.valid, c.lockedValid, c.frame, c.outside⟩
 
 /--
 error: failed to synthesize instance of type class

@@ -33,6 +33,7 @@ private def authFixtures : IO Unit := do
     throw (IO.userError "The auth.json fixtures need a temporary agent dir")
   let dir : System.FilePath := ⟨dir⟩
   let path := dir / "auth.json"
+  if ← path.pathExists then throw (IO.userError "The auth.json fixtures need an agent dir without auth.json")
   let noRefresh : Auth.OAuthCredentials → IO Unit → IO Auth.OAuthCredentials := fun _ _ =>
     throw (IO.userError "Test failed: refreshed a fresh credential")
 

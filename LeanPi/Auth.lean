@@ -143,19 +143,37 @@ private def editEntry (content provider : String) : IO (Option Json → String) 
   let .ok edit := Parser.run locate content | throw (IO.userError "Invalid auth.json")
   return edit
 
+/-- One member of a JSON object text. Offsets are UTF-8 byte offsets into the whole text, byte
+order mark included. -/
+structure RawMember where
+  /-- The key as the parser decodes it. -/
+  key : String
+  /-- The key's text, quotes included. -/
+  rawKey : String
+  /-- The value's text, without the whitespace after it. -/
+  rawValue : String
+  /-- The offset of the key's opening quote. -/
+  keyStart : Nat
+  /-- The offset just after the value's text. -/
+  valueEnd : Nat
+
+/-- The members of a JSON object text, the offset just after its `{` and the offset of its `}`. -/
+structure RawObject where
+  members : List RawMember
+  afterOpen : Nat
+  close : Nat
+
 open Std.Internal.Parsec Std.Internal.Parsec.String in
-/--
-For each member of the JSON object `text`, in order: the decoded key, the raw key text (quotes
-included) and the raw value text. `none` unless `text` is one JSON object, with an optional byte
-order mark. It reads members with the same parser steps as `editEntry`.
--/
-def rawMembers (text : String) : Option (List (String × String × String)) :=
+/-- Read a JSON object text member by member, with the same parser steps as `editEntry`. `none`
+unless `text` is one JSON object, with an optional byte order mark. -/
+def scanObject (text : String) : Option RawObject :=
   let position : Parser String.Pos.Raw := fun it => .success it it.2.offset
   let slice (start stop : String.Pos.Raw) : String := text.extract (text.pos! start) (text.pos! stop)
-  let scan : Parser (Array (String × String × String)) := do
+  let scan : Parser RawObject := do
     if (← peek!) == Char.ofNat 0xfeff then skip
     ws
     skipChar '{'
+    let afterOpen ← position
     ws
     let mut members := #[]
     if (← peek!) != '}' then
@@ -169,20 +187,25 @@ def rawMembers (text : String) : Option (List (String × String × String)) :=
         ws
         let valueStart ← position
         discard Compat.Json.Parser.anyCore
-        let valueEnd ← position
         -- `anyCore` also reads the whitespace after the value, which no JSON value ends with.
-        members := members.push
-          (key, slice keyStart keyEnd, (slice valueStart valueEnd).trimAsciiEnd.toString)
+        let rawValue := (slice valueStart (← position)).trimAsciiEnd.toString
+        members := members.push {
+          key := key, rawKey := slice keyStart keyEnd, rawValue := rawValue
+          keyStart := keyStart.byteIdx, valueEnd := valueStart.byteIdx + rawValue.utf8ByteSize }
         if (← peek!) != ',' then break
         skip
         ws
+    let close ← position
     skipChar '}'
     ws
     eof
-    return members
-  match Parser.run scan text with
-  | .ok members => some members.toList
-  | .error _ => none
+    return { members := members.toList, afterOpen := afterOpen.byteIdx, close := close.byteIdx }
+  (Parser.run scan text).toOption
+
+/-- For each member of the JSON object `text`, in order: the decoded key, the raw key text (quotes
+included) and the raw value text. `none` unless `text` is one JSON object (see `scanObject`). -/
+def rawMembers (text : String) : Option (List (String × String × String)) :=
+  (scanObject text).map fun object => object.members.map fun m => (m.key, m.rawKey, m.rawValue)
 
 /-- The raw key and raw value text of the first member whose decoded key is `key`. -/
 def rawLookup (members : List (String × String × String)) (key : String) :
@@ -209,7 +232,68 @@ theorem siblings_of_check {a b : List (String × String × String)} {provider : 
     rw [rawLookup_of_not_mem hm.1, rawLookup_of_not_mem hm.2]
 
 /--
-A text that may replace `locked`, the auth.json text read under the lock. It parses as an object,
+The bytes of the target entry together with the comma and whitespace next to it: from the end of
+the previous member's value (or just after `{`) to the start of the next member's key (or `}`).
+`none` if no member has the key `provider`.
+-/
+def targetZone (object : RawObject) (provider : String) : Option (Nat × Nat) := do
+  let members := object.members
+  let k ← members.findIdx? (·.key == provider)
+  let start := if k = 0 then object.afterOpen else
+    (members[k - 1]?.map (·.valueEnd)).getD object.afterOpen
+  let stop := (members[k + 1]?.map (·.keyStart)).getD object.close
+  return (start, stop)
+
+/-- The length of the longest common prefix of `a` and `b`, counted from `i`. -/
+private def commonPrefix (a b : ByteArray) (i : Nat := 0) : Nat :=
+  if h : i < a.size ∧ i < b.size then
+    if a[i]'h.1 == b[i]'h.2 then commonPrefix a b (i + 1) else i
+  else i
+termination_by a.size - i
+
+/-- The length of the longest common suffix of `a` and `b`, counted from `n`. -/
+private def commonSuffix (a b : ByteArray) (n : Nat := 0) : Nat :=
+  if h : n < a.size ∧ n < b.size then
+    if a[a.size - 1 - n]'(by omega) == b[b.size - 1 - n]'(by omega) then
+      commonSuffix a b (n + 1)
+    else n
+  else n
+termination_by a.size - n
+
+/-- Whether the longer of two texts is the shorter one, of length `kept`, with `gap` bytes
+inserted at an offset `a` with `start ≤ a` and `a + gap ≤ stop`. `pre` and `suf` are the lengths
+of the texts' longest common prefix and suffix; the smallest possible `a` decides it. -/
+private def gapFits (start stop gap pre suf kept : Nat) : Bool :=
+  let a := max start (kept - suf)
+  a ≤ pre && a + gap ≤ stop
+
+/--
+Whether `text` differs from `locked` only inside the target entry and the comma and whitespace
+next to it (`targetZone`), comparing UTF-8 bytes, byte order mark included. With the target in
+both texts, the bytes before the two zones are identical and so are the bytes after them. With the
+target only in `locked`, `text` is `locked` with one range inside its zone deleted; with the target
+only in `text`, `text` is `locked` with one range inserted inside the new zone. With the target in
+neither, the texts are identical. Both must be one JSON object.
+-/
+def outsideTarget (locked provider text : String) : Bool :=
+  match scanObject locked, scanObject text with
+  | some lockedObject, some textObject =>
+    let l := locked.toUTF8
+    let t := text.toUTF8
+    let pre := commonPrefix l t
+    let suf := commonSuffix l t
+    match targetZone lockedObject provider, targetZone textObject provider with
+    | some (ls, le), some (ts, te) =>
+      ls == ts && l.size - le == t.size - te && ls ≤ pre && l.size - le ≤ suf
+    | some (ls, le), none => t.size ≤ l.size && gapFits ls le (l.size - t.size) pre suf t.size
+    | none, some (ts, te) => l.size ≤ t.size && gapFits ts te (t.size - l.size) pre suf l.size
+    | none, none => locked == text
+  | _, _ => false
+
+/--
+A text that may replace `locked`, the auth.json text read under the lock. Both texts parse as one
+JSON object, so neither has duplicate keys. Every byte outside the target entry and the comma and
+whitespace next to it is identical, byte order mark included (`outsideTarget`). In the parsed view,
 every entry other than `provider` keeps its raw key and raw value text, and `provider`'s raw value
 is `value` compressed, or absent when `value` is `none`. `provider` is ASCII, so matching it by
 decoded key is exact. Only `checkSplice` makes one; the constructor audit in the root module
@@ -219,25 +303,31 @@ structure CheckedSplice (locked provider : String) (value : Option Json) where p
   text : String
   ascii : provider.all (fun (c : Char) => decide (c.toNat < 128)) = true
   valid : (parseDoc text).isOk = true
+  lockedValid : (parseDoc locked).isOk = true
   frame : ∃ a b, rawMembers locked = some a ∧ rawMembers text = some b ∧
     (∀ q, q ≠ provider → rawLookup b q = rawLookup a q) ∧
     (rawLookup b provider).map (·.2) = value.map Json.compress
+  outside : outsideTarget locked provider text = true
 
-/-- Check `text`, a candidate to replace `locked`, against the frame that `CheckedSplice` states. -/
+/-- Check `text`, a candidate to replace `locked`, against everything `CheckedSplice` states. -/
 def checkSplice (locked provider : String) (value : Option Json) (text : String) :
     Option (CheckedSplice locked provider value) :=
   if ascii : provider.all (fun (c : Char) => decide (c.toNat < 128)) = true then
     if valid : (parseDoc text).isOk = true then
-      match ha : rawMembers locked, hb : rawMembers text with
-      | some a, some b =>
-        if siblings : (a.map (·.1) ++ b.map (·.1)).all
-            (fun q => q == provider || decide (rawLookup b q = rawLookup a q)) = true then
-          if target : (rawLookup b provider).map (·.2) = value.map Json.compress then
-            some (CheckedSplice.mk text ascii valid
-              ⟨a, b, ha, hb, siblings_of_check siblings, target⟩)
-          else none
+      if lockedValid : (parseDoc locked).isOk = true then
+        if outside : outsideTarget locked provider text = true then
+          match ha : rawMembers locked, hb : rawMembers text with
+          | some a, some b =>
+            if siblings : (a.map (·.1) ++ b.map (·.1)).all
+                (fun q => q == provider || decide (rawLookup b q = rawLookup a q)) = true then
+              if target : (rawLookup b provider).map (·.2) = value.map Json.compress then
+                some (CheckedSplice.mk text ascii valid lockedValid
+                  ⟨a, b, ha, hb, siblings_of_check siblings, target⟩ outside)
+              else none
+            else none
+          | _, _ => none
         else none
-      | _, _ => none
+      else none
     else none
   else none
 
@@ -255,6 +345,16 @@ private def accepts (locked provider : String) (value : Option Json) (text : Str
 #guard !accepts "{\"a\": [1,2], \"p\": 1}" "p" (some (toJson (2 : Nat))) "{\"a\": [1, 2], \"p\": 2}"
 #guard !accepts "{\"a\": 1, \"p\": 1}" "p" (some (toJson (2 : Nat))) "{\"a\": 1, \"p\": 2, \"b\": 3}"
 #guard !accepts "{\"a\": 1, \"b\": 3, \"p\": 1}" "p" (some (toJson (2 : Nat))) "{\"a\": 1, \"p\": 2}"
+-- Every byte outside the target entry and the comma and whitespace next to it stays: whitespace
+-- inside or between siblings, their order, and the byte order mark.
+#guard !accepts "{\"s\" : -0, \"p\": 1}" "p" (some (toJson (2 : Nat))) "{\"s\":-0,\"p\":2}"
+#guard !accepts "{\"a\":1,\"b\":2,\"p\":1}" "p" (some (toJson (2 : Nat))) "{\"b\":2,\"a\":1,\"p\":2}"
+#guard !accepts "{\"a\":1, \"b\":2, \"c\":3, \"p\":1}" "p" (some (toJson (2 : Nat)))
+  "{\"a\":1,\"b\":2, \"c\":3, \"p\":2}"
+#guard !accepts "{\"a\":1,\"p\":1}" "p" (some (toJson (2 : Nat))) "\uFEFF{\"a\":1,\"p\":2}"
+#guard !accepts "\uFEFF{\"a\":1,\"p\":1}" "p" (some (toJson (2 : Nat))) "{\"a\":1,\"p\":2}"
+-- The locked text must be one valid object too, so a duplicate sibling cannot be dropped.
+#guard !accepts "{\"s\":1,\"s\":2,\"p\":1}" "p" (some (toJson (2 : Nat))) "{\"s\":1,\"p\":2}"
 -- The target must hold exactly the new value: dropped, unchanged or reformatted fails.
 #guard !accepts "{\"a\": 1, \"p\": 1}" "p" (some (toJson (2 : Nat))) "{\"a\": 1}"
 #guard !accepts "{\"a\": 1, \"p\": 1}" "p" (some (toJson (2 : Nat))) "{\"a\": 1, \"p\": 1}"
@@ -273,18 +373,31 @@ private def editChecks (locked provider : String) (value : Option Json) : IO Boo
 
 #eval show IO Unit from do
   let new := Json.mkObj [("type", "oauth"), ("refresh", "new")]
+  let expect (label locked : String) (value : Option Json) : IO Unit := do
+    unless ← editChecks locked "p" value do throw (IO.userError s!"editEntry output rejected: {label}")
   -- Setting and removing an entry, beside a sibling with a lone surrogate.
   let surrogate := "{\"s\": \"\\ud800\", \"p\": {\"type\": \"oauth\", \"refresh\": \"old\"}}"
-  unless ← editChecks surrogate "p" (some new) do throw (IO.userError "set beside a surrogate")
-  unless ← editChecks surrogate "p" none do throw (IO.userError "remove beside a surrogate")
-  -- Adding an entry, with a byte order mark and pretty printing.
-  unless ← editChecks "\uFEFF{\n  \"a\": 1\n}\n" "p" (some new) do throw (IO.userError "add")
-  unless ← editChecks "{}" "p" (some new) do throw (IO.userError "add to empty")
-  -- Removing the last entry leaves an empty object.
-  let last := "{\n  \"p\": {\"refresh\": \"old\"}\n}\n"
-  unless ← editChecks last "p" none do throw (IO.userError "remove the last entry")
-  let .ok empty := parseDoc ((← editEntry last "p") none) | throw (IO.userError "parse")
-  unless empty == Json.mkObj [] do throw (IO.userError "the last entry left a non-empty object")
+  expect "set beside a surrogate" surrogate (some new)
+  expect "remove beside a surrogate" surrogate none
+  -- Setting the first, a middle and the last entry, and removing each of them.
+  for (label, locked) in [("first", "{\"p\": 1, \"a\": 2, \"b\": 3}"),
+      ("middle", "{\"a\": 1, \"p\": 2, \"b\": 3}"), ("last", "{\"a\": 1, \"b\": 2, \"p\": 3}"),
+      ("pretty middle", "{\n  \"a\": 1,\n  \"p\": 2,\n  \"b\": 3\n}\n"),
+      ("compact middle", "{\"a\":1,\"p\":2,\"b\":3}")] do
+    expect s!"set {label}" locked (some new)
+    expect s!"remove {label}" locked none
+  -- Adding an entry: with a byte order mark and pretty printing, to empty objects, and after a
+  -- sibling followed by a newline.
+  expect "add with a byte order mark" "\uFEFF{\n  \"a\": 1\n}\n" (some new)
+  expect "add to {}" "{}" (some new)
+  expect "add to { }" "{ }" (some new)
+  expect "add to {\\n}" "{\n}" (some new)
+  expect "add after a newline" "{\"a\": 1\n}" (some new)
+  -- Removing the only entry leaves an empty object.
+  for only in ["{\"p\": 1}", "{\n  \"p\": {\"refresh\": \"old\"}\n}\n"] do
+    expect "remove the only entry" only none
+    let .ok empty := parseDoc ((← editEntry only "p") none) | throw (IO.userError "parse")
+    unless empty == Json.mkObj [] do throw (IO.userError "the only entry left a non-empty object")
 
 private def credentialAt (entries : Json) (provider : String) : IO (Option Credential) :=
   (entries.getObjVal? provider).toOption.mapM decode
