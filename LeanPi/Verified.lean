@@ -1,4 +1,5 @@
 import LeanPi.AuditCanary
+import LeanPi.Auth
 import LeanPi.Guard
 import LeanPi.PackageSource
 import LeanPi.Settings
@@ -66,5 +67,25 @@ error: failed to synthesize instance of type class
 Hint: Adding the command `deriving instance Nonempty for LeanPi.Settings.ProjectAccess` may allow Lean to derive the missing instance.
 -/
 #guard_msgs in example : Nonempty Settings.ProjectAccess := inferInstance
+
+/-- info: 'LeanPi.Auth.checkSplice' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Auth.checkSplice
+
+/-- info: 'LeanPi.Auth.siblings_of_check' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in #print axioms Auth.siblings_of_check
+
+/-- error: Invalid `⟨...⟩` notation: Constructor for `LeanPi.Auth.CheckedSplice` is marked as private -/
+#guard_msgs in example (locked provider : String) (value : Option Lean.Json)
+    (c : Auth.CheckedSplice locked provider value) : Auth.CheckedSplice locked provider value :=
+  ⟨c.text, c.ascii, c.valid, c.lockedValid, c.frame, c.outside⟩
+
+/--
+error: failed to synthesize instance of type class
+  Nonempty (Auth.CheckedSplice locked provider value)
+
+Hint: Type class instance resolution failures can be inspected with the `set_option trace.Meta.synthInstance true` command.
+-/
+#guard_msgs in example (locked provider : String) (value : Option Lean.Json) :
+    Nonempty (Auth.CheckedSplice locked provider value) := inferInstance
 
 end LeanPi.Verified

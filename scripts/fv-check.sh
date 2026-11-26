@@ -44,6 +44,7 @@ WITNESSES='
 AuditCanary
 Permit
 ProjectAccess
+CheckedSplice
 '
 
 # Files that may write a witness constructor without counting (the audit
