@@ -9,11 +9,13 @@ pairs each tool call with exactly one result:
 - a result for a call of the latest assistant message is kept, and closes that call;
 - a result that answers no open call is dropped;
 - a system message that arrives while calls are open is held, and follows their results;
-- before any other message, each call still open gets a synthetic error result;
+- before any other message, and at the end, each call still open gets a synthetic error result;
 - an assistant message that stopped with an error, an abort or a deferral is dropped, with its
   calls, since its turn did not finish.
 
-`closePending` is pure: the caller passes the time stamp of the synthetic results.
+`closePending` is pure: the caller passes the time stamp of the synthetic results. The switches
+`closeTrailing` and `keepUnmatched` select earlier or mutant behaviour for the ledger's traces;
+production passes neither. The theorems are in `LeanPi.TranscriptTheorems`.
 -/
 
 namespace LeanPi.Transcript
@@ -69,7 +71,7 @@ def Pairing.next (now : Nat) (keepUnmatched : Bool) (st : Pairing) (message : Me
 results. With `closeTrailing := false` (the behaviour before Pi parity), calls still open at the
 end stay open; with `keepUnmatched := true` (a mutant), results that answer no open call are
 kept. -/
-def closePending (now : Nat) (messages : Array Message) (closeTrailing : Bool := false)
+def closePending (now : Nat) (messages : Array Message) (closeTrailing : Bool := true)
     (keepUnmatched : Bool := false) : Array Message :=
   let st := messages.foldl (Pairing.next now keepUnmatched) {}
   if closeTrailing then st.close now else st.history ++ st.held
