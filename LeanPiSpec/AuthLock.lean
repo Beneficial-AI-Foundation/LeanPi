@@ -45,10 +45,9 @@ The actions below cite the lines they follow. The model is kept in step with the
   during HTTP, and Pi's update timer fires 15 s after the last update. Both refreshes set a 15 s
   HTTP timeout (LeanPi in `requestTokens`; Pi with `AbortSignal.timeout`,
   `DEFAULT_OAUTH_REFRESH_TIMEOUT_MS` in `@earendil-works/pi-ai`'s `dist/auth/resolve.js`), and the
-  model accepts a successful response only while the HTTP age is below 15 ticks. LeanPi's
-  deadline is approximate here: LeanPi polls, checks the deadline and then reads,
-  while here a response may arrive without a poll in the same tick, and the HTTP clock does not run
-  while LeanPi stalls inside the renewal steps of an HTTP poll.
+  model accepts a successful response only while the HTTP age is below 15 ticks, including time
+  spent renewing during a poll. LeanPi polls, checks the deadline and then reads. The model allows
+  a response without a poll in the same tick.
 - **Stalls.** In a run with `MaxPause = k`, one process may be late by at most `k` ticks in total.
 - **Retries.** A process may retry the lock any number of times while the clock does not move;
   Pi's retry limits are not modelled. `termination false` reports a state with no successor, a
@@ -98,10 +97,9 @@ lock after observing a stale lock.
    counterexamples at 9, a starting Pi removes LeanPi's lock while LeanPi releases it, or between
    LeanPi's last verify and its `rename`, and Pi's writer's entry is overwritten.
 
-   These are whole ticks, not a real-time bound. LeanPi can touch its lock on a renew
-   once 2 s have passed since the saved clock sample, so at a verify that decides to
-   touch, the lock can be over 2 s old (2 s plus up to one 100 ms poll). A stall of a little under
-   8 s after that verify is one timing that can let a starting Pi remove the lock.
+   These are whole ticks, not a real-time bound. Suppose a poll finds the lock's mtime already
+   2.1 s old after a quick previous touch. A stall of 7.95 s before the next touch lets a
+   starting Pi see an mtime older than 10 s and remove the lock.
 
    LeanPi accepts this risk (`DESIGN.md`, known parity tradeoffs). Once a starting Pi has seen a
    stale mtime, it calls `rmdir` without checking again, so a later touch or check by LeanPi cannot
@@ -295,7 +293,8 @@ procedure Advance {
   lockProbe := false
   recTick P := false
   sinceUpd P := if tpc P = TWait then min (sinceUpd P + 1) 15 else sinceUpd P
-  httpAge P := if pc P = Http then min (httpAge P + 1) 15 else httpAge P
+  httpAge P := if pc P = Http ∨ pc P = HSample ∨ pc P = HTouch ∨ pc P = HRec then
+    min (httpAge P + 1) 15 else httpAge P
   sinceSample P := min (sinceSample P + 1) 2
   polled P := false
   lostOld P := lost P

@@ -5,7 +5,7 @@ public import Veil
 /-!
 # Stall thresholds for the auth.json lock model
 
-Slow checks, built only on request with `lake build LeanPiSpecSlow`. The model is
+Slow checks, built only on request with `lake build LeanPiSpecSlow` (about 35 minutes). The model is
 `LeanPiSpec/AuthLock.lean`'s, copied verbatim, because a Veil module cannot be reopened from
 another file. A `#guard` at the end of this file fails the build if the copy differs.
 
@@ -189,7 +189,8 @@ procedure Advance {
   lockProbe := false
   recTick P := false
   sinceUpd P := if tpc P = TWait then min (sinceUpd P + 1) 15 else sinceUpd P
-  httpAge P := if pc P = Http then min (httpAge P + 1) 15 else httpAge P
+  httpAge P := if pc P = Http ∨ pc P = HSample ∨ pc P = HTouch ∨ pc P = HRec then
+    min (httpAge P + 1) 15 else httpAge P
   sinceSample P := min (sinceSample P + 1) 2
   polled P := false
   lostOld P := lost P
@@ -577,7 +578,7 @@ termination false
 -- END MODEL
 
 -- One process may stall for 8 s in total: every invariant holds.
-/-- info: ✅ No violation (explored 5657362 states) -/
+/-- info: ✅ No violation (explored 5495363 states) -/
 #guard_msgs in
 #model_check interpreted {}
   { withWriter := true, withRefresher := false, withLean := true,
@@ -604,7 +605,7 @@ termination false
     checkLeanFresh := false, checkLeanData := true, canary := 0 }
 
 -- 9 s: freshness still holds; LeanPi loses the lock in the tick it commits.
-/-- info: ✅ No violation (explored 7506619 states) -/
+/-- info: ✅ No violation (explored 7190531 states) -/
 #guard_msgs in
 #model_check interpreted {}
   { withWriter := true, withRefresher := false, withLean := true,
