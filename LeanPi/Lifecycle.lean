@@ -45,6 +45,9 @@ structure Variant where
   /-- The end of a run decides to continue in one step and drains the follow-up queue in a later
   one. -/
   separateDrain : Bool := false
+  /-- The end of any compaction clears the compaction flags, even when a later compaction has
+  started since. -/
+  staleCompactEnd : Bool := false
   /-- A failed prompt that leaves queued messages reports its settlement as aborted. -/
   failReportsQueued : Bool := false
   -- Mutants.
@@ -72,7 +75,7 @@ structure Variant where
 
 /-- The behaviour that production runs. -/
 def Variant.real : Variant :=
-  {}
+  { staleCompactEnd := true }
 
 /-- The shared run state. `α` is a queued message and `β` a bash record. -/
 structure LifecycleState (α β : Type) where private mk ::
@@ -94,11 +97,13 @@ structure LifecycleState (α β : Type) where private mk ::
   owed : Nat
   /-- An RPC abort arrived during the current run. -/
   abortRequested : Bool
+  /-- The number of compactions started, which names the latest one. -/
+  compactGen : Nat
   deriving DecidableEq, Hashable, Repr
 
 /-- The state at startup: idle, with empty queues. -/
 def LifecycleState.init : LifecycleState α β :=
-  LifecycleState.mk false false [] [] false [] false false 0 false
+  LifecycleState.mk false false [] [] false [] false false 0 false 0
 
 instance : Inhabited (LifecycleState α β) := ⟨LifecycleState.init⟩
 
@@ -140,8 +145,8 @@ inductive Event (α β : Type) where
   | emitOwed (aborted : Bool)
   /-- A compaction starts; `manual` for the RPC `compact` command. -/
   | compactBegin (manual : Bool)
-  /-- A compaction ends. -/
-  | compactEnd
+  /-- The compaction that began as number `gen` ends. -/
+  | compactEnd (gen : Nat)
   deriving DecidableEq, Repr
 
 /-- What the caller does after an event. -/
@@ -170,6 +175,8 @@ inductive Effect (α β : Type) where
   | continue (messages : List α) (drainFollowUp steering : Bool)
   /-- Emit the run's settlement. -/
   | settled (aborted : Bool)
+  /-- A compaction began as number `gen`. -/
+  | compactionBegan (gen : Nat)
   deriving DecidableEq, Repr
 
 /-- The messages one drain takes from `queue`. -/
@@ -248,7 +255,12 @@ def lifecycleStep (v : Variant) (s : LifecycleState α β) (event : Event α β)
     if s.owed > 0 then ({ s with owed := s.owed - 1 }, .settled aborted) else (s, .none)
   | .compactBegin manual =>
     if manual && s.busy && !v.compactIgnoresBusy then (s, .rejectedBusy)
-    else ({ s with compacting := true, manual := s.manual || manual }, .none)
-  | .compactEnd => ({ s with compacting := false, manual := false }, .none)
+    else
+      ({ s with compacting := true, manual := s.manual || manual, compactGen := s.compactGen + 1 },
+        .compactionBegan (s.compactGen + 1))
+  | .compactEnd gen =>
+    if v.staleCompactEnd || gen == s.compactGen then
+      ({ s with compacting := false, manual := false }, .none)
+    else (s, .none)
 
 end LeanPi.Lifecycle

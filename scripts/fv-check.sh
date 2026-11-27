@@ -88,6 +88,8 @@ SPEC_FORBIDDEN_TEXT='veil.smt.trust true|Trusting SMT solver'
 LEDGER=FV-LEDGER.md
 DECISIONS=FV-DECISIONS.md
 LEDGER_STAGES='A'
+# The rows the ledger must have, so that no row is dropped or added unnoticed.
+LEDGER_ROWS='L1 L2 L3 L4 L5 L6 L7 L8 L9 R1 R2 R3 R4 R5 R6 R7 R8 T1 T2 T3 T4 K1 K2 K3 K4 K5 K6 K7'
 
 # Spans of this repository that a model follows by hand: "file first last checksum size", where
 # the last two fields are the output of: sed -n 'FIRST,LASTp' FILE | cksum
@@ -96,17 +98,19 @@ CITED_SPANS='
 LeanPi/Agent.lean 201 263 3315328536 3067
 LeanPi/Rpc.lean 35 39 533986317 182
 LeanPi/Rpc.lean 52 72 1644977498 755
-LeanPi/Rpc.lean 106 136 3388767321 1572
-LeanPi/Rpc.lean 272 305 772111161 1625
-LeanPi/RpcSession.lean 71 75 206818516 254
-LeanPi/RpcSession.lean 77 81 2088492989 270
+LeanPi/Rpc.lean 106 135 664428216 1551
+LeanPi/Rpc.lean 200 202 52708475 94
+LeanPi/Rpc.lean 272 304 3522143190 1612
+LeanPi/RpcSession.lean 71 81 1387862223 525
 LeanPi/RpcSession.lean 90 101 2762640345 509
 LeanPi/RpcSession.lean 131 134 1393513485 122
-LeanPi/RpcSession.lean 212 251 292866190 2428
-LeanPi/RpcSession.lean 263 354 2972399964 5343
-LeanPi/Interactive.lean 295 303 871407908 517
+LeanPi/RpcSession.lean 174 186 4161302763 451
+LeanPi/RpcSession.lean 212 253 1398650540 2520
+LeanPi/RpcSession.lean 265 356 2972399964 5343
+LeanPi/Interactive.lean 295 301 3259942911 393
+LeanPi/Interactive.lean 303 307 521786498 410
 LeanPi/Interactive.lean 471 480 1531324133 621
-LeanPi/Interactive.lean 490 494 1155106245 146
+LeanPi/Interactive.lean 490 495 1640833879 218
 LeanPi/Interactive.lean 512 517 834928993 360
 LeanPi/Interactive.lean 518 528 292325160 694
 '
@@ -497,9 +501,20 @@ check_ledger() {
   if [ -z "$lg_rows" ]; then
     fail "$LEDGER has no rows"
   fi
-  lg_dups=$(printf '%s\n' "$lg_rows" | cut -d'|' -f2 | tr -d ' ' | LC_ALL=C sort | uniq -d)
+  lg_ids=$(printf '%s\n' "$lg_rows" | cut -d'|' -f2 | tr -d ' ')
+  lg_dups=$(printf '%s\n' "$lg_ids" | LC_ALL=C sort | uniq -d)
   for lg_dup in $lg_dups; do
     fail "$LEDGER lists row $lg_dup more than once"
+  done
+  for lg_want in $LEDGER_ROWS; do
+    if ! printf '%s\n' "$lg_ids" | grep -q -x -F -e "$lg_want"; then
+      fail "$LEDGER has no row $lg_want (LEDGER_ROWS in scripts/fv-check.sh)"
+    fi
+  done
+  for lg_have in $lg_ids; do
+    if ! in_list "$lg_have" $LEDGER_ROWS; then
+      fail "$LEDGER row $lg_have is not in LEDGER_ROWS (scripts/fv-check.sh)"
+    fi
   done
   while IFS= read -r lg_row; do
     if [ -z "$lg_row" ]; then
@@ -525,7 +540,13 @@ check_ledger() {
     fi
     lg_kind=$(printf '%s' "$lg_verdict" | sed -E 's/^[[:space:]]*([a-z]+).*/\1/')
     case $lg_kind in
-      theorem) check_tag "$lg_id" verdict axioms >/dev/null ;;
+      theorem)
+        lg_text=$(check_tag "$lg_id" verdict axioms)
+        for lg_thm in $(printf '%s' "$lg_verdict" | grep -o -E '`[A-Za-z][A-Za-z0-9_.]*`' | tr -d '`'); do
+          if ! printf '%s\n' "$lg_text" | grep -q -F -e "#print axioms $lg_thm"; then
+            fail "$LEDGER row $lg_id names theorem $lg_thm, but no '$lg_id verdict' tag pins its axioms"
+          fi
+        done ;;
       checker)
         check_tag "$lg_id" verdict checker >/dev/null
         for lg_word in instance constraints states fingerprint; do

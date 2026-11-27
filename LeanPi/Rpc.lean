@@ -273,7 +273,7 @@ private def handle (rt : Runtime) (jobs : Jobs) (cmd : Command) : IO (Option Jso
     let focus := (← cmd.readOptional "customInstructions").getD ""
     jobs.stop rt
     rt.cancelled.set false
-    if let .rejectedBusy ← rt.queues.apply (.compactBegin true) then
+    let .compactionBegan gen ← rt.queues.apply (.compactBegin true) |
       throw (IO.userError "Agent is already processing.")
     let task ← IO.asTask (prio := .dedicated) do
       try
@@ -281,7 +281,7 @@ private def handle (rt : Runtime) (jobs : Jobs) (cmd : Command) : IO (Option Jso
         cmd.respond rt result
       catch error =>
         cmd.respond rt (error := some error.toString)
-      finally discard (rt.queues.apply .compactEnd)
+      finally discard (rt.queues.apply (.compactEnd gen))
     jobs.active.set (some task)
     return none
   | "bash" =>

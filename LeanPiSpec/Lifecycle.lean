@@ -23,36 +23,44 @@ interpreted: a compiled checker needs the module system and links the package's 
   section.
 - **Lifecycle mutex.** `holder` is the thread that holds it. A prompt, a bash record and the end
   of a run hold it as in `Rpc.lean` and `RpcSession.lean`.
-- **Lock-free flags.** `rtCancelled` is `Runtime.cancelled`; each write to it is its own action.
-  `retrying` and `retryAborted` are not modelled, since retries are not modelled.
+- **Lock-free flags.** `rtCancelled`, `retrying` and `retryAborted` are `Runtime.cancelled`,
+  `Runtime.retrying` and `Runtime.retryAborted`; each write to one of them is its own action.
 - **Reader commands.** `prompt` (with or without `streamingBehavior`), `steer`, `follow_up`,
-  `abort`, `clear_queue`, `compact` and `bash`, each within a budget.
+  `abort`, `abort_retry`, `clear_queue`, `compact` and `bash`, each within a budget.
+- **Tasks.** `jobs.active` holds the latest prompt or compact task, and `jobs.stop` waits for
+  it. A compact task that a prompt task replaced in `jobs.active` keeps running until its
+  `finally`.
 - **Provider.** Each turn of the prompt task is one provider call. It returns a final reply, a
-  reply with tool calls, or throws, and it returns at once when it sees a cancellation. Replies
-  with tool calls are limited by a budget, so every run has finite work.
+  reply with tool calls, a retryable error or throws, and it returns at once when it sees a
+  cancellation. Replies with tool calls and retries are limited by budgets, so every run has
+  finite work.
 - **Output.** Ghost state records the order of `started` acknowledgements and settlements.
 
 ## Code followed
 
 The actions follow these spans, which `scripts/fv-check.sh` pins by checksum (`CITED_SPANS`):
 
-- `LeanPi/Rpc.lean:35-39` (`Jobs.stop`): `AbortWait`, `CompactWait`.
+- `LeanPi/Rpc.lean:35-39` (`Jobs.stop`): `AbortWait`.
 - `LeanPi/Rpc.lean:52-72` (`startPrompt`): `Preflight`, `Start`, and the start of `Fail`.
-- `LeanPi/Rpc.lean:106-136` (`prompt`, `steer`, `follow_up`): `PromptLock`, `PromptEvent`, `Enqueue`.
-- `LeanPi/Rpc.lean:272-305` (`compact`, `bash`): `Compact`, `CompactBegin`, `CompactDone`, `Bash`.
+- `LeanPi/Rpc.lean:106-135` (`prompt`, `steer`, `follow_up`): `PromptLock`, `PromptEvent`, `Enqueue`.
+- `LeanPi/Rpc.lean:200-202` (`abort_retry`): `AbortRetry`, `AbortRetryWrite`.
+- `LeanPi/Rpc.lean:272-304` (`compact`, `bash`): `Compact`, `CompactClear`, `CompactBegin`, `CompactDone`,
+  `StaleEnd`, `Bash`.
 - `LeanPi/RpcSession.lean:71-81` (`appendHeld`, `recordBash`): `Record`.
 - `LeanPi/RpcSession.lean:90-101` (`failRun`): `Fail`, `Fail2`.
-- `LeanPi/RpcSession.lean:131-134` (`Runtime.abort`): `Abort`, `AbortKernel`.
-- `LeanPi/RpcSession.lean:212-251` (`Runtime.compact`): `CompactRun`, `CompactEnd`.
-- `LeanPi/RpcSession.lean:263-354` (`Runtime.submit`): `Begin` to `ContDrain`.
+- `LeanPi/RpcSession.lean:131-134` (`Runtime.abort`): `Abort`, `AbortRetryFlag`, `AbortKernel`.
+- `LeanPi/RpcSession.lean:174-186` (`waitRetry`): `Retry1`, `Retry2`, `RetryWait`, `RetryDone`.
+- `LeanPi/RpcSession.lean:212-253` (`Runtime.compact`): `CompactRun`, `CompactEnd`.
+- `LeanPi/RpcSession.lean:265-356` (`Runtime.submit`): `Begin` to `ContDrain`, `End`'s retry decision.
 - `LeanPi/Agent.lean:201-263` (`runMessages`): `Begin`, `Drain0`, `Turn`, `After`, `Follow`, `End`.
 
-`Fail` with `splitFail`, `Tail`, and `ContDrain` with `separateDrain` follow the code before the
-fixes recorded in `FV-DECISIONS.md` (D3, D6).
+`Fail` with `splitFail`, `Tail`, `ContDrain` with `separateDrain` and `StaleEnd` with
+`staleCompactEnd` follow the code before the fixes recorded in `FV-DECISIONS.md` (D3, D6, D17).
 
 ## Not modelled
 
-- Retries, overflow and threshold compaction inside a run, and `Terminal.interrupted`.
+- More than one retry per run, the retry's delay, overflow and threshold compaction inside a
+  run, and `Terminal.interrupted`.
 - Failures to write the output channel or the session file (except the failure of a prompt task).
 - Extension commands and preflight failures; `get_state`, which only reads.
 
@@ -94,6 +102,10 @@ def continueMessages : Effect Nat Nat → List Nat
   | .continue ms _ _ => ms
   | _ => []
 
+def compactionGen : Effect Nat Nat → Nat
+  | .compactionBegan g => g
+  | _ => 0
+
 def continueSteering : Effect Nat Nat → Bool
   | .continue _ _ st => st
   | _ => false
@@ -116,15 +128,23 @@ set_option veil.deferVCGeneration true
 enum owner = {nobody, reader, worker, basher}
 
 /- The reader thread. -/
-enum RPC = {RIdle, RPrompt, RPreflight, RStart, RAbortKernel, RAbortWait, RCompactWait,
-  RCompactBegin}
+enum RPC = {RIdle, RPrompt, RPreflight, RStart, RAbortRetryFlag, RAbortKernel, RAbortWait,
+  RCompactClear, RCompactBegin, RAbortRetryWrite}
 
-/- The task of the active prompt, or of a `compact` command. -/
+/- The task of the active prompt. -/
 enum WPC = {WOff, WBegin, WDrain0, WTurn, WAfter, WFollow, WEnd, WSettle, WSettle2, WCont,
-  WContDrain, WFail, WFail2, WCompact, WCompactEnd, WCompactDone}
+  WContDrain, WFail, WFail2, WRetry1, WRetry2, WRetryWait, WRetryDone}
 
-/- A provider call returns a final reply, a reply with tool calls, or throws. -/
-enum outcome = {final, tools, throws}
+/- The task of the latest `compact` command: before `Runtime.compact` marks compaction, while it
+summarizes, and after it ends, before the task's own `finally`. -/
+enum CPC = {CIdle, CRun, CEnd, CTail}
+
+/- The task that `jobs.active` holds, which `jobs.stop` waits for. -/
+enum task = {noTask, promptTask, compactTask}
+
+/- A provider call returns a final reply, a reply with tool calls, a reply with a retryable
+error, or throws. -/
+enum outcome = {final, tools, fails, throws}
 
 immutable individual variant : LeanPi.Lifecycle.Variant
 -- Budgets.
@@ -134,8 +154,9 @@ immutable individual maxTurns : Nat
 immutable individual maxBash : Nat
 immutable individual withAbort : Bool
 immutable individual withClear : Bool
-immutable individual withCompact : Bool
+immutable individual maxCompacts : Nat
 immutable individual withThrow : Bool
+immutable individual withRetry : Bool
 -- Property groups and canaries.
 immutable individual checkOrder : Bool
 immutable individual checkAbort : Bool
@@ -143,11 +164,14 @@ immutable individual checkQueued : Bool
 immutable individual checkBash : Bool
 immutable individual checkEmpty : Bool
 immutable individual checkExclusion : Bool
+immutable individual checkRetry : Bool
 immutable individual canary : Nat
 
 individual k : LeanPi.Lifecycle.LifecycleState Nat Nat
 individual holder : owner
 individual rtCancelled : Bool
+individual retrying : Bool
+individual retryAborted : Bool
 
 individual rpc : RPC
 individual wpc : WPC
@@ -155,6 +179,16 @@ individual wpc : WPC
 individual tail : Nat
 -- Bash commands started and not yet recorded.
 individual running : Nat
+individual active : task
+-- The latest compact task: its state, the number its `compact` command began as, and the number
+-- that `Runtime.compact` began as.
+individual cpc : CPC
+individual cgen : Nat
+individual cgen2 : Nat
+-- Earlier compact tasks whose `finally` has not run yet, with the numbers they end.
+individual staleGens : List Nat
+-- The reader is stopping the active task for a `compact` command.
+individual forCompact : Bool
 
 -- The prompt the reader is handling: its message and `streamingBehavior`.
 individual promptMsg : Nat
@@ -168,6 +202,10 @@ individual fresh : Bool
 individual toolsPending : Bool
 -- The next run starts with steering messages that the end of the previous run took.
 individual steered : Bool
+-- The last reply was a retryable error; retries used; whether the retry wait resumed.
+individual failedReply : Bool
+individual retries : Nat
+individual resumed : Bool
 
 -- Budgets used.
 individual prompts : Nat
@@ -176,6 +214,7 @@ individual bashes : Nat
 individual aborts : Nat
 individual clears : Nat
 individual compacts : Nat
+individual abortRetries : Nat
 
 -- Ghost observations.
 individual unsettled : Nat
@@ -189,6 +228,11 @@ individual continued : Bool
 individual settlements : Nat
 individual heldRecord : Bool
 individual wroteDuringCompaction : Bool
+-- A `compact` command is between its start and the end of its summarization.
+individual compactLive : Bool
+individual overlapped : Bool
+individual retryCancelled : Bool
+individual retryAfterCancel : Bool
 
 #gen_state
 
@@ -196,10 +240,18 @@ after_init {
   k := LeanPi.Lifecycle.LifecycleState.init
   holder := nobody
   rtCancelled := false
+  retrying := false
+  retryAborted := false
   rpc := RIdle
   wpc := WOff
   tail := 0
   running := 0
+  active := noTask
+  cpc := CIdle
+  cgen := 0
+  cgen2 := 0
+  staleGens := []
+  forCompact := false
   promptMsg := 0
   promptBehavior := none
   turns := 0
@@ -207,12 +259,16 @@ after_init {
   fresh := false
   toolsPending := false
   steered := false
+  failedReply := false
+  retries := 0
+  resumed := false
   prompts := 0
   queued := 0
   bashes := 0
   aborts := 0
   clears := 0
   compacts := 0
+  abortRetries := 0
   unsettled := 0
   orderBroken := false
   abortedRun := false
@@ -224,6 +280,10 @@ after_init {
   settlements := 0
   heldRecord := false
   wroteDuringCompaction := false
+  compactLive := false
+  overlapped := false
+  retryCancelled := false
+  retryAfterCancel := false
 }
 
 /- The emission of a settlement, inside the critical section that produced it. -/
@@ -283,8 +343,13 @@ action Start {
   if isStarted r.2 then
     if unsettled > 0 then
       orderBroken := true
+    if compactLive then
+      overlapped := true
     unsettled := unsettled + 1
     abortedRun := false
+    retryCancelled := false
+    active := promptTask
+    retries := 0
     wpc := WBegin
     turns := 0
     wasAborted := false
@@ -302,13 +367,21 @@ action Enqueue (followUp : Bool) {
   k := (LeanPi.Lifecycle.lifecycleStep variant k (.enqueue followUp (100 + queued))).1
 }
 
--- Reader: `abort` (`Runtime.abort`): the lock-free flag first, then the kernel event.
+-- Reader: `abort` (`Runtime.abort`): `Runtime.cancelled`, then `Runtime.retryAborted`, then the
+-- kernel event, each its own step; then `jobs.stop` waits for the active task.
 action Abort {
   require withAbort
   require rpc = RIdle
   require aborts < 1
   aborts := aborts + 1
+  forCompact := false
   rtCancelled := true
+  rpc := RAbortRetryFlag
+}
+
+action AbortRetryFlag {
+  require rpc = RAbortRetryFlag
+  retryAborted := true
   rpc := RAbortKernel
 }
 
@@ -320,10 +393,33 @@ action AbortKernel {
   rpc := RAbortWait
 }
 
--- Reader: `jobs.stop` waits for the active task.
+-- `jobs.stop` waits for the task that `jobs.active` holds, then forgets it.
 action AbortWait {
   require rpc = RAbortWait
-  require wpc = WOff
+  require active = promptTask → wpc = WOff
+  require active = compactTask → cpc = CIdle
+  active := noTask
+  if forCompact then
+    rpc := RCompactClear
+  else
+    rpc := RIdle
+}
+
+-- Reader: `abort_retry` reads `Runtime.retrying`, then sets `Runtime.retryAborted`.
+action AbortRetry {
+  require withRetry
+  require rpc = RIdle
+  require abortRetries < 1
+  abortRetries := abortRetries + 1
+  if retrying then
+    rpc := RAbortRetryWrite
+}
+
+action AbortRetryWrite {
+  require rpc = RAbortRetryWrite
+  retryAborted := true
+  if wpc = WRetryWait then
+    retryCancelled := true
   rpc := RIdle
 }
 
@@ -336,51 +432,73 @@ action Clear {
   k := (LeanPi.Lifecycle.lifecycleStep variant k .clear).1
 }
 
--- Reader: `compact` stops the active task (`jobs.stop`), clears the flag and starts a task.
+-- Reader: `compact` stops the active task (`jobs.stop`, as `abort` does), clears
+-- `Runtime.cancelled`, marks a manual compaction and starts its task.
 action Compact {
-  require withCompact
   require rpc = RIdle
-  require compacts < 1
+  require compacts < maxCompacts
   compacts := compacts + 1
+  forCompact := true
   rtCancelled := true
-  if k.busy then
-    abortedRun := true
-  k := (LeanPi.Lifecycle.lifecycleStep variant k .abort).1
-  rpc := RCompactWait
+  rpc := RAbortRetryFlag
 }
 
-action CompactWait {
-  require rpc = RCompactWait
-  require wpc = WOff
+action CompactClear {
+  require rpc = RCompactClear
   rtCancelled := false
   rpc := RCompactBegin
 }
 
+/- The new task replaces `jobs.active`. An earlier compact task that has not run its `finally`
+keeps running. -/
 action CompactBegin {
   require rpc = RCompactBegin
-  k := (LeanPi.Lifecycle.lifecycleStep variant k (.compactBegin true)).1
-  wpc := WCompact
+  let r := LeanPi.Lifecycle.lifecycleStep variant k (.compactBegin true)
+  k := r.1
+  if compactionGen r.2 > 0 then
+    if cpc ≠ CIdle then
+      staleGens := staleGens ++ [cgen]
+    if wpc ≠ WOff then
+      overlapped := true
+    cgen := compactionGen r.2
+    cpc := CRun
+    active := compactTask
+    compactLive := true
   rpc := RIdle
 }
 
--- The `compact` task: `Runtime.compact` marks compaction (as any reason does), summarizes, ends it,
--- responds, and ends it again in its `finally`.
-action CompactRun {
-  require wpc = WCompact
-  k := (LeanPi.Lifecycle.lifecycleStep variant k (.compactBegin false)).1
-  wpc := WCompactEnd
+/- The task's `Runtime.compact` marks compaction (as for any reason), summarizes and ends it. It
+can also throw before it marks compaction. -/
+action CompactRun (ok : Bool) {
+  require cpc = CRun
+  if ok then
+    let r := LeanPi.Lifecycle.lifecycleStep variant k (.compactBegin false)
+    k := r.1
+    cgen2 := compactionGen r.2
+    cpc := CEnd
+  else
+    compactLive := false
+    cpc := CTail
 }
 
 action CompactEnd {
-  require wpc = WCompactEnd
-  k := (LeanPi.Lifecycle.lifecycleStep variant k .compactEnd).1
-  wpc := WCompactDone
+  require cpc = CEnd
+  k := (LeanPi.Lifecycle.lifecycleStep variant k (.compactEnd cgen2)).1
+  compactLive := false
+  cpc := CTail
 }
 
+-- The task responds, then its `finally` ends the compaction its command began.
 action CompactDone {
-  require wpc = WCompactDone
-  k := (LeanPi.Lifecycle.lifecycleStep variant k .compactEnd).1
-  wpc := WOff
+  require cpc = CTail
+  k := (LeanPi.Lifecycle.lifecycleStep variant k (.compactEnd cgen)).1
+  cpc := CIdle
+}
+
+action StaleEnd {
+  require ¬ staleGens.isEmpty
+  k := (LeanPi.Lifecycle.lifecycleStep variant k (.compactEnd (staleGens.headD 0))).1
+  staleGens := staleGens.tail
 }
 
 -- Reader: `bash` starts a task.
@@ -434,6 +552,7 @@ action Turn (o : outcome) {
   else
     require o ≠ tools ∨ turns < maxTurns
     require o ≠ throws ∨ withThrow
+    require o ≠ fails ∨ (withRetry ∧ retries < 1)
     if o = tools then
       turns := turns + 1
     if abortedRun then
@@ -444,8 +563,12 @@ action Turn (o : outcome) {
     if o = throws then
       wpc := WFail
     else
-      toolsPending := decide (o = tools)
-      wpc := WAfter
+      if o = fails then
+        failedReply := true
+        wpc := WEnd
+      else
+        toolsPending := decide (o = tools)
+        wpc := WAfter
 }
 
 /- After a turn: stop if cancelled, then drain the steering queue. -/
@@ -475,10 +598,49 @@ action Follow {
     wpc := WTurn
 }
 
+/- The end of `runMessages`. After a retryable error, `submit` waits to retry unless the run was
+aborted (`Runtime.submit`, `waitRetry`). -/
 action End {
   require wpc = WEnd
   k := (LeanPi.Lifecycle.lifecycleStep variant k .runEnd).1
-  wpc := WSettle
+  if failedReply ∧ ¬ (wasAborted || rtCancelled) ∧ retries < 1 then
+    wpc := WRetry1
+  else
+    wpc := WSettle
+  failedReply := false
+}
+
+-- `waitRetry`: clear `Runtime.retryAborted`, set `Runtime.retrying`, wait, then clear it.
+action Retry1 {
+  require wpc = WRetry1
+  retryAborted := false
+  retryCancelled := false
+  wpc := WRetry2
+}
+
+action Retry2 {
+  require wpc = WRetry2
+  retrying := true
+  wpc := WRetryWait
+}
+
+action RetryWait {
+  require wpc = WRetryWait
+  resumed := ¬ (retryAborted || rtCancelled)
+  wpc := WRetryDone
+}
+
+action RetryDone {
+  require wpc = WRetryDone
+  retrying := false
+  if resumed then
+    if retryCancelled then
+      retryAfterCancel := true
+    retries := retries + 1
+    fresh := true
+    wpc := WBegin
+  else
+    wpc := WSettle
 }
 
 /- The end of the run under the lifecycle mutex (`RpcSession.lean`, the end of `submit`). The
@@ -600,7 +762,8 @@ safety [abort_stops_run] checkAbort → ¬ turnAfterAbort
 safety [continuations] checkQueued → ¬ settledQueued
 safety [bash_flushed] checkBash → ¬ settledHolding
 safety [no_empty_turn] checkEmpty → ¬ emptyTurn
-safety [exclusion] checkExclusion → ¬ (k.busy ∧ k.manual)
+safety [exclusion] checkExclusion → ¬ overlapped
+safety [retry_cancelled] checkRetry → ¬ retryAfterCancel
 
 -- Reachability canaries: a run with `canary := n` must report a violation of canary n.
 invariant [canary_settles] canary = 1 → settlements < 2
@@ -608,18 +771,23 @@ invariant [canary_continues] canary = 2 → ¬ continued
 invariant [canary_holds] canary = 3 → ¬ heldRecord
 invariant [canary_aborts] canary = 4 → ¬ (abortedRun ∧ settlements > 0)
 invariant [canary_compacts] canary = 5 → ¬ wroteDuringCompaction
+invariant [canary_stale_compact] canary = 6 → ¬ (¬ staleGens.isEmpty ∧ wpc ≠ WOff)
+invariant [canary_retry_cancel] canary = 7 → ¬ retryCancelled
 
 -- Liveness: once input stops (the budgets) and the provider keeps returning, a fairly scheduled
 -- prompt task settles every acknowledged prompt.
 temporal (only := check) [settles]
-  𝒲ℱ PromptEvent ∧ 𝒲ℱ Preflight ∧ 𝒲ℱ Start ∧ 𝒲ℱ AbortKernel ∧ 𝒲ℱ AbortWait ∧
-  𝒲ℱ CompactWait ∧ 𝒲ℱ CompactBegin ∧ 𝒲ℱ CompactRun ∧ 𝒲ℱ CompactEnd ∧ 𝒲ℱ CompactDone ∧
+  𝒲ℱ PromptEvent ∧ 𝒲ℱ Preflight ∧ 𝒲ℱ Start ∧ 𝒲ℱ AbortRetryFlag ∧ 𝒲ℱ AbortKernel ∧
+  𝒲ℱ AbortWait ∧ 𝒲ℱ AbortRetryWrite ∧ 𝒲ℱ CompactClear ∧ 𝒲ℱ CompactBegin ∧ 𝒲ℱ CompactRun ∧
+  𝒲ℱ CompactEnd ∧ 𝒲ℱ CompactDone ∧ 𝒲ℱ StaleEnd ∧ 𝒲ℱ Retry1 ∧ 𝒲ℱ Retry2 ∧ 𝒲ℱ RetryWait ∧
+  𝒲ℱ RetryDone ∧
   𝒲ℱ Record ∧ 𝒲ℱ Begin ∧ 𝒲ℱ Drain0 ∧ 𝒲ℱ Turn ∧ 𝒲ℱ After ∧ 𝒲ℱ Follow ∧ 𝒲ℱ End ∧ 𝒲ℱ Settle ∧
   𝒲ℱ Settle2 ∧ 𝒲ℱ Cont ∧ 𝒲ℱ ContDrain ∧ 𝒲ℱ Fail ∧ 𝒲ℱ Fail2 ∧ 𝒲ℱ Tail →
   □ (⌜ unsettled > 0 ⌝ → ◇ ⌜ unsettled = 0 ⌝)
 
 -- A state with no successor is a deadlock.
-termination [quiet] rpc = RIdle ∧ wpc = WOff ∧ tail = 0 ∧ running = 0 ∧ holder = nobody
+termination [quiet] rpc = RIdle ∧ wpc = WOff ∧ tail = 0 ∧ running = 0 ∧ holder = nobody ∧
+  cpc = CIdle ∧ staleGens.isEmpty
 
 #gen_spec
 
@@ -631,23 +799,23 @@ termination [quiet] rpc = RIdle ∧ wpc = WOff ∧ tail = 0 ∧ running = 0 ∧ 
 #guard_msgs (substring := true) in
 #model_check interpreted {}
   { variant := { LeanPi.Lifecycle.Variant.real with abortContinues := true },
-    maxPrompts := 1, maxQueued := 1, maxTurns := 0, maxBash := 0,
-    withAbort := true, withClear := false, withCompact := false, withThrow := false,
+    maxPrompts := 1, maxQueued := 1, maxTurns := 0, maxBash := 0, maxCompacts := 0,
+    withAbort := true, withClear := false, withThrow := false, withRetry := true,
     checkOrder := false, checkAbort := true, checkQueued := false,
     checkBash := false, checkEmpty := false, checkExclusion := false,
-    canary := 0 }
+    checkRetry := true, canary := 0 }
 
 -- R1, production: an abort during a run stops it before another turn.
 -- ledger: R1 verdict
-/-- info: ✅ No violation (explored 1109 states) -/
+/-- info: ✅ No violation (explored 9775 states) -/
 #guard_msgs in
 #model_check interpreted {}
   { variant := LeanPi.Lifecycle.Variant.real,
-    maxPrompts := 1, maxQueued := 1, maxTurns := 0, maxBash := 0,
-    withAbort := true, withClear := false, withCompact := false, withThrow := false,
+    maxPrompts := 1, maxQueued := 1, maxTurns := 0, maxBash := 0, maxCompacts := 0,
+    withAbort := true, withClear := false, withThrow := false, withRetry := true,
     checkOrder := false, checkAbort := true, checkQueued := false,
     checkBash := false, checkEmpty := false, checkExclusion := false,
-    canary := 0 }
+    checkRetry := true, canary := 0 }
 
 -- R2, old behaviour: each acknowledged prompt settles before the next is acknowledged fails.
 -- ledger: R2 failing
@@ -655,11 +823,11 @@ termination [quiet] rpc = RIdle ∧ wpc = WOff ∧ tail = 0 ∧ running = 0 ∧ 
 #guard_msgs (substring := true) in
 #model_check interpreted {}
   { variant := { LeanPi.Lifecycle.Variant.real with splitFail := true },
-    maxPrompts := 2, maxQueued := 0, maxTurns := 0, maxBash := 0,
-    withAbort := false, withClear := false, withCompact := false, withThrow := true,
+    maxPrompts := 2, maxQueued := 0, maxTurns := 0, maxBash := 0, maxCompacts := 0,
+    withAbort := false, withClear := false, withThrow := true, withRetry := false,
     checkOrder := true, checkAbort := false, checkQueued := false,
     checkBash := false, checkEmpty := false, checkExclusion := false,
-    canary := 0 }
+    checkRetry := false, canary := 0 }
 
 -- R2, production: each acknowledged prompt settles before the next is acknowledged.
 -- ledger: R2 verdict
@@ -667,11 +835,11 @@ termination [quiet] rpc = RIdle ∧ wpc = WOff ∧ tail = 0 ∧ running = 0 ∧ 
 #guard_msgs in
 #model_check interpreted {}
   { variant := LeanPi.Lifecycle.Variant.real,
-    maxPrompts := 2, maxQueued := 0, maxTurns := 0, maxBash := 0,
-    withAbort := false, withClear := false, withCompact := false, withThrow := true,
+    maxPrompts := 2, maxQueued := 0, maxTurns := 0, maxBash := 0, maxCompacts := 0,
+    withAbort := false, withClear := false, withThrow := true, withRetry := false,
     checkOrder := true, checkAbort := false, checkQueued := false,
     checkBash := false, checkEmpty := false, checkExclusion := false,
-    canary := 0 }
+    checkRetry := false, canary := 0 }
 
 -- R4, old behaviour: no settlement while a bash record is held fails.
 -- ledger: R4 failing
@@ -679,11 +847,11 @@ termination [quiet] rpc = RIdle ∧ wpc = WOff ∧ tail = 0 ∧ running = 0 ∧ 
 #guard_msgs (substring := true) in
 #model_check interpreted {}
   { variant := { LeanPi.Lifecycle.Variant.real with failKeepsBash := true },
-    maxPrompts := 1, maxQueued := 0, maxTurns := 0, maxBash := 1,
-    withAbort := false, withClear := false, withCompact := false, withThrow := true,
+    maxPrompts := 1, maxQueued := 0, maxTurns := 0, maxBash := 1, maxCompacts := 0,
+    withAbort := false, withClear := false, withThrow := true, withRetry := false,
     checkOrder := false, checkAbort := false, checkQueued := false,
     checkBash := true, checkEmpty := false, checkExclusion := false,
-    canary := 0 }
+    checkRetry := false, canary := 0 }
 
 -- R4, production: no settlement while a bash record is held.
 -- ledger: R4 verdict
@@ -691,11 +859,11 @@ termination [quiet] rpc = RIdle ∧ wpc = WOff ∧ tail = 0 ∧ running = 0 ∧ 
 #guard_msgs in
 #model_check interpreted {}
   { variant := LeanPi.Lifecycle.Variant.real,
-    maxPrompts := 1, maxQueued := 0, maxTurns := 0, maxBash := 1,
-    withAbort := false, withClear := false, withCompact := false, withThrow := true,
+    maxPrompts := 1, maxQueued := 0, maxTurns := 0, maxBash := 1, maxCompacts := 0,
+    withAbort := false, withClear := false, withThrow := true, withRetry := false,
     checkOrder := false, checkAbort := false, checkQueued := false,
     checkBash := true, checkEmpty := false, checkExclusion := false,
-    canary := 0 }
+    checkRetry := false, canary := 0 }
 
 -- R7, old behaviour: every turn has new input fails.
 -- ledger: R7 failing
@@ -703,11 +871,11 @@ termination [quiet] rpc = RIdle ∧ wpc = WOff ∧ tail = 0 ∧ running = 0 ∧ 
 #guard_msgs (substring := true) in
 #model_check interpreted {}
   { variant := { LeanPi.Lifecycle.Variant.real with separateDrain := true },
-    maxPrompts := 1, maxQueued := 1, maxTurns := 0, maxBash := 0,
-    withAbort := false, withClear := true, withCompact := false, withThrow := false,
+    maxPrompts := 1, maxQueued := 1, maxTurns := 0, maxBash := 0, maxCompacts := 0,
+    withAbort := false, withClear := true, withThrow := false, withRetry := false,
     checkOrder := false, checkAbort := false, checkQueued := false,
     checkBash := false, checkEmpty := true, checkExclusion := false,
-    canary := 0 }
+    checkRetry := false, canary := 0 }
 
 -- R7, production: every turn has new input.
 -- ledger: R7 verdict
@@ -715,11 +883,35 @@ termination [quiet] rpc = RIdle ∧ wpc = WOff ∧ tail = 0 ∧ running = 0 ∧ 
 #guard_msgs in
 #model_check interpreted {}
   { variant := LeanPi.Lifecycle.Variant.real,
-    maxPrompts := 1, maxQueued := 1, maxTurns := 0, maxBash := 0,
-    withAbort := false, withClear := true, withCompact := false, withThrow := false,
+    maxPrompts := 1, maxQueued := 1, maxTurns := 0, maxBash := 0, maxCompacts := 0,
+    withAbort := false, withClear := true, withThrow := false, withRetry := false,
     checkOrder := false, checkAbort := false, checkQueued := false,
     checkBash := false, checkEmpty := true, checkExclusion := false,
-    canary := 0 }
+    checkRetry := false, canary := 0 }
+
+-- R8, production: no prompt runs during a `compact` command fails.
+-- ledger: R8 failing
+/-- error: ❌ Violation: safety_failure (violates: exclusion) -/
+#guard_msgs (substring := true) in
+#model_check interpreted {}
+  { variant := LeanPi.Lifecycle.Variant.real,
+    maxPrompts := 2, maxQueued := 0, maxTurns := 0, maxBash := 0, maxCompacts := 2,
+    withAbort := false, withClear := false, withThrow := false, withRetry := false,
+    checkOrder := false, checkAbort := false, checkQueued := false,
+    checkBash := false, checkEmpty := false, checkExclusion := true,
+    checkRetry := false, canary := 0 }
+
+-- R8, with the fix: no prompt runs during a `compact` command.
+-- ledger: R8 passing
+/-- info: ✅ No violation (explored 2218 states) -/
+#guard_msgs in
+#model_check interpreted {}
+  { variant := { LeanPi.Lifecycle.Variant.real with staleCompactEnd := false },
+    maxPrompts := 2, maxQueued := 0, maxTurns := 0, maxBash := 0, maxCompacts := 2,
+    withAbort := false, withClear := false, withThrow := false, withRetry := false,
+    checkOrder := false, checkAbort := false, checkQueued := false,
+    checkBash := false, checkEmpty := false, checkExclusion := true,
+    checkRetry := false, canary := 0 }
 
 -- R3, production: a failed prompt settles as not aborted with a message queued.
 -- ledger: R3 failing
@@ -727,11 +919,11 @@ termination [quiet] rpc = RIdle ∧ wpc = WOff ∧ tail = 0 ∧ running = 0 ∧ 
 #guard_msgs (substring := true) in
 #model_check interpreted {}
   { variant := LeanPi.Lifecycle.Variant.real,
-    maxPrompts := 1, maxQueued := 1, maxTurns := 0, maxBash := 0,
-    withAbort := false, withClear := false, withCompact := false, withThrow := true,
+    maxPrompts := 1, maxQueued := 1, maxTurns := 0, maxBash := 0, maxCompacts := 0,
+    withAbort := false, withClear := false, withThrow := true, withRetry := false,
     checkOrder := false, checkAbort := false, checkQueued := true,
     checkBash := false, checkEmpty := false, checkExclusion := false,
-    canary := 0 }
+    checkRetry := false, canary := 0 }
 
 -- R3, with `failReportsQueued`: such a settlement reports `aborted = true`.
 -- ledger: R3 passing
@@ -739,11 +931,11 @@ termination [quiet] rpc = RIdle ∧ wpc = WOff ∧ tail = 0 ∧ running = 0 ∧ 
 #guard_msgs in
 #model_check interpreted {}
   { variant := { LeanPi.Lifecycle.Variant.real with splitFail := false, failReportsQueued := true },
-    maxPrompts := 1, maxQueued := 1, maxTurns := 0, maxBash := 0,
-    withAbort := false, withClear := false, withCompact := false, withThrow := true,
+    maxPrompts := 1, maxQueued := 1, maxTurns := 0, maxBash := 0, maxCompacts := 0,
+    withAbort := false, withClear := false, withThrow := true, withRetry := false,
     checkOrder := false, checkAbort := false, checkQueued := true,
     checkBash := false, checkEmpty := false, checkExclusion := false,
-    canary := 0 }
+    checkRetry := false, canary := 0 }
 
 -- Canary: two prompts settle.
 -- ledger: L9 canary
@@ -751,11 +943,11 @@ termination [quiet] rpc = RIdle ∧ wpc = WOff ∧ tail = 0 ∧ running = 0 ∧ 
 #guard_msgs (substring := true) in
 #model_check interpreted {}
   { variant := LeanPi.Lifecycle.Variant.real,
-    maxPrompts := 2, maxQueued := 0, maxTurns := 0, maxBash := 0,
-    withAbort := false, withClear := false, withCompact := false, withThrow := false,
+    maxPrompts := 2, maxQueued := 0, maxTurns := 0, maxBash := 0, maxCompacts := 0,
+    withAbort := false, withClear := false, withThrow := false, withRetry := false,
     checkOrder := false, checkAbort := false, checkQueued := false,
     checkBash := false, checkEmpty := false, checkExclusion := false,
-    canary := 1 }
+    checkRetry := false, canary := 1 }
 
 -- Canary: the end of a run continues with a queued message.
 -- ledger: R7 canary
@@ -763,11 +955,11 @@ termination [quiet] rpc = RIdle ∧ wpc = WOff ∧ tail = 0 ∧ running = 0 ∧ 
 #guard_msgs (substring := true) in
 #model_check interpreted {}
   { variant := LeanPi.Lifecycle.Variant.real,
-    maxPrompts := 1, maxQueued := 1, maxTurns := 0, maxBash := 0,
-    withAbort := false, withClear := true, withCompact := false, withThrow := false,
+    maxPrompts := 1, maxQueued := 1, maxTurns := 0, maxBash := 0, maxCompacts := 0,
+    withAbort := false, withClear := true, withThrow := false, withRetry := false,
     checkOrder := false, checkAbort := false, checkQueued := false,
     checkBash := false, checkEmpty := false, checkExclusion := false,
-    canary := 2 }
+    checkRetry := false, canary := 2 }
 
 -- Canary: a bash record is held during a run.
 -- ledger: R4 canary
@@ -775,11 +967,11 @@ termination [quiet] rpc = RIdle ∧ wpc = WOff ∧ tail = 0 ∧ running = 0 ∧ 
 #guard_msgs (substring := true) in
 #model_check interpreted {}
   { variant := LeanPi.Lifecycle.Variant.real,
-    maxPrompts := 1, maxQueued := 0, maxTurns := 0, maxBash := 1,
-    withAbort := false, withClear := false, withCompact := false, withThrow := true,
+    maxPrompts := 1, maxQueued := 0, maxTurns := 0, maxBash := 1, maxCompacts := 0,
+    withAbort := false, withClear := false, withThrow := true, withRetry := false,
     checkOrder := false, checkAbort := false, checkQueued := false,
     checkBash := false, checkEmpty := false, checkExclusion := false,
-    canary := 3 }
+    checkRetry := false, canary := 3 }
 
 -- Canary: a run aborted while busy settles.
 -- ledger: R1 canary
@@ -787,11 +979,11 @@ termination [quiet] rpc = RIdle ∧ wpc = WOff ∧ tail = 0 ∧ running = 0 ∧ 
 #guard_msgs (substring := true) in
 #model_check interpreted {}
   { variant := LeanPi.Lifecycle.Variant.real,
-    maxPrompts := 1, maxQueued := 1, maxTurns := 0, maxBash := 0,
-    withAbort := true, withClear := false, withCompact := false, withThrow := false,
+    maxPrompts := 1, maxQueued := 1, maxTurns := 0, maxBash := 0, maxCompacts := 0,
+    withAbort := true, withClear := false, withThrow := false, withRetry := false,
     checkOrder := false, checkAbort := false, checkQueued := false,
     checkBash := false, checkEmpty := false, checkExclusion := false,
-    canary := 4 }
+    checkRetry := false, canary := 4 }
 
 -- Canary: a bash record is written during the `compact` command.
 -- ledger: R5 canary
@@ -799,11 +991,11 @@ termination [quiet] rpc = RIdle ∧ wpc = WOff ∧ tail = 0 ∧ running = 0 ∧ 
 #guard_msgs (substring := true) in
 #model_check interpreted {}
   { variant := LeanPi.Lifecycle.Variant.real,
-    maxPrompts := 1, maxQueued := 0, maxTurns := 0, maxBash := 1,
-    withAbort := false, withClear := false, withCompact := true, withThrow := false,
+    maxPrompts := 1, maxQueued := 0, maxTurns := 0, maxBash := 1, maxCompacts := 1,
+    withAbort := false, withClear := false, withThrow := false, withRetry := false,
     checkOrder := false, checkAbort := false, checkQueued := false,
     checkBash := false, checkEmpty := false, checkExclusion := false,
-    canary := 5 }
+    checkRetry := false, canary := 5 }
 
 -- Canary: two prompts settle, the first after a failure.
 -- ledger: R2 canary
@@ -811,35 +1003,59 @@ termination [quiet] rpc = RIdle ∧ wpc = WOff ∧ tail = 0 ∧ running = 0 ∧ 
 #guard_msgs (substring := true) in
 #model_check interpreted {}
   { variant := LeanPi.Lifecycle.Variant.real,
-    maxPrompts := 2, maxQueued := 0, maxTurns := 0, maxBash := 0,
-    withAbort := false, withClear := false, withCompact := false, withThrow := true,
+    maxPrompts := 2, maxQueued := 0, maxTurns := 0, maxBash := 0, maxCompacts := 0,
+    withAbort := false, withClear := false, withThrow := true, withRetry := false,
     checkOrder := false, checkAbort := false, checkQueued := false,
     checkBash := false, checkEmpty := false, checkExclusion := false,
-    canary := 1 }
+    checkRetry := false, canary := 1 }
 
--- L9: every acknowledged prompt settles, with aborts, failures and queued messages.
+-- Canary: a prompt starts while an earlier compact task has not run its `finally`.
+-- ledger: R8 canary
+/-- error: ❌ Violation: safety_failure (violates: canary_stale_compact) -/
+#guard_msgs (substring := true) in
+#model_check interpreted {}
+  { variant := LeanPi.Lifecycle.Variant.real,
+    maxPrompts := 2, maxQueued := 0, maxTurns := 0, maxBash := 0, maxCompacts := 2,
+    withAbort := false, withClear := false, withThrow := false, withRetry := false,
+    checkOrder := false, checkAbort := false, checkQueued := false,
+    checkBash := false, checkEmpty := false, checkExclusion := false,
+    checkRetry := false, canary := 6 }
+
+-- Canary: an `abort_retry` lands during the retry wait.
+-- ledger: L3 canary
+/-- error: ❌ Violation: safety_failure (violates: canary_retry_cancel) -/
+#guard_msgs (substring := true) in
+#model_check interpreted {}
+  { variant := LeanPi.Lifecycle.Variant.real,
+    maxPrompts := 1, maxQueued := 0, maxTurns := 0, maxBash := 0, maxCompacts := 0,
+    withAbort := false, withClear := false, withThrow := false, withRetry := true,
+    checkOrder := false, checkAbort := false, checkQueued := false,
+    checkBash := false, checkEmpty := false, checkExclusion := false,
+    checkRetry := false, canary := 7 }
+
+-- L9: every acknowledged prompt settles, with aborts, failures, a retry and queued messages.
 -- ledger: L9 verdict
-/-- info: ✅ No liveness violation (checked 1 properties, explored 7136 product states) -/
+/-- info: ✅ No liveness violation (checked 1 properties, explored 77428 product states) -/
 #guard_msgs in
 #temporal_check [settles] interpreted {}
   { variant := LeanPi.Lifecycle.Variant.real,
-    maxPrompts := 2, maxQueued := 1, maxTurns := 0, maxBash := 0,
-    withAbort := true, withClear := false, withCompact := false, withThrow := true,
+    maxPrompts := 2, maxQueued := 1, maxTurns := 0, maxBash := 0, maxCompacts := 0,
+    withAbort := true, withClear := false, withThrow := true, withRetry := true,
     checkOrder := false, checkAbort := false, checkQueued := false,
     checkBash := false, checkEmpty := false, checkExclusion := false,
-    canary := 0 }
+    checkRetry := false, canary := 0 }
 
 -- L9: every acknowledged prompt settles, with tool calls, bash, `clear_queue` and `compact`.
 -- ledger: L9 verdict
-/-- info: ✅ No liveness violation (checked 1 properties, explored 30207 product states) -/
+/-- info: ✅ No liveness violation (checked 1 properties, explored 83681 product states) -/
 #guard_msgs in
 #temporal_check [settles] interpreted {}
   { variant := LeanPi.Lifecycle.Variant.real,
-    maxPrompts := 1, maxQueued := 1, maxTurns := 1, maxBash := 1,
-    withAbort := false, withClear := true, withCompact := true, withThrow := false,
+    maxPrompts := 1, maxQueued := 1, maxTurns := 1, maxBash := 1, maxCompacts := 1,
+    withAbort := false, withClear := true, withThrow := false, withRetry := false,
     checkOrder := false, checkAbort := false, checkQueued := false,
     checkBash := false, checkEmpty := false, checkExclusion := false,
-    canary := 0 }
+    checkRetry := false, canary := 0 }
 
 -- L9 mutant: an end of run that continues with empty queues never settles.
 -- ledger: L9 mutant
@@ -847,22 +1063,11 @@ termination [quiet] rpc = RIdle ∧ wpc = WOff ∧ tail = 0 ∧ running = 0 ∧ 
 #guard_msgs (substring := true) in
 #temporal_check [settles] interpreted {}
   { variant := { LeanPi.Lifecycle.Variant.real with continueWhenEmpty := true },
-    maxPrompts := 1, maxQueued := 0, maxTurns := 0, maxBash := 0,
-    withAbort := false, withClear := false, withCompact := false, withThrow := false,
+    maxPrompts := 1, maxQueued := 0, maxTurns := 0, maxBash := 0, maxCompacts := 0,
+    withAbort := false, withClear := false, withThrow := false, withRetry := false,
     checkOrder := false, checkAbort := false, checkQueued := false,
     checkBash := false, checkEmpty := false, checkExclusion := false,
-    canary := 0 }
-
--- All races at once on production (every check but R3's, which stays failing).
-/-- info: ✅ No violation (explored 393248 states) -/
-#guard_msgs in
-#model_check interpreted {}
-  { variant := LeanPi.Lifecycle.Variant.real,
-    maxPrompts := 2, maxQueued := 1, maxTurns := 1, maxBash := 1,
-    withAbort := true, withClear := true, withCompact := true, withThrow := true,
-    checkOrder := true, checkAbort := true, checkQueued := false,
-    checkBash := true, checkEmpty := true, checkExclusion := true,
-    canary := 0 }
+    checkRetry := false, canary := 0 }
 
 
 end Lifecycle

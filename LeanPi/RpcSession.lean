@@ -220,7 +220,9 @@ def Runtime.compact (rt : Runtime) (reason : String) (focus : Option String)
     unless (← rt.compactionEnabled live) &&
         contextSize live.saved (Prompt.render parts) before > live.model.contextWindow - config.reserveTokens do
       return none
-  discard (rt.queues.apply (.compactBegin false))
+  let gen ← match ← rt.queues.apply (.compactBegin false) with
+    | .compactionBegan gen => pure gen
+    | _ => pure 0
   try
     rt.emit (typed "compaction_start" [("reason", toJson reason)])
     let result ← try
@@ -238,17 +240,17 @@ def Runtime.compact (rt : Runtime) (reason : String) (focus : Option String)
         ("details", get entry "details")] ++ summary.usage.toList.map ("usage", JsonMode.usageJson ·)))
     catch error =>
       let aborted ← rt.interrupted
-      discard (rt.queues.apply .compactEnd)
+      discard (rt.queues.apply (.compactEnd gen))
       let fields := [("reason", toJson reason), ("aborted", toJson aborted), ("willRetry", toJson false)]
       rt.emit (typed "compaction_end" (fields ++ if aborted then [] else
         [("errorMessage", toJson ("Compaction failed: " ++ error.toString))]))
       if reason == "manual" then throw error else return none
-    discard (rt.queues.apply .compactEnd)
+    discard (rt.queues.apply (.compactEnd gen))
     rt.emit (typed "compaction_end" [("reason", toJson reason), ("result", result),
       ("aborted", toJson false), ("willRetry", toJson willRetry)])
     return some result
   finally
-    discard (rt.queues.apply .compactEnd)
+    discard (rt.queues.apply (.compactEnd gen))
 
 def Runtime.userMessage (rt : Runtime) (prompt : String) (images : Array ImageContent) : IO UserMessage := do
   let prompt ← (← rt.snapshot).resources.expand (← Extension.rewrite rt.extensions prompt)

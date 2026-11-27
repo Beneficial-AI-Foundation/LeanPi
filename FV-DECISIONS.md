@@ -56,7 +56,9 @@ package root, and the quoted lines are from those files.
   other command in that interval. LeanPi has no `agent_settled` extension hook. Before the fix,
   the task cleared `busy` and then emitted without a lock, so the reader could acknowledge a new
   prompt in between (minimized trace: prompt, start, turn throws, fail, prompt, start).
-- **Flip.** `splitFail := true` in `Variant.real`, and the old error exit in `Rpc.startPrompt`.
+- **Flip.** Two lines: `splitFail := true` in `Variant.real`, and in `Rpc.startPrompt` the old
+  error exit (`.fail` then `.emitOwed`, without the lifecycle mutex) in place of
+  `rt.failRun`.
 
 ## D4. Queued messages when a prompt fails
 
@@ -146,9 +148,10 @@ package root, and the quoted lines are from those files.
 
 - **Question.** Which run flags stay outside the lifecycle kernel?
 - **Default.** `Runtime.cancelled`, `Runtime.retrying` and `Runtime.retryAborted` stay lock-free
-  `IO.Ref`s, as before. Each write to `Runtime.cancelled` is its own model action; retries, and
-  so the other two, are not modelled. Interactive mode's `Work.cancelled` and the terminal UI's
-  `running`, `compacting` and `cancelling` belong to the terminal UI, which is out of scope.
+  `IO.Ref`s, as before. Each write to one of them is its own action of the lifecycle model, which
+  models one retry wait per run and the `abort_retry` command. Interactive mode's `Work.cancelled`
+  and the terminal UI's `running`, `compacting` and `cancelling` belong to the terminal UI, which
+  is out of scope.
 - **Flip.** Move a flag into `LifecycleState` and give its writes kernel events.
 
 ## D12. Kernel checks that production never reaches
@@ -175,10 +178,11 @@ package root, and the quoted lines are from those files.
 
 - **Question.** Under which assumptions is eventual settlement checked?
 - **Default.** Input stops (the command budgets are finite), every run has finite work (replies
-  with tool calls are limited), the provider returns (its call is a weakly fair action), and the
-  threads are scheduled fairly (weak fairness on every action except the reader's choice of the
-  next command). Retries, threshold and overflow compaction, `Terminal.interrupted` and failures
-  to write the output channel are not modelled.
+  with tool calls and retries are limited), the provider returns (its call is a weakly fair
+  action), and the threads are scheduled fairly (weak fairness on every action except the
+  reader's choice of the next command). More than one retry per run, the retry delay, threshold
+  and overflow compaction, `Terminal.interrupted` and failures to write the output channel are
+  not modelled.
 - **Flip.** Remove a fairness assumption from the `settles` property; the check then reports a
   run that stops at that action.
 
@@ -203,3 +207,44 @@ package root, and the quoted lines are from those files.
   the audit.
 - **Flip.** Leave `kernel` and `proofs` unset in the witness entry of `LeanPi.lean`, and pin the
   referrers the build then prints.
+
+## D17. A `compact` task that ends late
+
+- **Question.** RPC `compact` marks a manual compaction, and its task ends it twice: in
+  `Runtime.compact`, then again in its own `finally`. A prompt can start between the two, after
+  which `jobs.active` holds the prompt task. If another `compact` then begins before the first
+  task's `finally` runs, can that `finally` end the second compaction?
+- **Default.** No: each compaction gets a number when it begins, and an end clears the
+  compaction flags only for the latest one. This fixes the earlier behaviour (row R8), which the
+  model found.
+- **Evidence.** Pi's `compact()` starts with `await this.abort();`, which waits until no
+  compaction is active (`isIdle`, `dist/core/agent-session.js:1131-1132, 2073-2083,
+  2326-2328`), and clears its own state in its `finally`
+  (`this._compactionAbortController = undefined;`, `dist/core/agent-session.js:2307-2309,
+  2449-2451`), so one compaction ends before the next begins. Before the fix, LeanPi's late
+  `finally` cleared `compacting` and `manual` during the second compaction, and a prompt could
+  start (minimized trace in the ledger row).
+- **Flip.** `staleCompactEnd := true` in `Variant.real`.
+
+## D18. Which runtime steps the kernel events merge
+
+- **Question.** The kernel turns runtime steps into events. Where one event covers steps that
+  were separate before, can other threads tell?
+- **Default.** Only steps that other threads cannot tell apart are merged, as follows.
+  - **`prompt`.** It reads `busy` and queues the message, or decides that the prompt may start,
+    in one step. Before, these were separate reads and writes under the lifecycle mutex. Only the
+    error exit of a prompt task wrote `busy` without that mutex, and it only clears it. Clearing
+    `busy` after the read but before the queueing reaches the same state as clearing it just
+    after the event.
+  - **`settle`.** It receives `aborted`, the process signal flag and the queue modes, read just
+    before the event. Before, they were read during the end of the run. An abort or mode change
+    that lands between the early and the late read gives an outcome that the merged event also
+    gives, when the abort or mode change is ordered after it. The flags are written by single
+    stores.
+  - **Emissions.** A `started` acknowledgement and a settlement are now emitted inside the
+    critical section of the event that produced them. They are still ordered against every
+    other emission as before. The kernel mutex only fixes their order against kernel events,
+    which is what the settlement-order property needs.
+  - **Reads.** `get_state` reads `busy` and `compacting` in one read of the kernel state, after
+    the queues.
+- **Flip.** Not applicable: these are the kernel's shape, not behaviour.

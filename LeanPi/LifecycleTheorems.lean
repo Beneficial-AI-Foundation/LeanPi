@@ -257,6 +257,14 @@ theorem continue_delivers (v : Variant) (hd : v.separateDrain = false)
   repeat' split at h
   all_goals (try simp_all) <;> (obtain ⟨rfl, -, -⟩ := h; rw [take_eq_nil]; simp_all)
 
+/-! ## A compaction ends only itself -/
+
+/-- The end of a compaction other than the latest one changes nothing, so a task that finishes
+late cannot end a newer compaction. -/
+theorem compactEnd_own (v : Variant) (hv : v.staleCompactEnd = false) (s : LifecycleState α β)
+    (gen : Nat) (h : gen ≠ s.compactGen) : lifecycleStep v s (.compactEnd gen) = (s, .none) := by
+  simp [lifecycleStep, hv, h]
+
 /-! ## Production instances
 
 The properties above for `Variant.real`. The ones it does not have yet are pinned as failing in

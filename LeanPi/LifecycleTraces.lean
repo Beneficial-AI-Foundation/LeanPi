@@ -96,6 +96,15 @@ def bashFixed : Variant := { Variant.real with splitFail := false, failKeepsBash
 def bashOld : Variant := { Variant.real with splitFail := false, failKeepsBash := true }
 def drainFixed : Variant := { Variant.real with separateDrain := false }
 def drainOld : Variant := { Variant.real with separateDrain := true }
+def compactFixed : Variant := { Variant.real with staleCompactEnd := false }
+def compactOld : Variant := { Variant.real with staleCompactEnd := true }
+
+/-- Compaction 1 (the `compact` command, then `Runtime.compact` as compaction 2) ends; a prompt
+runs and settles; compaction 3 begins; compaction 1's task finally ends compaction 1; a prompt
+arrives. -/
+def staleEnd : List E :=
+  [.compactBegin true, .compactBegin false, .compactEnd 2, .start, settle, .compactBegin true,
+    .compactEnd 1, .start]
 
 -- Single flight.
 
@@ -109,7 +118,7 @@ def drainOld : Variant := { Variant.real with separateDrain := true }
 -- Exclusion between a prompt and the `compact` command.
 
 -- ledger: L2 canary
-#guard effects Variant.real [.compactBegin true, .start] == [.none, .rejectedCompacting] &&
+#guard effects Variant.real [.compactBegin true, .start] == [.compactionBegan 1, .rejectedCompacting] &&
   effects Variant.real [.start, .compactBegin true] == [.started, .rejectedBusy]
 
 -- ledger: L2 mutant
@@ -235,5 +244,21 @@ def drainOld : Variant := { Variant.real with separateDrain := true }
 
 -- ledger: R7 mutant
 #guard emptyContinuation { drainFixed with continueWhenEmpty := true } [.start, settle]
+
+-- A compaction ends only itself (row R8): before the fix, a compact task's late `finally` ended
+-- a newer compaction, and a prompt could start during it.
+
+-- ledger: R8 canary
+#guard effects Variant.real [.compactBegin true, .compactBegin false, .compactEnd 2, .compactEnd 1] ==
+  [.compactionBegan 1, .compactionBegan 2, .none, .none]
+
+-- ledger: R8 failing
+#guard (effects compactOld staleEnd).getLast? == some .started
+
+-- ledger: R8 passing
+#guard (effects compactFixed staleEnd).getLast? == some .rejectedCompacting
+
+-- ledger: R8 mutant
+#guard (effects { compactFixed with staleCompactEnd := true } staleEnd).getLast? == some .started
 
 end LeanPi.Lifecycle.Traces
