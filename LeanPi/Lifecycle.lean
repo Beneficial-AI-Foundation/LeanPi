@@ -72,7 +72,7 @@ structure Variant where
 
 /-- The behaviour that production runs. -/
 def Variant.real : Variant :=
-  { abortContinues := true, splitFail := true, failKeepsBash := true, separateDrain := true }
+  { splitFail := true, failKeepsBash := true, separateDrain := true }
 
 /-- The shared run state. `α` is a queued message and `β` a bash record. -/
 structure LifecycleState (α β : Type) where private mk ::

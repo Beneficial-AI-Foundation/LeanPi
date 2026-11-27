@@ -291,6 +291,18 @@ theorem real_record_held (s : LifecycleState α β) (h : s.busy = true) (r : β)
     (lifecycleStep .real s (.record r)).1.pendingBash = s.pendingBash ++ [r] :=
   record_held .real rfl s h r
 
+theorem real_abort_stops_run (s : LifecycleState α β) :
+    (s.busy = true → (lifecycleStep .real s .abort).1.abortRequested = true) ∧
+    (lifecycleStep .real s .abort).1.steering = s.steering ∧
+    (lifecycleStep .real s .abort).1.followUp = s.followUp ∧
+    (s.abortRequested = true → ∀ i a sm fm ms d,
+      (lifecycleStep .real s (.settle i a sm fm)).2 ≠ .continue ms d) ∧
+    (s.abortRequested = true → ∀ i a sm fm b,
+      (lifecycleStep .real s (.settle i a sm fm)).2 = .settled b → b = true) ∧
+    (s.abortRequested = true → s.running = false → (lifecycleStep .real s .runBegin).1.cancelled = true) ∧
+    (s.abortRequested = true → ∀ e, e ≠ .start → (lifecycleStep .real s e).1.abortRequested = true) :=
+  abort_stops_run .real rfl rfl s
+
 /-- The variant under which continuations belong to their run: a failed prompt that leaves
 queued messages reports its settlement as aborted. -/
 def reportsQueued : Variant := { Variant.real with splitFail := false, failReportsQueued := true }

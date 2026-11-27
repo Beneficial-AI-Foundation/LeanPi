@@ -124,11 +124,10 @@ def drainOld : Variant := { Variant.real with separateDrain := true }
 #guard (final Variant.real [.start, .enqueue true 1, .abort]).abortRequested &&
   (final Variant.real [.start, .enqueue true 1, .abort]).followUp == [1]
 
--- ledger: L3 failing
 -- ledger: R1 failing
 #guard continuesAfterAbort abortOld [.start, .enqueue true 1, .abort, settle]
 
--- ledger: L3 passing
+-- ledger: R1 verdict
 #guard !continuesAfterAbort abortFixed [.start, .enqueue true 1, .abort, settle] &&
   effects abortFixed [.start, .enqueue true 1, .abort, settle] ==
     [.started, .none, .none, .settled true] &&
