@@ -79,17 +79,20 @@ module's source. The audit therefore works on elaborated terms:
 4. No scanned constant without a checkable body (a postulate, an `opaque` or foreign
    declaration, or one with a substituted implementation) may mention a witness type
    in its type, directly or through scanned definitions such as `abbrev` aliases.
-5. No scanned foreign declaration, or one with a substituted implementation, may have
-   a result type that a type argument could turn into a witness: one that mentions a
-   parameter ranging over types, as `IO α` in a foreign `opaque f {α : Type} : IO α`
-   does, or that contains a binder over types, as `Option ((α : Type) → α)` does. Its
-   own type never mentions the witness. Scanned definitions are unfolded first, so an
-   alias such as `abbrev U := Type` hides nothing. A plain `opaque` or `partial def` is
-   allowed, since its compiled code is its own checked body.
-6. No scanned constant may use a postulate other than `propext`, `Classical.choice`
-   and `Quot.sound`, or `unsafeCast`, in its type or value. `sorryAx` and `unsafeCast` can
-   produce a value of any type, a witness included, without the constructor.
-7. `Main` must be loaded, so that removing `import Main` cannot hide it.
+5. The foreign declarations must be exactly the pinned list, each with its type as
+   printed. Foreign code can return any value, and a type that never mentions a
+   witness can still deliver one: through a type parameter, as `IO α` in
+   `opaque f {α : Type} : IO α`, a type-valued field, or a writable reference. So a
+   person reviews each new or changed signature when pinning it.
+6. Every substituted implementation must be a scanned constant, so the rules here
+   check it too.
+7. No scanned constant may be marked `isUnsafe`, except the implementation Lean
+   generates for an inductive type's `ctorIdx`. Such code can produce a value of any
+   type, for example with `unsafeCast`.
+8. No scanned constant may use a postulate other than `propext`, `Classical.choice`
+   and `Quot.sound` in its type or value. `sorryAx`, which a missing proof elaborates
+   to, can produce a value of any type, a witness included, without the constructor.
+9. `Main` must be loaded, so that removing `import Main` cannot hide it.
 
 A Lean upgrade can rename generated constants. The build then fails and prints the
 observed set; review it and re-pin.
@@ -142,6 +145,43 @@ def witnesses : List Witness := [
       "_private.LeanPi.Auth.0.LeanPi.Auth.CheckedSplice.mk.sizeOf_spec"] }
 ]
 
+/-- Every foreign declaration, with its type as printed. Review a new or changed
+signature before pinning it: it must not be able to return a witness. -/
+def foreign : List String := [
+  "LeanPi.Curl.abort : LeanPi.Curl.Request → IO Unit",
+  "LeanPi.Curl.close : LeanPi.Curl.Request → IO Unit",
+  "LeanPi.Curl.headers : LeanPi.Curl.Request → IO ByteArray",
+  "LeanPi.Curl.status : LeanPi.Curl.Request → IO Nat",
+  "LeanPi.FileIO.appendSession : String → LeanPi.FileIO.FileIdentity → ByteArray → ByteArray → Option Nat → IO Unit",
+  "LeanPi.FileIO.createSession : String → ByteArray → IO LeanPi.FileIO.FileIdentity",
+  "LeanPi.FileIO.readRegular : String → IO (LeanPi.FileIO.FileIdentity × ByteArray)",
+  "LeanPi.FileIO.writeInPlace : String → ByteArray → Option (LeanPi.FileIO.FileIdentity × ByteArray) → IO Unit",
+  "LeanPi.curlVersion : Unit → IO String",
+  "_private.LeanPi.Curl.0.LeanPi.Curl.nextRaw : LeanPi.Curl.Request → UInt32 → IO (Option ByteArray)",
+  "_private.LeanPi.Curl.0.LeanPi.Curl.openRaw : String → String → Array String → ByteArray → IO LeanPi.Curl.Request",
+  "_private.LeanPi.Frontmatter.0.LeanPi.Frontmatter.yamlFields : String → IO (Array (String × String × Nat))",
+  "_private.LeanPi.Resources.0.LeanPi.Resources.matchComponent : String → String → Bool",
+  "_private.LeanPi.Rpc.0.LeanPi.Rpc.readStdin : Unit → IO (Option ByteArray)",
+  "_private.LeanPi.Terminal.0.LeanPi.Terminal.catchSignals : Unit → IO Unit",
+  "_private.LeanPi.Terminal.0.LeanPi.Terminal.readByte : UInt32 → IO UInt32",
+  "_private.LeanPi.Terminal.0.LeanPi.Terminal.restoreSignals : Unit → IO Unit",
+  "_private.LeanPi.Terminal.0.LeanPi.Terminal.restoreTerminal : Unit → IO Unit",
+  "_private.LeanPi.Terminal.0.LeanPi.Terminal.saveTerminal : Unit → IO Unit",
+  "_private.LeanPi.Terminal.0.LeanPi.Terminal.signalExitCode : Unit → BaseIO UInt32",
+  "_private.LeanPi.Terminal.0.LeanPi.Terminal.signalPending : Unit → BaseIO Bool",
+  "_private.LeanPi.Tools.Bash.0.LeanPi.Tools.killGroup : UInt32 → Bool → IO Unit",
+  "_private.LeanPi.Tools.Bash.0.LeanPi.Tools.readPipe : IO.FS.Handle → IO (Option ByteArray)",
+  "_private.LeanPi.Tools.Edit.0.LeanPi.Tools.nfkc : String → IO ByteArray",
+  "_private.LeanPi.Tui.Input.0.LeanPi.Tui.Input.catchSignals : Unit → IO Unit",
+  "_private.LeanPi.Tui.Input.0.LeanPi.Tui.Input.geometry : Bool → BaseIO UInt32",
+  "_private.LeanPi.Tui.Input.0.LeanPi.Tui.Input.readByte : UInt32 → IO UInt32",
+  "_private.LeanPi.Tui.Input.0.LeanPi.Tui.Input.restoreSignals : Unit → IO Unit",
+  "_private.LeanPi.Tui.Input.0.LeanPi.Tui.Input.restoreTerminal : Unit → IO Unit",
+  "_private.LeanPi.Tui.Input.0.LeanPi.Tui.Input.saveTerminal : Unit → IO Unit",
+  "_private.LeanPi.Tui.Input.0.LeanPi.Tui.Input.unwatchResize : Unit → IO Unit",
+  "_private.LeanPi.Tui.Input.0.LeanPi.Tui.Input.watchResize : Unit → IO Unit",
+  "_private.LeanPi.Tui.Renderer.0.LeanPi.Tui.Renderer.nativeWidth : UInt32 → UInt32"]
+
 private def excludedRoots : List Name := [`Init, `Std, `Lean, `Lake]
 
 /-- Whether `name` is defined in this module or in a module outside the excluded roots. -/
@@ -178,48 +218,34 @@ private def mentions (env : Environment) (type : Name) (e : Expr) : Bool := Id.r
 private def returns (info : ConstantInfo) (type : Name) : Bool :=
   info.type.getForallBody.getAppFn.constName? == some type
 
-/-- Whether the closed term `e` contains a binder that ranges over types. -/
-private partial def typeBinder (e : Expr) : MetaM Bool := do
-  match e with
-  | .forallE n d b bi | .lam n d b bi =>
-    if (← isTypeFormerType d) || (← typeBinder d) then return true
-    withLocalDecl n bi d fun x => typeBinder (b.instantiate1 x)
-  | .letE _ _ v b _ => return (← typeBinder v) || (← typeBinder (b.instantiate1 v))
-  | .app f a => return (← typeBinder f) || (← typeBinder a)
-  | .mdata _ e | .proj _ _ e => typeBinder e
-  | _ => return false
-
-/-- Whether some choice of type arguments could make the result of `type` a witness: the
-result mentions a parameter that ranges over types, or contains a binder over types.
-Scanned definitions are unfolded first. -/
-private def typeGenericResult (env : Environment) (type : Expr) : MetaM Bool := do
-  forallTelescopeReducing (← deltaExpand type (inScope env)) fun params result => do
-    for x in params do
-      if (← isTypeFormerType (← inferType x)) && result.containsFVar x.fvarId! then
-        return true
-    typeBinder result
-
 /-- The postulates that verified code may use: Lean's three standard ones. -/
 private def standardAxioms : List Name := [``propext, ``Classical.choice, ``Quot.sound]
 
-/-- Whether `name` can produce a value of any type: a postulate other than the standard
-ones, such as `sorryAx`, or `unsafeCast`. -/
-private def anyValue (env : Environment) (name : Name) : Bool :=
-  name == ``unsafeCast || match env.find? name with
-    | some (.axiomInfo _) => !standardAxioms.contains name
-    | _ => false
+/-- Whether `name` is a postulate other than the standard ones, such as `sorryAx`. -/
+private def otherPostulate (env : Environment) (name : Name) : Bool :=
+  match env.find? name with
+  | some (.axiomInfo _) => !standardAxioms.contains name
+  | _ => false
 
-/-- Whether the compiled code for `name` is not its checked body: a foreign declaration,
-or one with a substituted implementation. -/
-private def substituted (env : Environment) (name : Name) : Bool :=
-  isExtern env name || (Compiler.getImplementedBy? env name).isSome
+/-- Whether `name` is the implementation Lean generates for `I.ctorIdx`, which is marked
+`isUnsafe`. -/
+private def generatedImpl (env : Environment) (name : Name) : Bool :=
+  match name with
+  | .str (.str ind "ctorIdx") "_impl" =>
+    Compiler.getImplementedBy? env (.str ind "ctorIdx") == some name
+  | _ => false
 
 /-- Whether `info` has no checkable body: a postulate, an `opaque` or foreign
 declaration, or one with a substituted implementation. -/
 private def opaqueLike (env : Environment) (name : Name) (info : ConstantInfo) : Bool :=
   match info with
   | .axiomInfo _ | .opaqueInfo _ => true
-  | _ => substituted env name
+  | _ => isExtern env name || (Compiler.getImplementedBy? env name).isSome
+
+/-- `type` as printed, on one line. -/
+private def printed (type : Expr) : MetaM String := do
+  let words := ((toString (← ppExpr type)).replace "\n" " ").splitOn " "
+  return " ".intercalate (words.filter (!·.isEmpty))
 
 private def sorted (names : List String) : List String :=
   (names.toArray.qsort (· < ·)).toList
@@ -255,13 +281,26 @@ def run : CoreM Unit := do
     for (name, info) in scanned do
       if opaqueLike env name info && mentions env w.type info.type then
         problems := problems.push s!"{w.type}: {name} has no checkable body (postulate, opaque, foreign or substituted implementation) and its type mentions the witness"
+  let mut foreignSeen := #[]
   for (name, info) in scanned do
-    if substituted env name && (← (typeGenericResult env info.type).run') then
-      problems := problems.push s!"{name} is foreign or has a substituted implementation, and its result type is generic over types, so it could return a witness"
+    if isExtern env name then
+      foreignSeen := foreignSeen.push s!"{name} : {← (printed info.type).run'}"
+    if let some impl := Compiler.getImplementedBy? env name then
+      unless inScope env impl do
+        problems := problems.push s!"{name} is implemented by {impl}, which the audit does not scan"
+    if info.isUnsafe && !generatedImpl env name then
+      problems := problems.push s!"{name} is marked isUnsafe, and such code can produce a value of any type"
     let used := info.type.getUsedConstants ++
       ((info.value? (allowOpaque := true)).map Expr.getUsedConstants).getD #[]
-    for target in used.filter (anyValue env) do
+    for target in used.filter (otherPostulate env) do
       problems := problems.push s!"{name} uses {target}, which can produce a value of any type"
+  let foreignObserved := sorted foreignSeen.toList
+  let foreignExpected := sorted foreign
+  if foreignObserved != foreignExpected then
+    let extra := foreignObserved.filter (!foreignExpected.contains ·)
+    let missing := foreignExpected.filter (!foreignObserved.contains ·)
+    problems := problems.push
+      s!"foreign declarations differ from the pinned list\n  unexpected: {extra}\n  missing: {missing}"
   unless problems.isEmpty do
     throwError "constructor audit failed:\n{"\n".intercalate problems.toList}"
 
