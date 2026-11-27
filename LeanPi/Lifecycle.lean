@@ -19,9 +19,10 @@ between. Events that run without that mutex (queue reads and drains, `clear_queu
 start and end of `Agent.runMessages`, the error exit of a prompt task) can interleave between
 them.
 
-`Variant.real` is the behaviour that production runs. The other variants are earlier behaviours,
-kept so that their traces still fail, and mutants that break one property each. The theorems
-about the kernel are in `LeanPi.LifecycleTheorems`.
+`Variant.real` is the behaviour that production runs. A `Variant` is a set of switches, each off
+in production unless `Variant.real` says otherwise: earlier behaviours, kept so that their traces
+still fail, and mutants that each break one property. The theorems about the kernel are in
+`LeanPi.LifecycleTheorems`.
 -/
 
 namespace LeanPi.Lifecycle
@@ -31,10 +32,45 @@ inductive QueueMode where
   | oneAtATime | all
   deriving BEq, DecidableEq, Hashable, Repr, Inhabited
 
-/-- Which behaviour `lifecycleStep` follows. Production always passes `real`. -/
-inductive Variant where
-  | real
+/-- Which behaviour `lifecycleStep` follows. Production always passes `Variant.real`. -/
+structure Variant where
+  /-- After an RPC abort, the end of the run still continues with queued messages, and the next
+  turn starts uncancelled. -/
+  abortContinues : Bool := false
+  /-- A failed prompt clears `busy` in one step and emits its settlement in a later one, without
+  writing held bash records. -/
+  splitFail : Bool := false
+  /-- The end of a run decides to continue in one step and drains the follow-up queue in a later
+  one. -/
+  separateDrain : Bool := false
+  /-- A failed prompt that leaves queued messages reports its settlement as aborted. -/
+  failReportsQueued : Bool := false
+  -- Mutants.
+  /-- `runBegin` ignores an active run. -/
+  runIgnoresRunning : Bool := false
+  /-- `start` ignores an active run. -/
+  startIgnoresBusy : Bool := false
+  /-- The `compact` command ignores an active run. -/
+  compactIgnoresBusy : Bool := false
+  /-- A drain delivers messages without removing them. -/
+  drainKeeps : Bool := false
+  /-- `clear` empties only the steering queue. -/
+  clearKeepsFollowUp : Bool := false
+  /-- The end of a run settles even with queued messages. -/
+  settleIgnoresQueue : Bool := false
+  /-- A bash record is written at once, even during a run. -/
+  recordIgnoresBusy : Bool := false
+  /-- The end of a run settles without writing held bash records. -/
+  settleSkipsBash : Bool := false
+  /-- The end of a run continues even with empty queues. -/
+  continueWhenEmpty : Bool := false
+  /-- An abort does not record that the run was aborted. -/
+  abortForgotten : Bool := false
   deriving BEq, DecidableEq, Hashable, Repr, Inhabited
+
+/-- The behaviour that production runs. -/
+def Variant.real : Variant :=
+  { abortContinues := true, splitFail := true, separateDrain := true }
 
 /-- The shared run state. `α` is a queued message and `β` a bash record. -/
 structure LifecycleState (α β : Type) where private mk ::
@@ -54,11 +90,13 @@ structure LifecycleState (α β : Type) where private mk ::
   manual : Bool
   /-- A failed prompt cleared `busy` and has not emitted its settlement yet. -/
   owed : Bool
+  /-- An RPC abort arrived during the current run. -/
+  abortRequested : Bool
   deriving DecidableEq, Hashable, Repr
 
 /-- The state at startup: idle, with empty queues. -/
 def LifecycleState.init : LifecycleState α β :=
-  LifecycleState.mk false false [] [] false [] false false false
+  LifecycleState.mk false false [] [] false [] false false false false
 
 instance : Inhabited (LifecycleState α β) := ⟨LifecycleState.init⟩
 
@@ -90,11 +128,12 @@ inductive Event (α β : Type) where
   /-- A flush failed: hold the records it did not write again. -/
   | restore (records : List β)
   /-- The end of an RPC run, inside the lifecycle mutex: write held bash records, then continue
-  with queued messages or settle. `interrupted` is the process signal flag and `aborted` the
-  value the settlement reports. -/
-  | settle (interrupted aborted : Bool)
-  /-- The prompt task threw (`Rpc.startPrompt`). -/
-  | fail
+  with queued messages or settle. `interrupted` is the process signal flag, `aborted` whether the
+  run was aborted, and the modes are the steering and follow-up queue modes. -/
+  | settle (interrupted aborted : Bool) (steeringMode followUpMode : QueueMode)
+  /-- The prompt task threw (`Rpc.startPrompt`). `writeHeld` asks to write held bash records
+  first; it is false once that write has failed. -/
+  | fail (aborted writeHeld : Bool)
   /-- The prompt task emits the settlement of a failed run, reporting `aborted`. -/
   | emitOwed (aborted : Bool)
   /-- A compaction starts; `manual` for the RPC `compact` command. -/
@@ -123,8 +162,9 @@ inductive Effect (α β : Type) where
   | started
   /-- Write the held records, in order, then `next` if there is one. -/
   | flush (held : List β) (next : Option β)
-  /-- Run another turn; first drain the follow-up queue if `drainFollowUp`. -/
-  | continue (drainFollowUp : Bool)
+  /-- Run another turn with `messages`. With `separateDrain`, `messages` is empty and the caller
+  drains the follow-up queue itself if `drainFollowUp`. -/
+  | continue (messages : List α) (drainFollowUp : Bool)
   /-- Emit the run's settlement. -/
   | settled (aborted : Bool)
   deriving DecidableEq, Repr
@@ -144,19 +184,24 @@ def keep (mode : QueueMode) (queue : List α) : List α :=
 /-- The kernel: apply `event` to `s` under variant `v`. -/
 def lifecycleStep (v : Variant) (s : LifecycleState α β) (event : Event α β) :
     LifecycleState α β × Effect α β :=
-  let _ := v
   match event with
   | .enqueue followUp message =>
     if followUp then ({ s with followUp := s.followUp ++ [message] }, .none)
     else ({ s with steering := s.steering ++ [message] }, .none)
-  | .clear => ({ s with steering := [], followUp := [] }, .cleared s.steering s.followUp)
+  | .clear =>
+    if v.clearKeepsFollowUp then ({ s with steering := [] }, .cleared s.steering [])
+    else ({ s with steering := [], followUp := [] }, .cleared s.steering s.followUp)
   | .drain mode steering =>
-    if steering then ({ s with steering := keep mode s.steering }, .delivered (take mode s.steering))
-    else ({ s with followUp := keep mode s.followUp }, .delivered (take mode s.followUp))
-  | .abort => ({ s with cancelled := true }, .none)
+    let queue := if steering then s.steering else s.followUp
+    let rest := if v.drainKeeps then queue else keep mode queue
+    if steering then ({ s with steering := rest }, .delivered (take mode queue))
+    else ({ s with followUp := rest }, .delivered (take mode queue))
+  | .abort =>
+    ({ s with cancelled := true, abortRequested := s.abortRequested || (s.busy && !v.abortForgotten) },
+      .none)
   | .runBegin =>
-    if s.running then (s, .alreadyRunning)
-    else ({ s with running := true, cancelled := false }, .began)
+    if s.running && !v.runIgnoresRunning then (s, .alreadyRunning)
+    else ({ s with running := true, cancelled := s.abortRequested && !v.abortContinues }, .began)
   | .runEnd => ({ s with running := false }, .none)
   | .prompt behavior message =>
     if s.busy then
@@ -166,26 +211,39 @@ def lifecycleStep (v : Variant) (s : LifecycleState α β) (event : Event α β)
       | some false => ({ s with steering := s.steering ++ [message] }, .queued)
     else (s, .mayStart)
   | .start =>
-    if s.busy then (s, .rejectedBusy)
+    if s.busy && !v.startIgnoresBusy then (s, .rejectedBusy)
     else if s.manual then (s, .rejectedCompacting)
-    else ({ s with busy := true }, .started)
+    else ({ s with busy := true, abortRequested := false }, .started)
   | .abandon => ({ s with busy := false }, .none)
   | .record r =>
-    if s.busy then ({ s with pendingBash := s.pendingBash ++ [r] }, .none)
+    if s.busy && !v.recordIgnoresBusy then ({ s with pendingBash := s.pendingBash ++ [r] }, .none)
     else ({ s with pendingBash := [] }, .flush s.pendingBash (some r))
   | .flushHeld => ({ s with pendingBash := [] }, .flush s.pendingBash none)
   | .restore records => ({ s with pendingBash := records ++ s.pendingBash }, .none)
-  | .settle interrupted aborted =>
-    if !s.pendingBash.isEmpty then ({ s with pendingBash := [] }, .flush s.pendingBash none)
+  | .settle interrupted aborted steeringMode followUpMode =>
+    let stopped := interrupted || (s.abortRequested && !v.abortContinues)
+    if !s.pendingBash.isEmpty && !v.settleSkipsBash then
+      ({ s with pendingBash := [] }, .flush s.pendingBash none)
     else if !s.busy then (s, .none)
-    else if !(s.steering.isEmpty && s.followUp.isEmpty) && !interrupted then
-      (s, .continue s.steering.isEmpty)
-    else ({ s with busy := false }, .settled aborted)
-  | .fail => ({ s with busy := false, owed := true }, .none)
+    else if (!(s.steering.isEmpty && s.followUp.isEmpty) || v.continueWhenEmpty) && !stopped &&
+        !v.settleIgnoresQueue then
+      if v.separateDrain then (s, .continue [] s.steering.isEmpty)
+      else if s.steering.isEmpty then
+        ({ s with followUp := keep followUpMode s.followUp }, .continue (take followUpMode s.followUp) false)
+      else ({ s with steering := keep steeringMode s.steering }, .continue (take steeringMode s.steering) false)
+    else ({ s with busy := false }, .settled (aborted || stopped))
+  | .fail aborted writeHeld =>
+    if v.splitFail then ({ s with busy := false, owed := true }, .none)
+    else if !s.busy then (s, .none)
+    else if writeHeld && !s.pendingBash.isEmpty then
+      ({ s with pendingBash := [] }, .flush s.pendingBash none)
+    else
+      let queued := v.failReportsQueued && !(s.steering.isEmpty && s.followUp.isEmpty)
+      ({ s with busy := false }, .settled (aborted || (s.abortRequested && !v.abortContinues) || queued))
   | .emitOwed aborted =>
     if s.owed then ({ s with owed := false }, .settled aborted) else (s, .none)
   | .compactBegin manual =>
-    if manual && s.busy then (s, .rejectedBusy)
+    if manual && s.busy && !v.compactIgnoresBusy then (s, .rejectedBusy)
     else ({ s with compacting := true, manual := s.manual || manual }, .none)
   | .compactEnd => ({ s with compacting := false, manual := false }, .none)
 

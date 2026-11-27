@@ -68,7 +68,7 @@ private def startPrompt (rt : Runtime) (jobs : Jobs) (cmd : Command) (user : Use
   let task ← IO.asTask (prio := .dedicated) do
     try rt.submit user catch error =>
       (← IO.getStderr).putStrLn error.toString
-      discard (rt.queues.apply .fail)
+      discard (rt.queues.apply (.fail false false))
       let aborted ← rt.cancelled.get
       rt.queues.applyWith (.emitOwed aborted) fun
         | .settled aborted => rt.emit (JsonMode.settled aborted)

@@ -310,7 +310,8 @@ def Runtime.submit (rt : Runtime) (user : UserMessage) : IO Unit := do
       repeat
         let interrupted ← Terminal.interrupted
         let aborted := wasAborted || (← rt.interrupted)
-        let effect ← rt.queues.applyWith (.settle interrupted aborted) fun effect => do
+        let (steeringMode, followUpMode) ← rt.modes.get
+        let effect ← rt.queues.applyWith (.settle interrupted aborted steeringMode followUpMode) fun effect => do
           if let .settled aborted := effect then
             if attempt > 0 then
               let fields := [("attempt", toJson attempt), ("success", toJson retryError.isNone)]
@@ -319,9 +320,10 @@ def Runtime.submit (rt : Runtime) (user : UserMessage) : IO Unit := do
           return effect
         match effect with
         | .flush held _ => rt.appendHeld held
-        | .continue drainFollowUp =>
+        | .continue taken drainFollowUp =>
           rt.cancelled.set false
-          let messages ← if drainFollowUp then rt.queues.drain (← rt.modes.get).2 false else pure #[]
+          let messages := taken.toArray.map Message.user
+          let messages ← if drainFollowUp then rt.queues.drain (← rt.modes.get).2 false else pure messages
           unless messages.isEmpty do rt.queueUpdate
           return (true, messages)
         | _ => return (false, #[])

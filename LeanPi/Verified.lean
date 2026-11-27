@@ -1,6 +1,7 @@
 import LeanPi.AuditCanary
 import LeanPi.Auth
 import LeanPi.Guard
+import LeanPi.LifecycleTheorems
 import LeanPi.PackageSource
 import LeanPi.Settings
 
@@ -87,5 +88,43 @@ Hint: Type class instance resolution failures can be inspected with the `set_opt
 -/
 #guard_msgs in example (locked provider : String) (value : Option Lean.Json) :
     Nonempty (Auth.CheckedSplice locked provider value) := inferInstance
+
+-- The run lifecycle kernel. Each row of `FV-LEDGER.md` that a theorem settles names it here.
+
+-- ledger: L1 verdict
+/-- info: 'LeanPi.Lifecycle.real_runBegin_single' depends on axioms: [propext] -/
+#guard_msgs in #print axioms Lifecycle.real_runBegin_single
+
+-- ledger: L1 verdict
+/-- info: 'LeanPi.Lifecycle.real_start_single' depends on axioms: [propext] -/
+#guard_msgs in #print axioms Lifecycle.real_start_single
+
+-- ledger: L2 verdict
+/-- info: 'LeanPi.Lifecycle.real_exclusion' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lifecycle.real_exclusion
+
+-- ledger: L4 verdict
+/-- info: 'LeanPi.Lifecycle.real_interrupt_clears' depends on axioms: [propext] -/
+#guard_msgs in #print axioms Lifecycle.real_interrupt_clears
+
+-- ledger: L5 verdict
+/-- info: 'LeanPi.Lifecycle.real_conservation' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lifecycle.real_conservation
+
+-- ledger: L8 verdict
+/-- info: 'LeanPi.Lifecycle.real_record_held' depends on axioms: [propext] -/
+#guard_msgs in #print axioms Lifecycle.real_record_held
+
+-- ledger: L6 passing
+/-- info: 'LeanPi.Lifecycle.reportsQueued_continuations' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lifecycle.reportsQueued_continuations
+
+/-- error: Invalid `⟨...⟩` notation: Constructor for `LeanPi.Lifecycle.LifecycleState` is marked as private -/
+#guard_msgs in example : Lifecycle.LifecycleState Nat Nat :=
+  ⟨false, false, [], [], true, [], false, false, false, false⟩
+
+/-- error: invalid {...} notation, constructor for `Lifecycle.LifecycleState` is marked as private -/
+#guard_msgs in example (s : Lifecycle.LifecycleState Nat Nat) : Lifecycle.LifecycleState Nat Nat :=
+  { s with busy := true }
 
 end LeanPi.Verified
