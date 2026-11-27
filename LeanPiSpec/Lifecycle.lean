@@ -889,24 +889,24 @@ termination [quiet] rpc = RIdle ∧ wpc = WOff ∧ tail = 0 ∧ running = 0 ∧ 
     checkBash := false, checkEmpty := true, checkExclusion := false,
     checkRetry := false, canary := 0 }
 
--- R8, production: no prompt runs during a `compact` command fails.
+-- R8, old behaviour: no prompt runs during a `compact` command fails.
 -- ledger: R8 failing
 /-- error: ❌ Violation: safety_failure (violates: exclusion) -/
 #guard_msgs (substring := true) in
 #model_check interpreted {}
-  { variant := LeanPi.Lifecycle.Variant.real,
+  { variant := { LeanPi.Lifecycle.Variant.real with staleCompactEnd := true },
     maxPrompts := 2, maxQueued := 0, maxTurns := 0, maxBash := 0, maxCompacts := 2,
     withAbort := false, withClear := false, withThrow := false, withRetry := false,
     checkOrder := false, checkAbort := false, checkQueued := false,
     checkBash := false, checkEmpty := false, checkExclusion := true,
     checkRetry := false, canary := 0 }
 
--- R8, with the fix: no prompt runs during a `compact` command.
--- ledger: R8 passing
+-- R8, production: no prompt runs during a `compact` command.
+-- ledger: R8 verdict
 /-- info: ✅ No violation (explored 2218 states) -/
 #guard_msgs in
 #model_check interpreted {}
-  { variant := { LeanPi.Lifecycle.Variant.real with staleCompactEnd := false },
+  { variant := LeanPi.Lifecycle.Variant.real,
     maxPrompts := 2, maxQueued := 0, maxTurns := 0, maxBash := 0, maxCompacts := 2,
     withAbort := false, withClear := false, withThrow := false, withRetry := false,
     checkOrder := false, checkAbort := false, checkQueued := false,
@@ -1068,6 +1068,17 @@ termination [quiet] rpc = RIdle ∧ wpc = WOff ∧ tail = 0 ∧ running = 0 ∧ 
     checkOrder := false, checkAbort := false, checkQueued := false,
     checkBash := false, checkEmpty := false, checkExclusion := false,
     checkRetry := false, canary := 0 }
+
+-- All races at once on production (every check but R3's, which stays failing).
+/-- info: ✅ No violation (explored 8721732 states) -/
+#guard_msgs in
+#model_check interpreted {}
+  { variant := LeanPi.Lifecycle.Variant.real,
+    maxPrompts := 2, maxQueued := 1, maxTurns := 1, maxBash := 1, maxCompacts := 1,
+    withAbort := true, withClear := true, withThrow := true, withRetry := true,
+    checkOrder := true, checkAbort := true, checkQueued := false,
+    checkBash := true, checkEmpty := true, checkExclusion := true,
+    checkRetry := true, canary := 0 }
 
 
 end Lifecycle

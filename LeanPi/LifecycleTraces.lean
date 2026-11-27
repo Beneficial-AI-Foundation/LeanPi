@@ -255,7 +255,7 @@ def staleEnd : List E :=
 -- ledger: R8 failing
 #guard (effects compactOld staleEnd).getLast? == some .started
 
--- ledger: R8 passing
+-- ledger: R8 verdict
 #guard (effects compactFixed staleEnd).getLast? == some .rejectedCompacting
 
 -- ledger: R8 mutant

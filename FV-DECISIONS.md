@@ -170,8 +170,9 @@ package root, and the quoted lines are from those files.
 - **Question.** Injective state fingerprints, or Veil's 63-bit hash?
 - **Default.** The 63-bit hash, with a collision bound: if the hash behaves like a uniform
   function, a run that stores `n` states has a fingerprint collision with probability at most
-  `n(n-1)/2^64`, below `10^-7` for every lifecycle run. A collision could hide a state, so a
-  passing run is a test with that error bound, not a proof.
+  `n(n-1)/2^64`: below `4.2 * 10^-6` for the largest lifecycle run (8,721,732 states) and below
+  `10^-9` for the others. A collision could hide a state, so a passing run is a test with that
+  error bound, not a proof.
 - **Flip.** Pass `(fingerprintType := ...)` with an injective `StateFingerprint` instance.
 
 ## D14. What the lifecycle model assumes

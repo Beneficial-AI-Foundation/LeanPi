@@ -326,6 +326,10 @@ theorem real_continue_delivers (s : LifecycleState α β) (i a : Bool) (sm fm : 
     ms ≠ [] ∧ d = false :=
   continue_delivers .real rfl rfl s i a sm fm ms d st h
 
+theorem real_compactEnd_own (s : LifecycleState α β) (gen : Nat) (h : gen ≠ s.compactGen) :
+    lifecycleStep .real s (.compactEnd gen) = (s, .none) :=
+  compactEnd_own .real rfl s gen h
+
 /-- The variant under which continuations belong to their run: a failed prompt that leaves
 queued messages reports its settlement as aborted. -/
 def reportsQueued : Variant := { Variant.real with splitFail := false, failReportsQueued := true }
