@@ -89,8 +89,9 @@ module's source. The audit therefore works on elaborated terms:
 6. Every substituted implementation must be a scanned constant, so the rules here
    check it too.
 7. No scanned constant may be marked `isUnsafe`, except the implementation Lean
-   generates for an inductive type's `ctorIdx`, checked by its exact form. Such code can
-   produce a value of any type, for example with `unsafeCast`.
+   generates for an inductive type's `ctorIdx`. Both it and `ctorIdx` itself must be
+   exactly what Lean generates, so that the compiled code agrees with the checked
+   body. Such code can produce a value of any type, for example with `unsafeCast`.
 8. No scanned constant may use a postulate other than `propext`, `Classical.choice`
    and `Quot.sound` in its type or value. `sorryAx`, which a missing proof elaborates
    to, can produce a value of any type, a witness included, without the constructor.
@@ -238,22 +239,40 @@ private def otherPostulate (env : Environment) (name : Name) : Bool :=
   | some (.axiomInfo _) => !standardAxioms.contains name
   | _ => false
 
-private def lambdaBody : Expr → Expr
-  | .lam _ _ body _ => lambdaBody body
-  | e => e
+/-- The value Lean generates for `I.ctorIdx` (`Lean.mkCtorIdx`): `casesOn` returning
+each constructor's index. Rebuilt here to compare with the declared one. -/
+private def canonicalCtorIdx (ind : InductiveVal) : MetaM Expr := do
+  let us := ind.levelParams.map mkLevelParam
+  forallBoundedTelescope ind.type (ind.numParams + ind.numIndices) fun xs _ => do
+    let params := xs.extract 0 ind.numParams
+    let indices := xs.extract ind.numParams xs.size
+    withLocalDeclD `x (mkAppN (mkConst ind.name us) xs) fun x => do
+      let motive ← mkLambdaFVars (indices.push x) (mkConst ``Nat)
+      let mut value := mkAppN (mkConst (mkCasesOnName ind.name) (.one :: us)) params
+      value := mkApp (mkAppN (mkApp value motive) indices) x
+      for c in ind.ctors do
+        let ctor ← getConstInfoCtor c
+        let ctorType ← instantiateForall ctor.type params
+        value := mkApp value (← forallBoundedTelescope ctorType ctor.numFields fun ys _ =>
+          mkLambdaFVars ys (mkRawNatLit ctor.cidx))
+      mkLambdaFVars (xs.push x) value
 
 /-- Whether `info` is the implementation Lean generates for an inductive type `I`'s
-`I.ctorIdx`, which is marked `isUnsafe`: `fun params x => getObjTagNat (I params) x`, of
-type `Nat`. -/
-private def generatedImpl (env : Environment) (name : Name) (info : ConstantInfo) : Bool :=
-  match name with
-  | .str (.str ind "ctorIdx") "_impl" =>
-    let body := lambdaBody (info.value?.getD (.sort .zero))
-    (env.find? ind matches some (.inductInfo _)) &&
-      Compiler.getImplementedBy? env (.str ind "ctorIdx") == some name &&
-      info.type.getForallBody == .const ``Nat [] &&
-      body.isAppOfArity ``getObjTagNat 2 && body.appArg! == .bvar 0
-  | _ => false
+`I.ctorIdx`, which is marked `isUnsafe`. Both `I.ctorIdx` and `I.ctorIdx._impl` must be
+exactly what Lean generates, so the compiled tag read agrees with the checked body. -/
+private def generatedImpl (env : Environment) (name : Name) (info : ConstantInfo) :
+    MetaM Bool := do
+  let .str (.str indName "ctorIdx") "_impl" := name | return false
+  let some (.inductInfo ind) := env.find? indName | return false
+  let some ctorIdx := env.find? (.str indName "ctorIdx") | return false
+  unless ind.numCtors > 1 && Compiler.getImplementedBy? env ctorIdx.name == some name &&
+      ctorIdx.type == info.type && ctorIdx.value? == some (← canonicalCtorIdx ind) do
+    return false
+  let impl ← forallTelescope info.type fun args _ => do
+    let discr := args[args.size - 1]!
+    let indType ← inferType discr
+    mkLambdaFVars args (mkApp2 (mkConst ``getObjTagNat [← getLevel indType]) indType discr)
+  return info.value? == some impl
 
 /-- Whether `info` has no checkable body: a postulate, an `opaque` or foreign
 declaration, or one with a substituted implementation. -/
@@ -309,7 +328,7 @@ def run : CoreM Unit := do
     if let some impl := Compiler.getImplementedBy? env name then
       unless inScope env impl do
         problems := problems.push s!"{name} is implemented by {impl}, which the audit does not scan"
-    if info.isUnsafe && !generatedImpl env name info then
+    if info.isUnsafe && !(← (generatedImpl env name info).run') then
       problems := problems.push s!"{name} is marked isUnsafe, and such code can produce a value of any type"
     let used := info.type.getUsedConstants ++
       ((info.value? (allowOpaque := true)).map Expr.getUsedConstants).getD #[]
