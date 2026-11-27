@@ -200,12 +200,11 @@ def drainOld : Variant := { Variant.real with separateDrain := true }
 #guard effects Variant.real [.start, .record 1, settle, settle] ==
   [.started, .none, .flush [1] none, .settled false]
 
--- ledger: L8 failing
 -- ledger: R4 failing
 #guard settlesHolding bashOld [.start, .record 1, .fail false true, .emitOwed false] &&
   settlesHolding failOld [.start, .record 1, .fail false false, .emitOwed false]
 
--- ledger: L8 passing
+-- ledger: R4 verdict
 #guard !settlesHolding bashFixed [.start, .record 1, .fail false true, .fail false true] &&
   effects bashFixed [.start, .record 1, .fail false true, .fail false true] ==
     [.started, .none, .flush [1] none, .settled false]

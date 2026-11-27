@@ -308,6 +308,11 @@ theorem real_settled_once (s : LifecycleState α β) (ho : s.owed = 0) (es : Lis
     Alternates s.busy ((trace .real s es).2.filterMap (ack ∘ Prod.snd)) :=
   settled_once .real rfl rfl s ho es hn
 
+theorem real_settled_after_flush {s : LifecycleState α β} (h : Reachable .real s) (e : Event α β)
+    (b : Bool) (hw : ∀ a, e ≠ .fail a false) (he : (lifecycleStep .real s e).2 = .settled b) :
+    s.pendingBash = [] :=
+  settled_after_flush .real rfl rfl rfl h e b hw he
+
 /-- The variant under which continuations belong to their run: a failed prompt that leaves
 queued messages reports its settlement as aborted. -/
 def reportsQueued : Variant := { Variant.real with splitFail := false, failReportsQueued := true }

@@ -641,24 +641,24 @@ termination [quiet] rpc = RIdle ∧ wpc = WOff ∧ tail = 0 ∧ running = 0 ∧ 
     checkBash := false, checkEmpty := false, checkExclusion := false,
     canary := 0 }
 
--- R4, production: no settlement while a bash record is held fails.
+-- R4, old behaviour: no settlement while a bash record is held fails.
 -- ledger: R4 failing
 /-- error: ❌ Violation: safety_failure (violates: bash_flushed) -/
 #guard_msgs (substring := true) in
 #model_check interpreted {}
-  { variant := LeanPi.Lifecycle.Variant.real,
+  { variant := { LeanPi.Lifecycle.Variant.real with failKeepsBash := true },
     maxPrompts := 1, maxQueued := 0, maxTurns := 0, maxBash := 1,
     withAbort := false, withClear := false, withCompact := false, withThrow := true,
     checkOrder := false, checkAbort := false, checkQueued := false,
     checkBash := true, checkEmpty := false, checkExclusion := false,
     canary := 0 }
 
--- R4, with the fix: no settlement while a bash record is held.
--- ledger: R4 passing
+-- R4, production: no settlement while a bash record is held.
+-- ledger: R4 verdict
 /-- info: ✅ No violation (explored 50 states) -/
 #guard_msgs in
 #model_check interpreted {}
-  { variant := { LeanPi.Lifecycle.Variant.real with failKeepsBash := false },
+  { variant := LeanPi.Lifecycle.Variant.real,
     maxPrompts := 1, maxQueued := 0, maxTurns := 0, maxBash := 1,
     withAbort := false, withClear := false, withCompact := false, withThrow := true,
     checkOrder := false, checkAbort := false, checkQueued := false,
