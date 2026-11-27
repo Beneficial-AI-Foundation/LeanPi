@@ -1,6 +1,7 @@
 import Lean.Data.Json
 import Std.Time.DateTime.Timestamp
 import LeanPi.Compat.Json
+import LeanPi.Lock
 
 namespace LeanPi.Auth
 open Lean
@@ -421,55 +422,100 @@ private def runQuiet (cmd : String) (args : Array String) : IO Unit := do
   let child ← IO.Process.spawn { cmd, args, stdin := .null, stdout := .null, stderr := .null }
   unless (← child.wait) == 0 do throw (IO.userError "Could not update auth.json storage")
 
-private def acquire (lock : System.FilePath) (cancelled : BaseIO Bool) : IO Unit := do
+/-- How old a lock with modification time `time` is, in milliseconds (0 if it is in the future). -/
+private def ageMs (time : IO.FS.SystemTime) : IO Nat := do
+  let mtime := time.sec * 1000 + Int.ofNat (time.nsec.toNat / 1000000)
+  return (Int.ofNat (← nowMs) - mtime).toNat
+
+/-- Apply one event to the `auth.json` lock client (`LeanPi.Lock`). -/
+private def lockEvent (client : IO.Ref Lock.LockClient) (event : Lock.LockEvent) : BaseIO Lock.LockEffect :=
+  client.modifyGet fun s => (Lock.lockStep .real .auth s event).swap
+
+/-- Take the lock: `mkdir`, and when it exists, stat it and remove it if it is stale and unchanged
+on a second stat, until the kernel says the lock is the client's. -/
+private def acquire (lock : System.FilePath) (cancelled : BaseIO Bool)
+    (client : IO.Ref Lock.LockClient) : IO Unit := do
   let deadline := (← IO.monoMsNow) + 30000
   let mut delay := 10
-  while true do
-    if ← cancelled then throw (IO.userError "Request aborted")
-    try
-      IO.FS.createDir lock
-      return
-    catch
-      | .alreadyExists .. => pure ()
-      | _ => throw (IO.userError "Could not acquire auth.json lock")
-    if let some time ← modified lock then
-      let mtime := time.sec * 1000 + Int.ofNat (time.nsec.toNat / 1000000)
-      if mtime + 30000 < Int.ofNat (← nowMs) && (← modified lock) == some time then
-        try IO.FS.removeDir lock catch
-          | .noFileOrDirectory .. => pure ()
-          | _ => throw (IO.userError "Could not remove stale auth.json lock")
-        continue
-    if (← IO.monoMsNow) >= deadline then throw (IO.userError "Timed out waiting for auth.json lock")
-    IO.sleep delay.toUInt32
-    delay := min (delay * 2) 1000
+  let mut seen : Option IO.FS.SystemTime := none
+  let mut effect ← lockEvent client .begin
+  repeat
+    match effect with
+    | .mkdir =>
+      if ← cancelled then throw (IO.userError "Request aborted")
+      let created ← try
+          IO.FS.createDir lock
+          pure true
+        catch
+          | .alreadyExists .. => pure false
+          | _ => throw (IO.userError "Could not acquire auth.json lock")
+      effect ← lockEvent client (.mkdirResult created)
+    | .stat =>
+      seen ← modified lock
+      effect ← match seen with
+        | some time => do lockEvent client (.statResult true (← ageMs time))
+        | none => lockEvent client (.statResult false 0)
+    | .stat2 => effect ← lockEvent client (.stat2Result ((← modified lock) == seen))
+    | .removeStale =>
+      try IO.FS.removeDir lock catch
+        | .noFileOrDirectory .. => pure ()
+        | _ => throw (IO.userError "Could not remove stale auth.json lock")
+      effect ← lockEvent client .removed
+    | .wait =>
+      let expired := (← IO.monoMsNow) >= deadline
+      unless expired do
+        IO.sleep delay.toUInt32
+        delay := min (delay * 2) 1000
+      effect ← lockEvent client (.waited expired)
+    | .gaveUp => throw (IO.userError "Timed out waiting for auth.json lock")
+    | _ => return
 
 /-- Pi uses proper-lockfile's directory beside the canonical auth file. Refresh polls the
-lease during HTTP and renews before Pi's synchronous readers can consider it stale. -/
+lease during HTTP and renews before Pi's synchronous readers can consider it stale. The action
+gets `renew`, for each HTTP poll, and `commit`, which renews before the `rename` that commits. -/
 private def withLock (path : System.FilePath) (cancelled : BaseIO Bool)
-    (action : IO Unit → IO α) : IO α := do
+    (action : (renew commit : IO Unit) → IO α) : IO α := do
   let lock : System.FilePath := ⟨path.toString ++ ".lock"⟩
-  acquire lock cancelled
+  let client ← IO.mkRef Lock.LockClient.init
+  acquire lock cancelled client
   let mtime ← IO.mkRef (← modified lock)
+  discard (lockEvent client .recorded)
   let lastRenewed ← IO.mkRef (← IO.monoMsNow)
-  let verify := do
-    let time ← mtime.get
-    unless time.isSome && (← modified lock) == time do
-      throw (IO.userError "Lost auth.json lock")
-  let renew := do
-    verify
-    let now ← IO.monoMsNow
-    if now - (← lastRenewed.get) >= 2000 then
-      runQuiet "/usr/bin/touch" #["-cm", lock.toString]
-      mtime.set (← modified lock)
-      lastRenewed.set now
+  -- Carry out the kernel's effects until it lets the action run or commit.
+  let drive (first : Lock.LockEffect) : IO Unit := do
+    let mut effect := first
+    let mut now := 0
+    repeat
+      match effect with
+      | .verify =>
+        let time ← mtime.get
+        effect ← lockEvent client (.verifyResult (time.isSome && (← modified lock) == time))
+      | .lost => throw (IO.userError "Lost auth.json lock")
+      | .sample =>
+        now ← IO.monoMsNow
+        effect ← lockEvent client (.sampleResult (now - (← lastRenewed.get)))
+      | .touch =>
+        runQuiet "/usr/bin/touch" #["-cm", lock.toString]
+        effect ← lockEvent client .touched
+      | .recordTouch =>
+        mtime.set (← modified lock)
+        lastRenewed.set now
+        effect ← lockEvent client .touchRecorded
+      | _ => return
+  let renew := do drive (← lockEvent client .renew)
+  let commit := do drive (← lockEvent client .commitRequested)
   try
     if ← cancelled then throw (IO.userError "Request aborted")
-    renew
-    action renew
+    drive (← lockEvent client .clockStarted)
+    action renew commit
   finally
     try
-      if (← mtime.get).isSome && (← modified lock) == (← mtime.get) then
-        IO.FS.removeDir lock
+      if (← lockEvent client .finish) == .releaseStat then
+        let time ← mtime.get
+        if (← lockEvent client (.releaseResult (time.isSome && (← modified lock) == time))) ==
+            .releaseRemove then
+          IO.FS.removeDir lock
+          discard (lockEvent client .releaseRemoved)
     catch _ => pure ()
 
 /-- Read one provider credential. Errors omit file contents and provider-supplied values. -/
@@ -483,7 +529,7 @@ def readLocked (provider : String) (cancelled : BaseIO Bool) : IO (Option Creden
   let path := (← agentDir) / "auth.json"
   unless ← path.pathExists do return none
   let path ← IO.FS.realPath path
-  withLock path cancelled fun _ => do
+  withLock path cancelled fun _ _ => do
     credentialAt (← readEntries path) provider
 
 private def withStagingFile (parent : System.FilePath)
@@ -557,7 +603,7 @@ Change `provider`'s entry in auth.json, inside the caller's lock, in this order:
 If the check fails, auth.json is left as it is. Login and refresh (`keep`) then keep the new value
 alone in a recovery file, built without `splice`; logout keeps nothing.
 -/
-private def writeEntries (path : System.FilePath) (renew : IO Unit) (provider : String)
+private def writeEntries (path : System.FilePath) (commit : IO Unit) (provider : String)
     (plan : Json → IO (Plan α)) (splice : String → String → IO (Option Json → String) := editEntry)
     (keep : Bool := true) : IO α := do
   let (content, old) ← readDocument path
@@ -587,7 +633,7 @@ private def writeEntries (path : System.FilePath) (renew : IO Unit) (provider : 
       h.putStr checked.text
       h.flush
       try
-        renew
+        commit
         IO.FS.rename stage path
       catch _ =>
         -- Logout acquired nothing new, so a retry is safe and no snapshot is kept.
@@ -607,8 +653,8 @@ private def oauthFields (credential : OAuthCredentials) : List (String × Json) 
 def storeOAuth (provider : String) (credential : OAuthCredentials)
     (splice : String → String → IO (Option Json → String) := editEntry) : IO Unit := do
   let path ← ensureAuthFile
-  withLock path (pure false) fun renew =>
-    writeEntries path renew provider (splice := splice) fun _ =>
+  withLock path (pure false) fun _ commit =>
+    writeEntries path commit provider (splice := splice) fun _ =>
       pure (.change (pure (.set (Json.mkObj (oauthFields credential)), ())))
 
 def remove (provider : String) : IO Unit := do
@@ -619,8 +665,8 @@ def remove (provider : String) : IO Unit := do
   catch
     | .noFileOrDirectory .. => return
     | e => throw e
-  withLock path (pure false) fun renew =>
-    writeEntries path renew provider (keep := false) fun entries => do
+  withLock path (pure false) fun _ commit =>
+    writeEntries path commit provider (keep := false) fun entries => do
       let .ok members := entries.getObj? | throw (IO.userError "Invalid auth.json")
       return if members.contains provider then .change (pure (.remove, ())) else .unchanged ()
 
@@ -634,8 +680,8 @@ def refreshOAuth (provider : String) (cancelled : BaseIO Bool)
   let path := (← agentDir) / "auth.json"
   unless ← path.pathExists do return none
   let path ← IO.FS.realPath path
-  withLock path cancelled fun renew =>
-    writeEntries path renew provider (splice := splice) fun entries => do
+  withLock path cancelled fun renew commit =>
+    writeEntries path commit provider (splice := splice) fun entries => do
       let some (.oauth current) ← credentialAt entries provider | return .unchanged none
       unless ← needed current do return .unchanged (some current)
       if ← cancelled then throw (IO.userError "Request aborted")

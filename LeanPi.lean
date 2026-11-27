@@ -21,6 +21,7 @@ import LeanPi.InteractiveProvider
 import LeanPi.JsonMode
 import LeanPi.JsonModeEvents
 import LeanPi.Lifecycle
+import LeanPi.Lock
 import LeanPi.LifecycleTheorems
 import LeanPi.LifecycleTraces
 import LeanPi.OAuth
@@ -163,7 +164,11 @@ def witnesses : List Witness := [
     minters := ["LeanPi.Lifecycle.LifecycleState.init", "LeanPi.Lifecycle.lifecycleStep"]
     generated := []
     kernel := `LeanPi.Lifecycle
-    proofs := `LeanPi.LifecycleTheorems }
+    proofs := `LeanPi.LifecycleTheorems },
+  { type := ``LeanPi.Lock.LockClient
+    minters := ["LeanPi.Lock.LockClient.init", "LeanPi.Lock.lockStep"]
+    generated := []
+    kernel := `LeanPi.Lock }
 ]
 
 /-- Every foreign declaration and its reachable constructors. Review a new or changed

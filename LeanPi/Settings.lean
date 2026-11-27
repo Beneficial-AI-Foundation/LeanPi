@@ -1,5 +1,6 @@
 import LeanPi.Agent
 import LeanPi.Compat.Json
+import LeanPi.Lock
 
 namespace LeanPi.Settings
 open Lean System
@@ -37,30 +38,51 @@ private def lockTime (path : FilePath) : IO (Option IO.FS.SystemTime) := do
     | .noFileOrDirectory .. => return none
     | error => throw error
 
+/-- Apply one event to a settings or trust lock client (`LeanPi.Lock`). -/
+private def lockEvent (client : IO.Ref Lock.LockClient) (event : Lock.LockEvent) : BaseIO Lock.LockEffect :=
+  client.modifyGet fun s => (Lock.lockStep .real .config s event).swap
+
 private def withConfigLock (path : FilePath) (action : IO α) : IO α := do
   -- Pi's settings and trust locks are mkdir locks beside the configured pathname.
   let lock := lockPath path
-  let mut acquired := false
-  for attempt in [:10] do
-    try
-      IO.FS.createDir lock
-      acquired := true
-      break
-    catch
-      | .alreadyExists .. => pure ()
-      | error => throw error
-    if let some time ← lockTime lock then
-      let modified := time.sec * 1000 + Int.ofNat (time.nsec.toNat / 1000000)
-      if modified + 10000 < Int.ofNat (← nowMs) && (← lockTime lock) == some time then
-        try IO.FS.removeDir lock catch
-          | .noFileOrDirectory .. => pure ()
+  let client ← IO.mkRef Lock.LockClient.init
+  let mut seen : Option IO.FS.SystemTime := none
+  let mut effect ← lockEvent client .begin
+  repeat
+    match effect with
+    | .mkdir =>
+      let created ← try
+          IO.FS.createDir lock
+          pure true
+        catch
+          | .alreadyExists .. => pure false
           | error => throw error
-        continue
-    if attempt < 9 then IO.sleep 20
-  unless acquired do throw (IO.userError s!"Could not lock {path}")
+      effect ← lockEvent client (.mkdirResult created)
+    | .stat =>
+      seen ← lockTime lock
+      effect ← match seen with
+        | some time => do
+          let modified := time.sec * 1000 + Int.ofNat (time.nsec.toNat / 1000000)
+          lockEvent client (.statResult true (Int.ofNat (← nowMs) - modified).toNat)
+        | none => lockEvent client (.statResult false 0)
+    | .stat2 => effect ← lockEvent client (.stat2Result ((← lockTime lock) == seen))
+    | .removeStale =>
+      try IO.FS.removeDir lock catch
+        | .noFileOrDirectory .. => pure ()
+        | error => throw error
+      effect ← lockEvent client .removed
+    | .wait =>
+      IO.sleep 20
+      effect ← lockEvent client (.waited false)
+    | .gaveUp => throw (IO.userError s!"Could not lock {path}")
+    | _ => break
   let time ← lockTime lock
+  discard (lockEvent client .recorded)
   try action finally
-    if time.isSome && (← lockTime lock) == time then IO.FS.removeDir lock
+    if (← lockEvent client .finish) == .releaseStat then
+      if (← lockEvent client (.releaseResult (time.isSome && (← lockTime lock) == time))) == .releaseRemove then
+        IO.FS.removeDir lock
+        discard (lockEvent client .releaseRemoved)
 
 private def readConfig (path : FilePath) : IO Json := do
   if !(← path.pathExists) && !(← (lockPath path).pathExists) then return Json.mkObj []

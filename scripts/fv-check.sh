@@ -46,6 +46,7 @@ Permit
 ProjectAccess
 CheckedSplice
 LifecycleState
+LockClient
 '
 
 # Files that may write a witness constructor without counting (the audit
@@ -64,6 +65,7 @@ authorizeCall: LeanPi/Guard.lean LeanPi/Agent.lean
 projectInputs: LeanPi/Settings.lean
 lifecycleStep: LeanPi/Lifecycle.lean LeanPi/LifecycleTheorems.lean LeanPi/LifecycleTraces.lean LeanPi/Agent.lean
 closePending: LeanPi/Transcript.lean LeanPi/TranscriptTheorems.lean LeanPi/Agent.lean
+lockStep: LeanPi/Lock.lean LeanPi/Auth.lean LeanPi/Settings.lean
 closeTrailing: LeanPi/Transcript.lean LeanPi/TranscriptTheorems.lean
 keepUnmatched: LeanPi/Transcript.lean LeanPi/TranscriptTheorems.lean
 checkParent: LeanPi/Session.lean
@@ -74,12 +76,14 @@ fromCompactionOnly: LeanPi/Session.lean
 # Kernel modules, which own their state, and the files where production applies each
 # kernel's step function. In those files every call passes `.real`, the production variant.
 KERNEL_FILES='
+LeanPi/Lock.lean
 LeanPi/Lifecycle.lean
 LeanPi/LifecycleTheorems.lean
 LeanPi/LifecycleTraces.lean
 '
 KERNEL_CALLS='
 lifecycleStep: LeanPi/Agent.lean
+lockStep: LeanPi/Auth.lean LeanPi/Settings.lean
 '
 
 # Words that may not appear (whole word) in a specification under LeanPiSpec*/: proof holes,
