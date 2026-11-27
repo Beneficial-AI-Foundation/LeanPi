@@ -81,6 +81,22 @@ def emptyContinuation (v : Variant) (events : List E) : Bool :=
     | .continue [] _ => true
     | _ => false
 
+/-! ## Variants
+
+Each race's fix is a switch of `Variant`. `fixed r` is production with race `r`'s fix, and
+`old r` production with the earlier behaviour; once the fix lands in `Variant.real`, `fixed r` is
+production itself. The failed-prompt fixes (R2, R4) build on each other.
+-/
+
+def abortFixed : Variant := { Variant.real with abortContinues := false }
+def abortOld : Variant := { Variant.real with abortContinues := true }
+def failFixed : Variant := { Variant.real with splitFail := false }
+def failOld : Variant := { Variant.real with splitFail := true }
+def bashFixed : Variant := { Variant.real with splitFail := false, failKeepsBash := false }
+def bashOld : Variant := { Variant.real with splitFail := false, failKeepsBash := true }
+def drainFixed : Variant := { Variant.real with separateDrain := false }
+def drainOld : Variant := { Variant.real with separateDrain := true }
+
 -- Single flight.
 
 -- ledger: L1 canary
@@ -100,19 +116,27 @@ def emptyContinuation (v : Variant) (events : List E) : Bool :=
 #guard (final { compactIgnoresBusy := true } [.start, .compactBegin true]).busy &&
   (final { compactIgnoresBusy := true } [.start, .compactBegin true]).manual
 
--- RPC abort: today's run continues with the queued follow-up after an abort.
+-- RPC abort (row R1): before the fix, the end of a run continued with a follow-up queued
+-- before the abort.
 
 -- ledger: L3 canary
+-- ledger: R1 canary
 #guard (final Variant.real [.start, .enqueue true 1, .abort]).abortRequested &&
   (final Variant.real [.start, .enqueue true 1, .abort]).followUp == [1]
 
 -- ledger: L3 failing
-#guard continuesAfterAbort Variant.real [.start, .enqueue true 1, .abort, settle] &&
-  !continuesAfterAbort { Variant.real with abortContinues := false }
-    [.start, .enqueue true 1, .abort, settle]
+-- ledger: R1 failing
+#guard continuesAfterAbort abortOld [.start, .enqueue true 1, .abort, settle]
+
+-- ledger: L3 passing
+#guard !continuesAfterAbort abortFixed [.start, .enqueue true 1, .abort, settle] &&
+  effects abortFixed [.start, .enqueue true 1, .abort, settle] ==
+    [.started, .none, .none, .settled true] &&
+  (final abortFixed [.start, .enqueue true 1, .abort, settle]).followUp == [1]
 
 -- ledger: L3 mutant
-#guard continuesAfterAbort { Variant.real with abortContinues := false, abortForgotten := true }
+-- ledger: R1 mutant
+#guard continuesAfterAbort { abortFixed with abortForgotten := true }
   [.start, .enqueue true 1, .abort, settle]
 
 -- Interactive interrupt.
@@ -136,65 +160,81 @@ def emptyContinuation (v : Variant) (events : List E) : Bool :=
 #guard effects { drainKeeps := true } [.enqueue false 1, .drain .all true, .drain .all true] ==
   [.none, .delivered [1], .delivered [1]]
 
--- Continuations belong to their run. A failed prompt settles as not aborted with its queued
--- messages still queued, as in Pi.
+-- Continuations belong to their run (rows L6 and R3). A failed prompt settles as not aborted
+-- with its queued messages still queued, as in Pi.
 
 -- ledger: L6 canary
-#guard effects Variant.real [.start, .enqueue true 1, settle] == [.started, .none, .continue [] true]
+-- ledger: R3 canary
+#guard effects Variant.real [.start, .enqueue true 1, settle] ==
+  [.started, .none, .continue [] true]
 
 -- ledger: L6 failing
-#guard strandsQueued Variant.real [.start, .enqueue true 1, .fail false false, .emitOwed false] &&
-  !strandsQueued { Variant.real with splitFail := false, failReportsQueued := true }
-    [.start, .enqueue true 1, .fail false true]
+#guard strandsQueued Variant.real [.start, .enqueue true 1, .fail false true, .emitOwed false]
 
 -- ledger: L6 mutant
-#guard strandsQueued
-  { Variant.real with splitFail := false, failReportsQueued := true, settleIgnoresQueue := true }
+-- ledger: R3 mutant
+#guard strandsQueued { LeanPi.Lifecycle.reportsQueued with settleIgnoresQueue := true }
   [.start, .enqueue true 1, settle]
 
--- Settlement order.
+-- Settlement order (row R2): before the fix, a failed prompt cleared `busy` and emitted its
+-- settlement in a later step, after the next prompt could be acknowledged.
 
 -- ledger: L7 canary
+-- ledger: R2 canary
 #guard acks Variant.real [.start, settle, .start, settle] == [true, false, true, false]
 
 -- ledger: L7 failing
-#guard acks Variant.real [.start, .fail false false, .start, .emitOwed false] == [true, true, false] &&
-  acks { Variant.real with splitFail := false } [.start, .fail false true, .start] == [true, false, true]
+-- ledger: R2 failing
+#guard acks failOld [.start, .fail false false, .start, .emitOwed false] == [true, true, false]
+
+-- ledger: L7 passing
+#guard acks failFixed [.start, .fail false true, .start, .emitOwed false] == [true, false, true]
 
 -- ledger: L7 mutant
-#guard acks { Variant.real with splitFail := false, startIgnoresBusy := true } [.start, .start] ==
-  [true, true]
+-- ledger: R2 mutant
+#guard acks { failFixed with startIgnoresBusy := true } [.start, .start] == [true, true]
 
--- Bash records: held during a run, written before its settlement.
+-- Bash records: held during a run, written before its settlement (row R4): before the fix, a
+-- failed prompt settled without writing them.
 
 -- ledger: L8 canary
+-- ledger: R4 canary
 #guard effects Variant.real [.start, .record 1, settle, settle] ==
   [.started, .none, .flush [1] none, .settled false]
 
 -- ledger: L8 failing
-#guard settlesHolding Variant.real [.start, .record 1, .fail false false, .emitOwed false] &&
-  !settlesHolding { Variant.real with splitFail := false } [.start, .record 1, .fail false true, .fail false true]
+-- ledger: R4 failing
+#guard settlesHolding bashOld [.start, .record 1, .fail false true, .emitOwed false] &&
+  settlesHolding failOld [.start, .record 1, .fail false false, .emitOwed false]
+
+-- ledger: L8 passing
+#guard !settlesHolding bashFixed [.start, .record 1, .fail false true, .fail false true] &&
+  effects bashFixed [.start, .record 1, .fail false true, .fail false true] ==
+    [.started, .none, .flush [1] none, .settled false]
 
 -- ledger: L8 mutant
-#guard effects { Variant.real with splitFail := false, recordIgnoresBusy := true } [.start, .record 1] ==
-  [.started, .flush [] (some 1)] &&
-  settlesHolding { Variant.real with splitFail := false, settleSkipsBash := true } [.start, .record 1, settle]
+-- ledger: R4 mutant
+#guard effects { bashFixed with recordIgnoresBusy := true } [.start, .record 1] ==
+    [.started, .flush [] (some 1)] &&
+  settlesHolding { bashFixed with settleSkipsBash := true } [.start, .record 1, settle]
 
--- A continuation delivers a message. Today the end of a run decides to continue in one step and
--- drains the follow-up queue in another, so a `clear_queue` in between leaves the turn empty.
+-- A continuation delivers a message (row R7): before the fix, the end of a run decided to
+-- continue in one step and drained the follow-up queue in another, so a `clear_queue` in between
+-- left the next turn without a message.
 
 -- ledger: R7 canary
-#guard effects Variant.real [.start, .enqueue true 1, settle, .drain .oneAtATime false] ==
-  [.started, .none, .continue [] true, .delivered [1]]
+#guard effects Variant.real [.start, .enqueue true 1, settle] ==
+  [.started, .none, .continue [] true]
 
 -- ledger: R7 failing
-#guard effects Variant.real [.start, .enqueue true 1, settle, .clear, .drain .oneAtATime false] ==
-    [.started, .none, .continue [] true, .cleared [] [1], .delivered []] &&
-  effects { Variant.real with separateDrain := false } [.start, .enqueue true 1, settle, .clear] ==
+#guard effects drainOld [.start, .enqueue true 1, settle, .clear, .drain .oneAtATime false] ==
+    [.started, .none, .continue [] true, .cleared [] [1], .delivered []]
+
+-- ledger: R7 passing
+#guard effects drainFixed [.start, .enqueue true 1, settle, .clear] ==
     [.started, .none, .continue [1] false, .cleared [] []]
 
 -- ledger: R7 mutant
-#guard emptyContinuation { Variant.real with separateDrain := false, continueWhenEmpty := true }
-  [.start, settle]
+#guard emptyContinuation { drainFixed with continueWhenEmpty := true } [.start, settle]
 
 end LeanPi.Lifecycle.Traces

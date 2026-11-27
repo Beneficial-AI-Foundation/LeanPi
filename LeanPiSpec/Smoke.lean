@@ -10,11 +10,14 @@ it frees the lock when it leaves. The file checks the `mutex` safety property tw
 
 * `#model_check` explores every reachable state of a two-process instance;
 * `#check_invariants` checks with the SMT solver cvc5 that `mutex` and `locked_if_critical`
-  together are an inductive invariant, for any number of processes. Veil trusts cvc5's answer:
-  it does not rebuild it as a Lean proof.
+  together are an inductive invariant, for any number of processes. With
+  `veil.smt.trust false`, Veil rebuilds each of cvc5's answers as a Lean proof, which the kernel
+  checks.
 
 Building this file runs both checks; `lake build LeanPiSpec` fails if either fails.
 -/
+
+set_option veil.smt.trust false
 
 veil module Smoke
 

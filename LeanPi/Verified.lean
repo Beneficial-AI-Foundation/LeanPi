@@ -2,6 +2,7 @@ import LeanPi.AuditCanary
 import LeanPi.Auth
 import LeanPi.Guard
 import LeanPi.LifecycleTheorems
+import LeanPi.Interactive
 import LeanPi.PackageSource
 import LeanPi.Settings
 
@@ -118,6 +119,24 @@ Hint: Type class instance resolution failures can be inspected with the `set_opt
 -- ledger: L6 passing
 /-- info: 'LeanPi.Lifecycle.reportsQueued_continuations' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lifecycle.reportsQueued_continuations
+
+-- Interactive compaction (row R6). Each command whose handler changes the session (directly, or
+-- through the menu it opens) is refused while the worker runs a request or a compaction, so the
+-- worker is then the only writer of the session reference.
+
+/-- The commands whose handlers change the interactive session. -/
+private def sessionCommands : List String :=
+  ["/new", "/resume", "/tree", "/model", "/name", "/fork", "/thinking", "/compact", "/reload", "/trust"]
+
+-- ledger: R6 verdict
+#guard sessionCommands.all (Interactive.refusedWhileRunning true ·) &&
+  sessionCommands.all (!Interactive.refusedWhileRunning false ·)
+
+-- ledger: R6 canary
+#guard Interactive.refusedWhileRunning true "/compact" && !Interactive.refusedWhileRunning true "/help"
+
+-- ledger: R6 mutant
+#guard !sessionCommands.all (Interactive.refusedWhileRunning true · (Interactive.busyCommands.erase "/name"))
 
 /-- error: Invalid `⟨...⟩` notation: Constructor for `LeanPi.Lifecycle.LifecycleState` is marked as private -/
 #guard_msgs in example : Lifecycle.LifecycleState Nat Nat :=

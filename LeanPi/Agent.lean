@@ -13,8 +13,8 @@ abbrev Kernel := Lifecycle.LifecycleState UserMessage BashExecutionMessage
 abbrev KernelEvent := Lifecycle.Event UserMessage BashExecutionMessage
 abbrev KernelEffect := Lifecycle.Effect UserMessage BashExecutionMessage
 
-/-- The lifecycle kernel's state behind a mutex. Every change goes through `lifecycleStep`, one
-event per critical section. -/
+/-- The lifecycle kernel's state behind a mutex. Every change goes through the kernel's step
+function, one event per critical section. -/
 structure Queues where
   private mk ::
   private state : Std.Mutex Kernel

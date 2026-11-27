@@ -40,6 +40,8 @@ structure Variant where
   /-- A failed prompt clears `busy` in one step and emits its settlement in a later one, without
   writing held bash records. -/
   splitFail : Bool := false
+  /-- A failed prompt settles without writing held bash records. -/
+  failKeepsBash : Bool := false
   /-- The end of a run decides to continue in one step and drains the follow-up queue in a later
   one. -/
   separateDrain : Bool := false
@@ -70,7 +72,7 @@ structure Variant where
 
 /-- The behaviour that production runs. -/
 def Variant.real : Variant :=
-  { abortContinues := true, splitFail := true, separateDrain := true }
+  { abortContinues := true, splitFail := true, failKeepsBash := true, separateDrain := true }
 
 /-- The shared run state. `α` is a queued message and `β` a bash record. -/
 structure LifecycleState (α β : Type) where private mk ::
@@ -235,7 +237,7 @@ def lifecycleStep (v : Variant) (s : LifecycleState α β) (event : Event α β)
   | .fail aborted writeHeld =>
     if v.splitFail then ({ s with busy := false, owed := s.owed + 1 }, .none)
     else if !s.busy then (s, .none)
-    else if writeHeld && !s.pendingBash.isEmpty then
+    else if writeHeld && !v.failKeepsBash && !s.pendingBash.isEmpty then
       ({ s with pendingBash := [] }, .flush s.pendingBash none)
     else
       let queued := v.failReportsQueued && !(s.steering.isEmpty && s.followUp.isEmpty)

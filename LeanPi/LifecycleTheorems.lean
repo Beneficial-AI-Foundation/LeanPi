@@ -236,12 +236,13 @@ theorem record_held (v : Variant) (hv : v.recordIgnoresBusy = false) (s : Lifecy
 
 /-- A settlement is emitted only once every held record has been released for writing; the only
 exception is a failed prompt whose write of held records failed (`writeHeld = false`). -/
-theorem settled_after_flush (v : Variant) (hs : v.splitFail = false) (hk : v.settleSkipsBash = false)
+theorem settled_after_flush (v : Variant) (hs : v.splitFail = false) (hf : v.failKeepsBash = false)
+    (hk : v.settleSkipsBash = false)
     {s : LifecycleState α β} (h : Reachable v s) (e : Event α β) (b : Bool)
     (hw : ∀ a, e ≠ .fail a false) (he : (lifecycleStep v s e).2 = .settled b) :
     s.pendingBash = [] := by
   have ho := not_owed v hs h
-  cases e <;> simp only [lifecycleStep, hs, hk, ho] at he <;> (repeat' split at he) <;> simp_all
+  cases e <;> simp only [lifecycleStep, hs, hf, hk, ho] at he <;> (repeat' split at he) <;> simp_all
 
 /-! ## A continuation delivers a message -/
 

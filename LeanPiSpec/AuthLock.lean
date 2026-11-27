@@ -9,7 +9,7 @@ Pi and LeanPi guard `auth.json` with the same lock: the directory `auth.json.loc
 `mkdir` and judged stale by its modification time. This module models both programs' lock code and
 checks which invariants each mix of processes can break. These explicit-state checks assume that
 distinct reachable states have distinct fingerprints after Veil truncates their 64-bit hashes to
-63 bits. The separate SMT check in `Smoke.lean` trusts cvc5 without reconstructing a Lean proof.
+63 bits.
 `sh scripts/fv-check.sh` audits the production sources. The two spec builds run the lock checks.
 
 ## Code modelled
@@ -85,7 +85,7 @@ lock after observing a stale lock.
    lock's mtime only every 15 s, and the refresh then writes `auth.json` without the lock.
 2. **LeanPi with Pi's startup reader and writer, no stall:** every invariant holds.
 3. **LeanPi next to Pi's refresher, no stall:** LeanPi's freshness holds. Its lock invariants and the
-   shared token-reuse check each admit a violation. In both counterexamples, Pi's refresher had first lost its
+   shared token-reuse check can each be violated. In both counterexamples, Pi's refresher had first lost its
    lock as in run 1. Pi's unchecked release then removed LeanPi's lock in one run, and both
    refreshers spent the same token in the other.
 4. **Teeth.** Without LeanPi's ownership check, or without its `renew` before `rename`, freshness
