@@ -64,6 +64,11 @@ authorizeCall: LeanPi/Guard.lean LeanPi/Agent.lean
 projectInputs: LeanPi/Settings.lean
 lifecycleStep: LeanPi/Lifecycle.lean LeanPi/LifecycleTheorems.lean LeanPi/LifecycleTraces.lean LeanPi/Agent.lean
 closePending: LeanPi/Transcript.lean LeanPi/TranscriptTheorems.lean LeanPi/Agent.lean
+closeTrailing: LeanPi/Transcript.lean LeanPi/TranscriptTheorems.lean
+keepUnmatched: LeanPi/Transcript.lean LeanPi/TranscriptTheorems.lean
+checkParent: LeanPi/Session.lean
+keepIneligible: LeanPi/Session.lean
+fromCompactionOnly: LeanPi/Session.lean
 '
 
 # Kernel modules, which own their state, and the files where production applies each
