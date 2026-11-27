@@ -1,6 +1,7 @@
 import LeanPi.Tools
 import LeanPi.Extension
 import LeanPi.Lifecycle
+import LeanPi.Transcript
 import Std.Sync.Mutex
 
 namespace LeanPi.Agent
@@ -92,43 +93,6 @@ structure Config where
   /-- Deliver queued steering messages before the first turn. False when the initial messages
   already are the steering messages for that turn. -/
   drainSteeringFirst : Bool := true
-
-private def toolCalls (message : AssistantMessage) : Array ToolCall :=
-  message.content.filterMap fun
-    | .toolCall call => some call
-    | _ => none
-
-private def closePending (messages : Array Message) : IO (Array Message) := do
-  let mut history := #[]
-  let mut pending := #[]
-  let mut held := #[]
-  for message in messages do
-    match message with
-    | .toolResult result =>
-      if pending.any (·.id == result.toolCallId) then
-        pending := pending.filter (·.id != result.toolCallId)
-        history := history.push message
-      continue
-    | .system _ =>
-      if !pending.isEmpty then
-        held := held.push message
-        continue
-    | _ => pure ()
-    for call in pending do
-      history := history.push (.toolResult {
-        toolCallId := call.id
-        toolName := call.name
-        content := Tools.text "No result provided"
-        timestamp := ← nowMs
-        isError := true })
-    pending := #[]
-    history := history ++ held
-    held := #[]
-    if let .assistant msg := message then
-      if [StopReason.error, .aborted, .deferred].contains msg.stopReason then continue
-      pending := toolCalls msg
-    history := history.push message
-  return history ++ held
 
 private def reply (config : Config) (request : ModelRequest) (emit : AgentEvent → IO Unit)
     (cancelled : BaseIO Bool) : IO AssistantMessage := do
@@ -230,13 +194,14 @@ def runMessages (config : Config) (queues : Queues) (initial : Array Message)
         emit (.messageStart message)
         emit (.messageEnd message)
         added := added.push message
-      let messages ← closePending (← config.prepareMessages (config.request.messages ++ added))
+      let messages := Transcript.closePending (← nowMs)
+        (← config.prepareMessages (config.request.messages ++ added))
       let message ← reply config { config.request with messages } emit cancelled
       emit (.messageEnd (.assistant message))
       added := added.push (.assistant message)
       let mut results := #[]
       unless [StopReason.error, .aborted, .deferred].contains message.stopReason do
-        for call in toolCalls message do
+        for call in Transcript.toolCalls message do
           let result ← execute config call message.stopReason emit cancelled
           emit (.messageStart (.toolResult result))
           emit (.messageEnd (.toolResult result))
