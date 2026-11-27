@@ -262,6 +262,8 @@ def Runtime.preflight (rt : Runtime) : IO Unit := do
 
 def Runtime.submit (rt : Runtime) (user : UserMessage) : IO Unit := do
   let mut initial := #[Message.user user]
+  -- Steering messages that the end of the previous run took for the next turn.
+  let mut steered := #[]
   let mut attempt := 0
   let mut overflowHandled := false
   let mut wasAborted := false
@@ -272,7 +274,7 @@ def Runtime.submit (rt : Runtime) (user : UserMessage) : IO Unit := do
     let parts ← Prompt.sections rt.dir live.cwd tools live.settings.project live.resources.skills
     let history ← IO.ofExcept (Session.messages live.saved)
     let update ← if initial.isEmpty then pure none else Prompt.update history parts tools
-    let prompts := (update.toArray.map Message.system) ++ initial
+    let prompts := (update.toArray.map Message.system) ++ initial ++ steered
     let model := live.model
     let request ← model.request live.thinking (Prompt.render parts) history tools
     let some transport := model.transport | throw (IO.userError "Unsupported model API")
@@ -294,6 +296,7 @@ def Runtime.submit (rt : Runtime) (user : UserMessage) : IO Unit := do
       provider, providerName := model.provider, request, cwd := live.cwd, cancelled := rt.interrupted, extensions := rt.extensions
       shellPath := live.settings.shellPath, shellCommandPrefix := live.settings.shellCommandPrefix
       queueModes := some <$> rt.modes.get, onDequeue := rt.queueUpdate
+      drainSteeringFirst := steered.isEmpty
       prepareMessages := fun _ => do
         unless ← rt.interrupted do discard (rt.compact "threshold" none)
         IO.ofExcept (Session.messages (← rt.snapshot).saved)
@@ -305,6 +308,7 @@ def Runtime.submit (rt : Runtime) (user : UserMessage) : IO Unit := do
           lastId.set saved.leaf
       emit event
     initial := #[]
+    steered := #[]
     wasAborted := wasAborted || result.stopReason == .aborted || (← rt.interrupted)
     retryError := result.errorMessage
     if !wasAborted && !overflowHandled && overflow result && (← rt.compactionEnabled live) then
@@ -320,7 +324,7 @@ def Runtime.submit (rt : Runtime) (user : UserMessage) : IO Unit := do
           discard (rt.appendEntry (typed "context_edit" [("targetId", toJson target), ("replacement", Json.null)]))
       if resumed then continue
       retryError := some "Retry cancelled"
-    let (shouldContinue, followUp) ← rt.lifecycle.atomically do
+    let (shouldContinue, followUp, steering) ← rt.lifecycle.atomically do
       -- The first `settle` releases the held bash records; once they are written, the next one
       -- continues with queued messages or settles.
       repeat
@@ -336,16 +340,16 @@ def Runtime.submit (rt : Runtime) (user : UserMessage) : IO Unit := do
           return effect
         match effect with
         | .flush held _ => rt.appendHeld held
-        | .continue taken drainFollowUp =>
+        | .continue taken drainFollowUp steering =>
           rt.cancelled.set false
           let messages := taken.toArray.map Message.user
           let messages ← if drainFollowUp then rt.queues.drain (← rt.modes.get).2 false else pure messages
           unless messages.isEmpty do rt.queueUpdate
-          return (true, messages)
-        | _ => return (false, #[])
-      return (false, #[])
+          return (true, messages, steering)
+        | _ => return (false, #[], false)
+      return (false, #[], false)
     if shouldContinue then
-      initial := followUp
+      if steering then steered := followUp else initial := followUp
       continue
     break
 

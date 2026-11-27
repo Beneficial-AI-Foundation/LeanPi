@@ -69,12 +69,16 @@ def settledAborted : Effect Nat Nat → Bool
   | _ => false
 
 def isContinue : Effect Nat Nat → Bool
-  | .continue _ _ => true
+  | .continue _ _ _ => true
   | _ => false
 
 def continueMessages : Effect Nat Nat → List Nat
-  | .continue ms _ => ms
+  | .continue ms _ _ => ms
   | _ => []
+
+def continueSteering : Effect Nat Nat → Bool
+  | .continue _ _ st => st
+  | _ => false
 
 def delivered : Effect Nat Nat → List Nat
   | .delivered ms => ms
@@ -144,6 +148,8 @@ individual turns : Nat
 individual wasAborted : Bool
 individual fresh : Bool
 individual toolsPending : Bool
+-- The next run starts with steering messages that the end of the previous run took.
+individual steered : Bool
 
 -- Budgets used.
 individual prompts : Nat
@@ -182,6 +188,7 @@ after_init {
   wasAborted := false
   fresh := false
   toolsPending := false
+  steered := false
   prompts := 0
   queued := 0
   bashes := 0
@@ -385,12 +392,17 @@ action Begin {
   wpc := WDrain0
 }
 
+/- `Agent.runMessages` drains the steering queue first, unless the run starts with the steering
+messages that the end of the previous run took (`drainSteeringFirst`). -/
 action Drain0 {
   require wpc = WDrain0
-  let r := LeanPi.Lifecycle.lifecycleStep variant k (.drain .oneAtATime true)
-  k := r.1
-  if ¬ (delivered r.2).isEmpty then
-    fresh := true
+  if steered then
+    steered := false
+  else
+    let r := LeanPi.Lifecycle.lifecycleStep variant k (.drain .oneAtATime true)
+    k := r.1
+    if ¬ (delivered r.2).isEmpty then
+      fresh := true
   wpc := WTurn
 }
 
@@ -470,6 +482,7 @@ action Settle {
       if isContinue r.2 then
         if ¬ (continueMessages r.2).isEmpty ∨ ¬ k.steering.isEmpty then
           fresh := true
+        steered := continueSteering r.2 && ¬ (continueMessages r.2).isEmpty
         continued := true
         wpc := WCont
       else
@@ -490,6 +503,7 @@ action Settle2 {
     if isContinue r.2 then
       if ¬ (continueMessages r.2).isEmpty ∨ ¬ k.steering.isEmpty then
         fresh := true
+      steered := continueSteering r.2 && ¬ (continueMessages r.2).isEmpty
       continued := true
       wpc := WCont
     else
@@ -607,7 +621,7 @@ termination [quiet] rpc = RIdle ∧ wpc = WOff ∧ tail = 0 ∧ running = 0 ∧ 
 
 -- R1, production: an abort during a run stops it before another turn.
 -- ledger: R1 verdict
-/-- info: ✅ No violation (explored 1175 states) -/
+/-- info: ✅ No violation (explored 1109 states) -/
 #guard_msgs in
 #model_check interpreted {}
   { variant := LeanPi.Lifecycle.Variant.real,
@@ -665,24 +679,24 @@ termination [quiet] rpc = RIdle ∧ wpc = WOff ∧ tail = 0 ∧ running = 0 ∧ 
     checkBash := true, checkEmpty := false, checkExclusion := false,
     canary := 0 }
 
--- R7, production: every turn has new input fails.
+-- R7, old behaviour: every turn has new input fails.
 -- ledger: R7 failing
 /-- error: ❌ Violation: safety_failure (violates: no_empty_turn) -/
 #guard_msgs (substring := true) in
 #model_check interpreted {}
-  { variant := LeanPi.Lifecycle.Variant.real,
+  { variant := { LeanPi.Lifecycle.Variant.real with separateDrain := true },
     maxPrompts := 1, maxQueued := 1, maxTurns := 0, maxBash := 0,
     withAbort := false, withClear := true, withCompact := false, withThrow := false,
     checkOrder := false, checkAbort := false, checkQueued := false,
     checkBash := false, checkEmpty := true, checkExclusion := false,
     canary := 0 }
 
--- R7, with the fix: every turn has new input.
--- ledger: R7 passing
-/-- info: ✅ No violation (explored 308 states) -/
+-- R7, production: every turn has new input.
+-- ledger: R7 verdict
+/-- info: ✅ No violation (explored 326 states) -/
 #guard_msgs in
 #model_check interpreted {}
-  { variant := { LeanPi.Lifecycle.Variant.real with separateDrain := false },
+  { variant := LeanPi.Lifecycle.Variant.real,
     maxPrompts := 1, maxQueued := 1, maxTurns := 0, maxBash := 0,
     withAbort := false, withClear := true, withCompact := false, withThrow := false,
     checkOrder := false, checkAbort := false, checkQueued := false,
@@ -703,7 +717,7 @@ termination [quiet] rpc = RIdle ∧ wpc = WOff ∧ tail = 0 ∧ running = 0 ∧ 
 
 -- R3, with `failReportsQueued`: such a settlement reports `aborted = true`.
 -- ledger: R3 passing
-/-- info: ✅ No violation (explored 181 states) -/
+/-- info: ✅ No violation (explored 175 states) -/
 #guard_msgs in
 #model_check interpreted {}
   { variant := { LeanPi.Lifecycle.Variant.real with splitFail := false, failReportsQueued := true },
@@ -787,7 +801,7 @@ termination [quiet] rpc = RIdle ∧ wpc = WOff ∧ tail = 0 ∧ running = 0 ∧ 
 
 -- L9: every acknowledged prompt settles, with aborts, failures and queued messages.
 -- ledger: L9 verdict
-/-- info: ✅ No liveness violation (checked 1 properties, explored 7532 product states) -/
+/-- info: ✅ No liveness violation (checked 1 properties, explored 7136 product states) -/
 #guard_msgs in
 #temporal_check [settles] interpreted {}
   { variant := LeanPi.Lifecycle.Variant.real,
@@ -799,7 +813,7 @@ termination [quiet] rpc = RIdle ∧ wpc = WOff ∧ tail = 0 ∧ running = 0 ∧ 
 
 -- L9: every acknowledged prompt settles, with tool calls, bash, `clear_queue` and `compact`.
 -- ledger: L9 verdict
-/-- info: ✅ No liveness violation (checked 1 properties, explored 34791 product states) -/
+/-- info: ✅ No liveness violation (checked 1 properties, explored 30207 product states) -/
 #guard_msgs in
 #temporal_check [settles] interpreted {}
   { variant := LeanPi.Lifecycle.Variant.real,
@@ -819,6 +833,17 @@ termination [quiet] rpc = RIdle ∧ wpc = WOff ∧ tail = 0 ∧ running = 0 ∧ 
     withAbort := false, withClear := false, withCompact := false, withThrow := false,
     checkOrder := false, checkAbort := false, checkQueued := false,
     checkBash := false, checkEmpty := false, checkExclusion := false,
+    canary := 0 }
+
+-- All races at once on production (every check but R3's, which stays failing).
+/-- info: ✅ No violation (explored 393248 states) -/
+#guard_msgs in
+#model_check interpreted {}
+  { variant := LeanPi.Lifecycle.Variant.real,
+    maxPrompts := 2, maxQueued := 1, maxTurns := 1, maxBash := 1,
+    withAbort := true, withClear := true, withCompact := true, withThrow := true,
+    checkOrder := true, checkAbort := true, checkQueued := false,
+    checkBash := true, checkEmpty := true, checkExclusion := true,
     canary := 0 }
 
 

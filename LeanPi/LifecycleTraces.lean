@@ -68,7 +68,7 @@ def continuesAfterAbort (v : Variant) (events : List E) : Bool := Id.run do
   for e in events do
     let (next, effect) := lifecycleStep v s e
     if effect == .started then aborted := false
-    if aborted && (match effect with | .continue _ _ => true | _ => false) then return true
+    if aborted && (match effect with | .continue _ _ _ => true | _ => false) then return true
     if aborted && e == .runBegin && !next.cancelled then return true
     if e == .abort && s.busy then aborted := true
     s := next
@@ -78,7 +78,7 @@ def continuesAfterAbort (v : Variant) (events : List E) : Bool := Id.run do
 leaves the drain to a later step is followed here by a `clear_queue` and that drain. -/
 def emptyContinuation (v : Variant) (events : List E) : Bool :=
   (effects v events).any fun
-    | .continue [] _ => true
+    | .continue [] _ _ => true
     | _ => false
 
 /-! ## Variants
@@ -165,7 +165,7 @@ def drainOld : Variant := { Variant.real with separateDrain := true }
 -- ledger: L6 canary
 -- ledger: R3 canary
 #guard effects Variant.real [.start, .enqueue true 1, settle] ==
-  [.started, .none, .continue [] true]
+  [.started, .none, .continue [1] false false]
 
 -- ledger: L6 failing
 #guard strandsQueued Variant.real [.start, .enqueue true 1, .fail false true, .emitOwed false]
@@ -221,15 +221,17 @@ def drainOld : Variant := { Variant.real with separateDrain := true }
 
 -- ledger: R7 canary
 #guard effects Variant.real [.start, .enqueue true 1, settle] ==
-  [.started, .none, .continue [] true]
+    [.started, .none, .continue [1] false false] &&
+  effects Variant.real [.start, .enqueue false 1, .enqueue false 2, settle] ==
+    [.started, .none, .none, .continue [1] false true]
 
 -- ledger: R7 failing
 #guard effects drainOld [.start, .enqueue true 1, settle, .clear, .drain .oneAtATime false] ==
-    [.started, .none, .continue [] true, .cleared [] [1], .delivered []]
+    [.started, .none, .continue [] true false, .cleared [] [1], .delivered []]
 
--- ledger: R7 passing
+-- ledger: R7 verdict
 #guard effects drainFixed [.start, .enqueue true 1, settle, .clear] ==
-    [.started, .none, .continue [1] false, .cleared [] []]
+    [.started, .none, .continue [1] false false, .cleared [] []]
 
 -- ledger: R7 mutant
 #guard emptyContinuation { drainFixed with continueWhenEmpty := true } [.start, settle]

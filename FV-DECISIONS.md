@@ -94,6 +94,10 @@ package root, and the quoted lines are from those files.
   and drained them in two critical sections, so a `clear_queue` in between started a turn with no
   new message (trace: prompt, start, turn, follow-up queued, end, settle continues, clear, drain
   finds nothing, the next turn has no input).
+- **Steering.** When the end of a run continues with steering messages, it takes them as well,
+  and `Agent.runMessages` then skips its first drain of the steering queue
+  (`drainSteeringFirst := false`), so one-at-a-time mode still delivers one steering message per
+  turn and no system-prompt update is computed for them, as before.
 - **Flip.** `separateDrain := true` in `Variant.real`.
 
 ## D7. Appends during the RPC `compact` command

@@ -72,7 +72,7 @@ def accepted : Event α β × Effect α β → List α
 /-- The messages an event took out of the queues: delivered to a run or removed by a clear. -/
 def released : Event α β × Effect α β → List α
   | (_, .delivered ms) => ms
-  | (_, .continue ms _) => ms
+  | (_, .continue ms _ _) => ms
   | (_, .cleared st fu) => st ++ fu
   | _ => []
 
@@ -130,8 +130,8 @@ theorem abort_stops_run (v : Variant) (ha : v.abortContinues = false)
     (s.busy = true → (lifecycleStep v s .abort).1.abortRequested = true) ∧
     (lifecycleStep v s .abort).1.steering = s.steering ∧
     (lifecycleStep v s .abort).1.followUp = s.followUp ∧
-    (s.abortRequested = true → ∀ i a sm fm ms d,
-      (lifecycleStep v s (.settle i a sm fm)).2 ≠ .continue ms d) ∧
+    (s.abortRequested = true → ∀ i a sm fm ms d st,
+      (lifecycleStep v s (.settle i a sm fm)).2 ≠ .continue ms d st) ∧
     (s.abortRequested = true → ∀ i a sm fm b,
       (lifecycleStep v s (.settle i a sm fm)).2 = .settled b → b = true) ∧
     (s.abortRequested = true → s.running = false → (lifecycleStep v s .runBegin).1.cancelled = true) ∧
@@ -140,7 +140,7 @@ theorem abort_stops_run (v : Variant) (ha : v.abortContinues = false)
   · intro h; simp [lifecycleStep, h, hf]
   · simp [lifecycleStep]
   · simp [lifecycleStep]
-  · intro h i a sm fm ms d
+  · intro h i a sm fm ms d st
     simp only [lifecycleStep, h, ha]
     repeat' split <;> simp_all
   · intro h i a sm fm b
@@ -250,12 +250,12 @@ theorem settled_after_flush (v : Variant) (hs : v.splitFail = false) (hf : v.fai
 `clear_queue` cannot leave the new turn without a message. -/
 theorem continue_delivers (v : Variant) (hd : v.separateDrain = false)
     (hc : v.continueWhenEmpty = false) (s : LifecycleState α β) (i a : Bool)
-    (sm fm : QueueMode) (ms : List α) (d : Bool)
-    (h : (lifecycleStep v s (.settle i a sm fm)).2 = .continue ms d) :
+    (sm fm : QueueMode) (ms : List α) (d st : Bool)
+    (h : (lifecycleStep v s (.settle i a sm fm)).2 = .continue ms d st) :
     ms ≠ [] ∧ d = false := by
   simp only [lifecycleStep, hd, hc] at h
   repeat' split at h
-  all_goals (try simp_all) <;> (obtain ⟨rfl, -⟩ := h; rw [take_eq_nil]; simp_all)
+  all_goals (try simp_all) <;> (obtain ⟨rfl, -, -⟩ := h; rw [take_eq_nil]; simp_all)
 
 /-! ## Production instances
 
@@ -295,8 +295,8 @@ theorem real_abort_stops_run (s : LifecycleState α β) :
     (s.busy = true → (lifecycleStep .real s .abort).1.abortRequested = true) ∧
     (lifecycleStep .real s .abort).1.steering = s.steering ∧
     (lifecycleStep .real s .abort).1.followUp = s.followUp ∧
-    (s.abortRequested = true → ∀ i a sm fm ms d,
-      (lifecycleStep .real s (.settle i a sm fm)).2 ≠ .continue ms d) ∧
+    (s.abortRequested = true → ∀ i a sm fm ms d st,
+      (lifecycleStep .real s (.settle i a sm fm)).2 ≠ .continue ms d st) ∧
     (s.abortRequested = true → ∀ i a sm fm b,
       (lifecycleStep .real s (.settle i a sm fm)).2 = .settled b → b = true) ∧
     (s.abortRequested = true → s.running = false → (lifecycleStep .real s .runBegin).1.cancelled = true) ∧
@@ -312,6 +312,11 @@ theorem real_settled_after_flush {s : LifecycleState α β} (h : Reachable .real
     (b : Bool) (hw : ∀ a, e ≠ .fail a false) (he : (lifecycleStep .real s e).2 = .settled b) :
     s.pendingBash = [] :=
   settled_after_flush .real rfl rfl rfl h e b hw he
+
+theorem real_continue_delivers (s : LifecycleState α β) (i a : Bool) (sm fm : QueueMode)
+    (ms : List α) (d st : Bool) (h : (lifecycleStep .real s (.settle i a sm fm)).2 = .continue ms d st) :
+    ms ≠ [] ∧ d = false :=
+  continue_delivers .real rfl rfl s i a sm fm ms d st h
 
 /-- The variant under which continuations belong to their run: a failed prompt that leaves
 queued messages reports its settlement as aborted. -/

@@ -89,6 +89,9 @@ structure Config where
   prepareMessages : Array Message → IO (Array Message) := pure
   queueModes : BaseIO (Option (QueueMode × QueueMode)) := pure none
   onDequeue : IO Unit := pure ()
+  /-- Deliver queued steering messages before the first turn. False when the initial messages
+  already are the steering messages for that turn. -/
+  drainSteeringFirst : Bool := true
 
 private def toolCalls (message : AssistantMessage) : Array ToolCall :=
   message.content.filterMap fun
@@ -216,7 +219,7 @@ def runMessages (config : Config) (queues : Queues) (initial : Array Message)
       return pending
     let mut pending := initial
     emit .agentStart
-    pending := pending ++ (← drain true)
+    if config.drainSteeringFirst then pending := pending ++ (← drain true)
     repeat
       emit .turnStart
       for message in pending do

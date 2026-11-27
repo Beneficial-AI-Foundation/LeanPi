@@ -72,7 +72,7 @@ structure Variant where
 
 /-- The behaviour that production runs. -/
 def Variant.real : Variant :=
-  { separateDrain := true }
+  {}
 
 /-- The shared run state. `α` is a queued message and `β` a bash record. -/
 structure LifecycleState (α β : Type) where private mk ::
@@ -164,9 +164,10 @@ inductive Effect (α β : Type) where
   | started
   /-- Write the held records, in order, then `next` if there is one. -/
   | flush (held : List β) (next : Option β)
-  /-- Run another turn with `messages`. With `separateDrain`, `messages` is empty and the caller
-  drains the follow-up queue itself if `drainFollowUp`. -/
-  | continue (messages : List α) (drainFollowUp : Bool)
+  /-- Run another turn with `messages`, taken from the steering queue if `steering`. With
+  `separateDrain`, `messages` is empty and the caller drains the follow-up queue itself if
+  `drainFollowUp`. -/
+  | continue (messages : List α) (drainFollowUp steering : Bool)
   /-- Emit the run's settlement. -/
   | settled (aborted : Bool)
   deriving DecidableEq, Repr
@@ -229,10 +230,11 @@ def lifecycleStep (v : Variant) (s : LifecycleState α β) (event : Event α β)
     else if !s.busy then (s, .none)
     else if (!(s.steering.isEmpty && s.followUp.isEmpty) || v.continueWhenEmpty) && !stopped &&
         !v.settleIgnoresQueue then
-      if v.separateDrain then (s, .continue [] s.steering.isEmpty)
+      if v.separateDrain then (s, .continue [] s.steering.isEmpty false)
       else if s.steering.isEmpty then
-        ({ s with followUp := keep followUpMode s.followUp }, .continue (take followUpMode s.followUp) false)
-      else ({ s with steering := keep steeringMode s.steering }, .continue (take steeringMode s.steering) false)
+        ({ s with followUp := keep followUpMode s.followUp }, .continue (take followUpMode s.followUp) false false)
+      else
+        ({ s with steering := keep steeringMode s.steering }, .continue (take steeringMode s.steering) false true)
     else ({ s with busy := false }, .settled (aborted || stopped))
   | .fail aborted writeHeld =>
     if v.splitFail then ({ s with busy := false, owed := s.owed + 1 }, .none)
