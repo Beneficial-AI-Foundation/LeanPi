@@ -271,7 +271,8 @@ private def generatedImpl (env : Environment) (name : Name) (info : ConstantInfo
   let impl ← forallTelescope info.type fun args _ => do
     let discr := args[args.size - 1]!
     let indType ← inferType discr
-    mkLambdaFVars args (mkApp2 (mkConst ``getObjTagNat [← getLevel indType]) indType discr)
+    -- An unchecked name: Lean 4.35 has no `getObjTagNat` and generates no `_impl`.
+    mkLambdaFVars args (mkApp2 (mkConst `getObjTagNat [← getLevel indType]) indType discr)
   return info.value? == some impl
 
 /-- Whether `info` has no checkable body: a postulate, an `opaque` or foreign
