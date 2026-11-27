@@ -24,6 +24,7 @@ Building on macOS requires libyaml for skill and prompt template frontmatter (`b
 - An I/O failure after truncation can leave a partial file when writing files, `settings.json`, or `trust.json` in place. Pi uses the same write strategy.
 - An external in-place restore of an open session file to an earlier record can go undetected.
 - Settings and trust locks have a 10-second stale threshold and receive no refresh. Pi can reclaim the lock if LeanPi stalls for more than 10 seconds between reading and writing.
+- The `auth.json` lock assumes that no process stalls for several seconds inside a locked operation. A starting Pi removes a lock whose mtime is more than 10 seconds old, and once it has seen such an mtime it calls `rmdir` without checking again, so a later touch or check by LeanPi cannot prevent the removal. LeanPi touches its lock at an HTTP poll or before writing, once 2 seconds have passed since the last touch, so a stall of a little under 8 seconds in LeanPi's locked refresh is one timing that can let Pi remove the lock before LeanPi writes. LeanPi accepts this risk. The Veil model in `LeanPiSpec/AuthLock.lean` and `LeanPiSpecSlow/AuthLockThreshold.lean` checks these windows in one-second ticks. Pi's own lock can fail with no stall: a starting Pi can remove a Pi refresh's lock once its mtime is more than 10 seconds old, before the refresh first updates it at 15 seconds.
 - `export_html` refuses the session file and symlinks to it, but not a hard link to it or a path swapped just before the write. Pi checks neither.
 
 ## Not yet at parity
