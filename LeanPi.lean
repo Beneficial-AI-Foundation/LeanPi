@@ -76,22 +76,20 @@ module's source. The audit therefore works on elaborated terms:
 3. The constants that refer to a constructor-like constant must be exactly the
    pinned list: the allowed minters plus the generated constants. Names are pinned
    exactly, never by prefix.
-4. No scanned constant without a checkable body (a postulate, an `opaque` or foreign
-   declaration, or one with a substituted implementation) may mention a witness type
-   in its type, directly or through scanned definitions such as `abbrev` aliases. For a
-   foreign declaration the walk also enters the fields of scanned inductive types, since
+4. No scanned postulate or opaque declaration may mention a witness type in its type,
+   directly or through scanned definitions such as `abbrev` aliases. For a foreign
+   declaration the walk also enters the fields of scanned inductive types, since
    foreign code can fill them with anything.
-5. The foreign declarations must be exactly the pinned list, each with its type as
-   printed. Foreign code can return any value, and a type that never mentions a
-   witness can still deliver one: through a type parameter, as `IO α` in
-   `opaque f {α : Type} : IO α`, a type-valued field, or a writable reference. So a
-   person reviews each new or changed signature when pinning it.
-6. Every substituted implementation must be a scanned constant, so the rules here
-   check it too.
-7. No scanned constant may be marked `isUnsafe`, except the implementation Lean
-   generates for an inductive type's `ctorIdx`. Both it and `ctorIdx` itself must be
-   exactly what Lean generates, so that the compiled code agrees with the checked
-   body. Such code can produce a value of any type, for example with `unsafeCast`.
+5. The foreign declarations must be opaque. Their signatures and the constructor types
+   of reachable scanned inductives are pinned after unfolding scanned definitions.
+   Foreign code can return any value, and a type that
+   never mentions a witness can still deliver one: through a type parameter, as
+   `IO α` in `opaque f {α : Type} : IO α`, a type-valued field, or a writable
+   reference. So a person reviews each new or changed signature when pinning it.
+6. No scanned declaration may substitute an implementation or register an initializer.
+   Compiled code must agree with the body the audit inspected.
+7. No scanned constant may be marked `isUnsafe`. Such code can produce a value of
+   any type, for example with `unsafeCast`.
 8. No scanned constant may use a postulate other than `propext`, `Classical.choice`
    and `Quot.sound` in its type or value. `sorryAx`, which a missing proof elaborates
    to, can produce a value of any type, a witness included, without the constructor.
@@ -148,20 +146,20 @@ def witnesses : List Witness := [
       "_private.LeanPi.Auth.0.LeanPi.Auth.CheckedSplice.mk.sizeOf_spec"] }
 ]
 
-/-- Every foreign declaration, with its type as printed. Review a new or changed
+/-- Every foreign declaration and its reachable constructors. Review a new or changed
 signature before pinning it: it must not be able to return a witness. -/
 def foreign : List String := [
-  "LeanPi.Curl.abort : LeanPi.Curl.Request → IO Unit",
-  "LeanPi.Curl.close : LeanPi.Curl.Request → IO Unit",
-  "LeanPi.Curl.headers : LeanPi.Curl.Request → IO ByteArray",
-  "LeanPi.Curl.status : LeanPi.Curl.Request → IO Nat",
-  "LeanPi.FileIO.appendSession : String → LeanPi.FileIO.FileIdentity → ByteArray → ByteArray → Option Nat → IO Unit",
-  "LeanPi.FileIO.createSession : String → ByteArray → IO LeanPi.FileIO.FileIdentity",
-  "LeanPi.FileIO.readRegular : String → IO (LeanPi.FileIO.FileIdentity × ByteArray)",
-  "LeanPi.FileIO.writeInPlace : String → ByteArray → Option (LeanPi.FileIO.FileIdentity × ByteArray) → IO Unit",
+  "LeanPi.Curl.abort : LeanPi.Curl.Handle.type → IO Unit",
+  "LeanPi.Curl.close : LeanPi.Curl.Handle.type → IO Unit",
+  "LeanPi.Curl.headers : LeanPi.Curl.Handle.type → IO ByteArray",
+  "LeanPi.Curl.status : LeanPi.Curl.Handle.type → IO Nat",
+  "LeanPi.FileIO.appendSession : String → LeanPi.FileIO.Identity.type → ByteArray → ByteArray → Option Nat → IO Unit",
+  "LeanPi.FileIO.createSession : String → ByteArray → IO LeanPi.FileIO.Identity.type",
+  "LeanPi.FileIO.readRegular : String → IO (LeanPi.FileIO.Identity.type × ByteArray)",
+  "LeanPi.FileIO.writeInPlace : String → ByteArray → Option (LeanPi.FileIO.Identity.type × ByteArray) → IO Unit",
   "LeanPi.curlVersion : Unit → IO String",
-  "_private.LeanPi.Curl.0.LeanPi.Curl.nextRaw : LeanPi.Curl.Request → UInt32 → IO (Option ByteArray)",
-  "_private.LeanPi.Curl.0.LeanPi.Curl.openRaw : String → String → Array String → ByteArray → IO LeanPi.Curl.Request",
+  "_private.LeanPi.Curl.0.LeanPi.Curl.nextRaw : LeanPi.Curl.Handle.type → UInt32 → IO (Option ByteArray)",
+  "_private.LeanPi.Curl.0.LeanPi.Curl.openRaw : String → String → Array String → ByteArray → IO LeanPi.Curl.Handle.type",
   "_private.LeanPi.Frontmatter.0.LeanPi.Frontmatter.yamlFields : String → IO (Array (String × String × Nat))",
   "_private.LeanPi.Resources.0.LeanPi.Resources.matchComponent : String → String → Bool",
   "_private.LeanPi.Rpc.0.LeanPi.Rpc.readStdin : Unit → IO (Option ByteArray)",
@@ -239,53 +237,26 @@ private def otherPostulate (env : Environment) (name : Name) : Bool :=
   | some (.axiomInfo _) => !standardAxioms.contains name
   | _ => false
 
-/-- The value Lean generates for `I.ctorIdx` (`Lean.mkCtorIdx`): `casesOn` returning
-each constructor's index. Rebuilt here to compare with the declared one. -/
-private def canonicalCtorIdx (ind : InductiveVal) : MetaM Expr := do
-  let us := ind.levelParams.map mkLevelParam
-  forallBoundedTelescope ind.type (ind.numParams + ind.numIndices) fun xs _ => do
-    let params := xs.extract 0 ind.numParams
-    let indices := xs.extract ind.numParams xs.size
-    withLocalDeclD `x (mkAppN (mkConst ind.name us) xs) fun x => do
-      let motive ← mkLambdaFVars (indices.push x) (mkConst ``Nat)
-      let mut value := mkAppN (mkConst (mkCasesOnName ind.name) (.one :: us)) params
-      value := mkApp (mkAppN (mkApp value motive) indices) x
-      for c in ind.ctors do
-        let ctor ← getConstInfoCtor c
-        let ctorType ← instantiateForall ctor.type params
-        value := mkApp value (← forallBoundedTelescope ctorType ctor.numFields fun ys _ =>
-          mkLambdaFVars ys (mkRawNatLit ctor.cidx))
-      mkLambdaFVars (xs.push x) value
+/-- Print the declaration and each reachable project constructor, unfolding aliases in both. -/
+private def foreignPin (env : Environment) (info : ConstantInfo) : MetaM String := do
+  let mut todo := [info]
+  let mut seen : NameSet := {}
+  let mut signatures := #[]
+  for _ in [0:100000] do
+    let decl :: rest := todo | return " | ".intercalate signatures.toList
+    todo := rest
+    let type ← deltaExpand decl.type (inScope env)
+    let words := ((toString (← ppExpr type)).replace "\n" " ").splitOn " "
+    signatures := signatures.push s!"{decl.name} : {" ".intercalate (words.filter (!·.isEmpty))}"
+    for name in type.getUsedConstants do
+      if inScope env name && !seen.contains name then
+        if let some (.inductInfo ind) := env.find? name then
+          seen := seen.insert name
+          todo := (← ind.ctors.mapM getConstInfo) ++ todo
+  throwError "too many reachable constructors while pinning {info.name}"
 
-/-- Whether `info` is the implementation Lean generates for an inductive type `I`'s
-`I.ctorIdx`, which is marked `isUnsafe`. Both `I.ctorIdx` and `I.ctorIdx._impl` must be
-exactly what Lean generates, so the compiled tag read agrees with the checked body. -/
-private def generatedImpl (env : Environment) (name : Name) (info : ConstantInfo) :
-    MetaM Bool := do
-  let .str (.str indName "ctorIdx") "_impl" := name | return false
-  let some (.inductInfo ind) := env.find? indName | return false
-  let some ctorIdx := env.find? (.str indName "ctorIdx") | return false
-  unless ind.numCtors != 1 && Compiler.getImplementedBy? env ctorIdx.name == some name &&
-      ctorIdx.type == info.type && ctorIdx.value? == some (← canonicalCtorIdx ind) do
-    return false
-  let impl ← forallTelescope info.type fun args _ => do
-    let discr := args[args.size - 1]!
-    let indType ← inferType discr
-    -- An unchecked name: Lean 4.35 has no `getObjTagNat` and generates no `_impl`.
-    mkLambdaFVars args (mkApp2 (mkConst `getObjTagNat [← getLevel indType]) indType discr)
-  return info.value? == some impl
-
-/-- Whether `info` has no checkable body: a postulate, an `opaque` or foreign
-declaration, or one with a substituted implementation. -/
-private def opaqueLike (env : Environment) (name : Name) (info : ConstantInfo) : Bool :=
-  match info with
-  | .axiomInfo _ | .opaqueInfo _ => true
-  | _ => isExtern env name || (Compiler.getImplementedBy? env name).isSome
-
-/-- `type` as printed, on one line. -/
-private def printed (type : Expr) : MetaM String := do
-  let words := ((toString (← ppExpr type)).replace "\n" " ").splitOn " "
-  return " ".intercalate (words.filter (!·.isEmpty))
+private def toolchainNote :=
+  "This audit targets Lean 4.35. A toolchain upgrade may require reviewing generated ctorIdx implementations."
 
 private def sorted (names : List String) : List String :=
   (names.toArray.qsort (· < ·)).toList
@@ -319,18 +290,22 @@ def run : CoreM Unit := do
       problems := problems.push
         s!"{w.type}: constructor referrers differ from the pinned list\n  unexpected: {extra}\n  missing: {missing}\n  observed: {observed}"
     for (name, info) in scanned do
-      if opaqueLike env name info &&
+      if (info matches .axiomInfo _ | .opaqueInfo _) &&
           mentions env w.type info.type (fields := isExtern env name) then
-        problems := problems.push s!"{w.type}: {name} has no checkable body (postulate, opaque, foreign or substituted implementation) and its type mentions the witness"
+        problems := problems.push s!"{w.type}: {name} is a postulate or opaque declaration whose type mentions the witness"
   let mut foreignSeen := #[]
   for (name, info) in scanned do
     if isExtern env name then
-      foreignSeen := foreignSeen.push s!"{name} : {← (printed info.type).run'}"
+      unless info matches .opaqueInfo _ do
+        problems := problems.push s!"foreign declaration {name} must be opaque"
+      foreignSeen := foreignSeen.push (← (foreignPin env info).run')
     if let some impl := Compiler.getImplementedBy? env name then
-      unless inScope env impl do
-        problems := problems.push s!"{name} is implemented by {impl}, which the audit does not scan"
-    if info.isUnsafe && !(← (generatedImpl env name info).run') then
-      problems := problems.push s!"{name} is marked isUnsafe, and such code can produce a value of any type"
+      problems := problems.push s!"{name} substitutes {impl} as its compiled implementation. {toolchainNote}"
+    for attr in [regularInitAttr, builtinInitAttr] do
+      if (attr.getParam? env name).isSome then
+        problems := problems.push s!"{name} has forbidden initializer attribute [{attr.attr.name}]"
+    if info.isUnsafe then
+      problems := problems.push s!"{name} is marked isUnsafe, and such code can produce a value of any type. {toolchainNote}"
     let used := info.type.getUsedConstants ++
       ((info.value? (allowOpaque := true)).map Expr.getUsedConstants).getD #[]
     for target in used.filter (otherPostulate env) do
