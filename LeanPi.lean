@@ -79,7 +79,14 @@ module's source. The audit therefore works on elaborated terms:
 4. No scanned constant without a checkable body (a postulate, an `opaque` or foreign
    declaration, or one with a substituted implementation) may mention a witness type
    in its type, directly or through scanned definitions such as `abbrev` aliases.
-5. `Main` must be loaded, so that removing `import Main` cannot hide it.
+5. No scanned foreign declaration, or one with a substituted implementation, may take
+   a type parameter, as a foreign `opaque f {α : Type} : IO α` does: a caller could
+   instantiate it at a witness type, which its own type never mentions. A plain `opaque`
+   or `partial def` is allowed, since its compiled code is its own checked body.
+6. No scanned constant may use a postulate other than `propext`, `Classical.choice`
+   and `Quot.sound`, or `unsafeCast`, in its type or value. `sorryAx` and `unsafeCast` can
+   produce a value of any type, a witness included, without the constructor.
+7. `Main` must be loaded, so that removing `import Main` cannot hide it.
 
 A Lean upgrade can rename generated constants. The build then fails and prints the
 observed set; review it and re-pin.
@@ -168,6 +175,34 @@ private def mentions (env : Environment) (type : Name) (e : Expr) : Bool := Id.r
 private def returns (info : ConstantInfo) (type : Name) : Bool :=
   info.type.getForallBody.getAppFn.constName? == some type
 
+/-- Whether `type` has a binder that ranges over types, such as `{α : Type}`. -/
+private def typeParameter : Expr → Bool
+  | .forallE _ domain body _ => domain.getForallBody.isSort || typeParameter body
+  | .mdata _ e => typeParameter e
+  | _ => false
+
+/-- The postulates that verified code may use: Lean's three standard ones. -/
+private def standardAxioms : List Name := [``propext, ``Classical.choice, ``Quot.sound]
+
+/-- Whether `name` can produce a value of any type: a postulate other than the standard
+ones, such as `sorryAx`, or `unsafeCast`. -/
+private def anyValue (env : Environment) (name : Name) : Bool :=
+  name == ``unsafeCast || match env.find? name with
+    | some (.axiomInfo _) => !standardAxioms.contains name
+    | _ => false
+
+/-- Whether the compiled code for `name` is not its checked body: a foreign declaration,
+or one with a substituted implementation. -/
+private def substituted (env : Environment) (name : Name) : Bool :=
+  isExtern env name || (Compiler.getImplementedBy? env name).isSome
+
+/-- Whether `info` has no checkable body: a postulate, an `opaque` or foreign
+declaration, or one with a substituted implementation. -/
+private def opaqueLike (env : Environment) (name : Name) (info : ConstantInfo) : Bool :=
+  match info with
+  | .axiomInfo _ | .opaqueInfo _ => true
+  | _ => substituted env name
+
 private def sorted (names : List String) : List String :=
   (names.toArray.qsort (· < ·)).toList
 
@@ -200,11 +235,15 @@ def run : CoreM Unit := do
       problems := problems.push
         s!"{w.type}: constructor referrers differ from the pinned list\n  unexpected: {extra}\n  missing: {missing}\n  observed: {observed}"
     for (name, info) in scanned do
-      let opaqueLike := match info with
-        | .axiomInfo _ | .opaqueInfo _ => true
-        | _ => isExtern env name || (Compiler.getImplementedBy? env name).isSome
-      if opaqueLike && mentions env w.type info.type then
+      if opaqueLike env name info && mentions env w.type info.type then
         problems := problems.push s!"{w.type}: {name} has no checkable body (postulate, opaque, foreign or substituted implementation) and its type mentions the witness"
+  for (name, info) in scanned do
+    if substituted env name && typeParameter info.type then
+      problems := problems.push s!"{name} is foreign or has a substituted implementation, and has a type parameter, so it could return a witness"
+    let used := info.type.getUsedConstants ++
+      ((info.value? (allowOpaque := true)).map Expr.getUsedConstants).getD #[]
+    for target in used.filter (anyValue env) do
+      problems := problems.push s!"{name} uses {target}, which can produce a value of any type"
   unless problems.isEmpty do
     throwError "constructor audit failed:\n{"\n".intercalate problems.toList}"
 
