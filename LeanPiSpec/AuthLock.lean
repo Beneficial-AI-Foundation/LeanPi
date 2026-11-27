@@ -7,7 +7,10 @@ public import Veil
 
 Pi and LeanPi guard `auth.json` with the same lock: the directory `auth.json.lock`, taken with
 `mkdir` and judged stale by its modification time. This module models both programs' lock code and
-checks, with Veil's model checker, which invariants each mix of processes can break.
+checks which invariants each mix of processes can break. These explicit-state checks assume that
+distinct reachable states have distinct fingerprints after Veil truncates their 64-bit hashes to
+63 bits. The separate SMT check in `Smoke.lean` trusts cvc5 without reconstructing a Lean proof.
+`sh scripts/fv-check.sh` audits the production sources. The two spec builds run the lock checks.
 
 ## Code modelled
 
@@ -29,8 +32,10 @@ The actions below cite the lines they follow. The model is kept in step with the
     every 15 s), in-place write.
   - `piRefresher`: a Pi OAuth refresh of provider A. The same lock, with the HTTP request inside it.
   - `leanPi`: a LeanPi OAuth refresh of provider A. `mkdir`; a lock older than 30 s is removed
-    after a second stat; the mtime is recorded; `renew` verifies the mtime and touches the lock
-    every 2 s, on each HTTP poll and before `rename`; release compares the mtime first.
+    after a second stat. LeanPi records the mtime and samples the clock, then calls `renew` before
+    the action, on each HTTP poll and before `rename`. Each call verifies the mtime, samples the
+    clock and touches if at least 2 s have elapsed since the saved sample. A touch saves the
+    pre-touch sample for the next call. Release compares the mtime first.
 - **Check, then act.** Each step that checks the lock and each step that acts on the lock path is
   its own action: stat then `rmdir`, verify then `touch` then record, verify then `rename`, Pi's
   update timer's stat then `utimes`. One exception: Pi's mtime probe after `mkdir` (`utimes`, then
@@ -43,7 +48,7 @@ The actions below cite the lines they follow. The model is kept in step with the
   model accepts a successful response only while the HTTP age is below 15 ticks. LeanPi's
   deadline is approximate here: LeanPi polls, checks the deadline and then reads,
   while here a response may arrive without a poll in the same tick, and the HTTP clock does not run
-  while LeanPi stalls inside a touch during HTTP.
+  while LeanPi stalls inside the renewal steps of an HTTP poll.
 - **Stalls.** In a run with `MaxPause = k`, one process may be late by at most `k` ticks in total.
 - **Retries.** A process may retry the lock any number of times while the clock does not move;
   Pi's retry limits are not modelled. `termination false` reports a state with no successor, a
@@ -65,8 +70,8 @@ Each is kept per process; the runs choose which group is checked.
 - Data: two refreshes never both succeed with the same refresh token; a stored version never goes
   back; a commit keeps the other provider's entry.
 
-Pi's refresh-token invariant is vacuous in the runs that check Pi's invariants: none has two
-refreshers.
+The mixed-refresh data check covers token reuse by either refresher. In the other runs only one
+refresher is active, so reuse is vacuous.
 
 ## Results
 
@@ -80,10 +85,10 @@ lock after observing a stale lock.
    Pi (10 s stale) removes the lock of a refresh that has held it for 11 s, because Pi updates the
    lock's mtime only every 15 s, and the refresh then writes `auth.json` without the lock.
 2. **LeanPi with Pi's startup reader and writer, no stall:** every invariant holds.
-3. **LeanPi next to Pi's refresher, no stall:** freshness holds, and a lock invariant and a data
-   invariant of LeanPi fail. In the counterexamples, Pi's refresher had first lost its lock as in
-   run 1; Pi's release, which does not check ownership, then removed LeanPi's lock, or both spent
-   the same refresh token.
+3. **LeanPi next to Pi's refresher, no stall:** LeanPi's freshness holds. Its lock invariants and the
+   shared token-reuse check each admit a violation. In both counterexamples, Pi's refresher had first lost its
+   lock as in run 1. Pi's unchecked release then removed LeanPi's lock in one run, and both
+   refreshers spent the same token in the other.
 4. **Teeth.** Without LeanPi's ownership check, or without its `renew` before `rename`, freshness
    fails in run 3. Without `touch`, freshness still holds: touching keeps the lock, it does not make
    a commit safe.
@@ -93,8 +98,8 @@ lock after observing a stale lock.
    counterexamples at 9, a starting Pi removes LeanPi's lock while LeanPi releases it, or between
    LeanPi's last verify and its `rename`, and Pi's writer's entry is overwritten.
 
-   These are whole ticks, not a real-time bound. LeanPi touches its lock at an HTTP poll or before
-   `rename`, and only once 2 s have passed since the last touch, so at a verify that decides to
+   These are whole ticks, not a real-time bound. LeanPi can touch its lock on a renew
+   once 2 s have passed since the saved clock sample, so at a verify that decides to
    touch, the lock can be over 2 s old (2 s plus up to one 100 ms poll). A stall of a little under
    8 s after that verify is one timing that can let a starting Pi remove the lock.
 
@@ -130,8 +135,9 @@ set_option maxRecDepth 4000
 * `leanPi`: a LeanPi OAuth refresh of provider A. -/
 enum proc = {piSync, piWriter, piRefresher, leanPi}
 
-enum PC = {Idle, Want, Stat1, Stat2, RmStale, Mkdir0, Probe, ProbeFail, Record, Verify0,
-  Check1, Read, Send, Http, HTouch, HRec, Stage, PreVerify, PTouch, PRec, Rename, Check2,
+enum PC = {Idle, Want, Stat1, Stat2, RmStale, Mkdir0, Probe, ProbeFail, Record, StartClock,
+  Verify0, Sample0, Touch0, Rec0, Check1, Read, Send, Http, HSample, HTouch, HRec, Stage,
+  PreVerify, PSample, PTouch, PRec, Rename, Check2,
   Write, Release, RelStat, RelRm, Done}
 
 /- Pi's update timer: off, waiting for its next tick, or between its stat and its `utimes`. -/
@@ -184,7 +190,7 @@ individual staller : proc
 individual stallUsed : Nat
 function sinceUpd : proc → Nat
 function httpAge : proc → Nat
-function sinceTouch : proc → Nat
+function sinceSample : proc → Nat
 relation polled : proc → Bool
 
 -- auth.json: the stored version of each provider, and each process's snapshot.
@@ -239,7 +245,7 @@ after_init {
   stallUsed := 0
   sinceUpd P := 0
   httpAge P := 0
-  sinceTouch P := 0
+  sinceSample P := 0
   polled P := false
   stA := 0
   stB := 0
@@ -290,7 +296,7 @@ procedure Advance {
   recTick P := false
   sinceUpd P := if tpc P = TWait then min (sinceUpd P + 1) 15 else sinceUpd P
   httpAge P := if pc P = Http then min (httpAge P + 1) 15 else httpAge P
-  sinceTouch P := min (sinceTouch P + 1) 2
+  sinceSample P := min (sinceSample P + 1) 2
   polled P := false
   lostOld P := lost P
 }
@@ -416,22 +422,27 @@ action ProbeFail (p : proc) {
   pc p := Done
 }
 
-/- LeanPi records the lock's mtime and starts its renew clock (`Auth.lean:452-453`). -/
+/- LeanPi records the lock's mtime, then samples the clock in StartClock (`Auth.lean:452-453`). -/
 action Record (p : proc) {
   require pc p = Record
   recMatch p := lockOn
   recTick p := lockOn && lockProbe
-  sinceTouch p := 0
+  pc p := StartClock
+}
+
+action StartClock (p : proc) {
+  require pc p = StartClock
+  sinceSample p := 0
   pc p := Verify0
 }
 
-/- LeanPi's first `renew`: verify only, since under 2 s have passed (`Auth.lean:467`). -/
+/- LeanPi's first `renew`, before the action (`Auth.lean:467`). -/
 action Verify0 (p : proc) {
   require pc p = Verify0
   if leanVerify ∧ ¬ (lockOn ∧ recMatch p) then
     pc p := RelStat
   else
-    pc p := Read
+    pc p := Sample0
 }
 
 /- Pi's compromised check before the read (`auth-storage.js:141`). -/
@@ -499,36 +510,46 @@ action Abort (p : proc) {
 action Poll (p : proc) {
   require pc p = Http
   require p = leanPi
-  polled p := true
   if leanVerify ∧ ¬ (lockOn ∧ recMatch p) then
     pc p := RelStat
   else
-    if leanTouch ∧ sinceTouch p ≥ 2 then
-      pc p := HTouch
+    pc p := HSample
+}
+
+/- All three renewals sample `now` after verifying. On the touch branch, no renewal can read
+`lastRenewed` again before this one returns, so count from the sample immediately. Ticks during
+Touch and RecordTouch count towards the next renewal (`Auth.lean:460-464`). -/
+action Sample (p : proc) {
+  require pc p = Sample0 ∨ pc p = HSample ∨ pc p = PSample
+  if leanTouch ∧ sinceSample p ≥ 2 then
+    sinceSample p := 0
+    pc p := if pc p = Sample0 then Touch0 else if pc p = HSample then HTouch else PTouch
+  else
+    if pc p = HSample then
+      polled p := true
+      pc p := Http
+    else
+      pc p := if pc p = Sample0 then PC_EnumClass.Read else Rename
 }
 
 /- `touch -cm` changes whatever directory is at the lock path (`Auth.lean:462`). -/
 action Touch (p : proc) {
-  require pc p = HTouch ∨ pc p = PTouch
+  require pc p = Touch0 ∨ pc p = HTouch ∨ pc p = PTouch
   if lockOn then
     NewMtime
-  if pc p = HTouch then
-    pc p := HRec
-  else
-    pc p := PRec
+  pc p := if pc p = Touch0 then Rec0 else if pc p = HTouch then HRec else PRec
 }
 
 /- LeanPi records the mtime after `touch`, with no compare (`Auth.lean:463`). -/
 action RecordTouch (p : proc) {
-  require pc p = HRec ∨ pc p = PRec
+  require pc p = Rec0 ∨ pc p = HRec ∨ pc p = PRec
   recMatch p := lockOn
   recTick p := lockOn && lockProbe
-  sinceTouch p := 0
   if pc p = HRec then
     polled p := true
     pc p := Http
   else
-    pc p := Rename
+    pc p := if pc p = Rec0 then PC_EnumClass.Read else Rename
 }
 
 /- LeanPi stages the new file (`Auth.lean:571-588`); the model takes its byte check to pass. -/
@@ -546,10 +567,7 @@ action PreVerify (p : proc) {
   if leanVerify ∧ ¬ (lockOn ∧ recMatch p) then
     pc p := RelStat
   else
-    if leanTouch ∧ sinceTouch p ≥ 2 then
-      pc p := PTouch
-    else
-      pc p := Rename
+    pc p := PSample
 }
 
 action Rename (p : proc) {
@@ -647,7 +665,7 @@ invariant [lean_commit_owned] checkLeanLock → ¬ bad leanPi CommitOwned
 invariant [lean_release_own] checkLeanLock → ¬ bad leanPi ReleaseOwn
 invariant [lean_takeover_observed] checkLeanLock → ¬ bad leanPi TakeoverObserved
 invariant [lean_fresh_commit] checkLeanFresh → ¬ bad leanPi StaleCommit
-invariant [lean_no_refresh_reuse] checkLeanData → ¬ bad leanPi RefreshReuse
+invariant [no_refresh_reuse] checkLeanData → ∀ p, refresher p → ¬ bad p RefreshReuse
 invariant [lean_monotone] checkLeanData → ¬ bad leanPi Monotone
 invariant [lean_sibling] checkLeanData → ¬ bad leanPi Sibling
 
@@ -683,7 +701,7 @@ termination false
     checkLeanFresh := false, checkLeanData := false, canary := 2 }
 
 -- Run 2, LeanPi with Pi's startup reader and writer, no stall: every invariant holds.
-/-- info: ✅ No violation (explored 93076 states) -/
+/-- info: ✅ No violation (explored 100708 states) -/
 #guard_msgs in
 #model_check interpreted {}
   { withWriter := true, withRefresher := false, withLean := true,
@@ -710,7 +728,7 @@ termination false
     checkLeanFresh := false, checkLeanData := false, canary := 4 }
 
 -- Run 3, LeanPi next to Pi's refresher, no stall: freshness holds.
-/-- info: ✅ No violation (explored 709405 states) -/
+/-- info: ✅ No violation (explored 778889 states) -/
 #guard_msgs in
 #model_check interpreted {}
   { withWriter := false, withRefresher := true, withLean := true,
@@ -727,8 +745,8 @@ termination false
     leanTouch := true, checkPi := false, checkLeanLock := true,
     checkLeanFresh := false, checkLeanData := false, canary := 0 }
 
--- Run 3, data invariants: broken once Pi's refresher has lost its lock.
-/-- error: ❌ Violation: safety_failure (violates: lean_ -/
+-- Run 3, data invariants: both refreshers can succeed with the same token.
+/-- error: ❌ Violation: safety_failure (violates: no_refresh_reuse) -/
 #guard_msgs (substring := true) in
 #model_check interpreted {}
   { withWriter := false, withRefresher := true, withLean := true,
@@ -765,7 +783,7 @@ termination false
 
 -- Without `touch`, freshness still holds in run 3: touching keeps the lock, it does not make
 -- commits safe.
-/-- info: ✅ No violation (explored 811836 states) -/
+/-- info: ✅ No violation (explored 881748 states) -/
 #guard_msgs in
 #model_check interpreted {}
   { withWriter := false, withRefresher := true, withLean := true,
