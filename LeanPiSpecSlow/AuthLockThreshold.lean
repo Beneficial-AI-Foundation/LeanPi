@@ -5,12 +5,13 @@ public import Veil
 /-!
 # Stall thresholds for the auth.json lock model
 
-Slow checks, built only on request with `lake build LeanPiSpecSlow` (about 30 minutes). The model is
+Slow checks, built only on request with `lake build LeanPiSpecSlow` (about 35 minutes). The model is
 `LeanPiSpec/AuthLock.lean`'s, copied verbatim, because a Veil module cannot be reopened from
 another file. A `#guard` at the end of this file fails the build if the copy differs.
 
 Each run has LeanPi, Pi's startup reader and Pi's login/logout writer, and lets one process
-stall for at most `MaxPause` seconds in total.
+stall for at most `MaxPause` seconds in total. These explicit-state checks assume no collision
+between reachable states' 64-bit hashes after truncation to Veil's 63-bit fingerprints.
 -/
 
 veil module AuthLockThreshold
@@ -28,8 +29,9 @@ set_option maxRecDepth 4000
 * `leanPi`: a LeanPi OAuth refresh of provider A. -/
 enum proc = {piSync, piWriter, piRefresher, leanPi}
 
-enum PC = {Idle, Want, Stat1, Stat2, RmStale, Mkdir0, Probe, ProbeFail, Record, Verify0,
-  Check1, Read, Send, Http, HTouch, HRec, Stage, PreVerify, PTouch, PRec, Rename, Check2,
+enum PC = {Idle, Want, Stat1, Stat2, RmStale, Mkdir0, Probe, ProbeFail, Record, StartClock,
+  Verify0, Sample0, Touch0, Rec0, Check1, Read, Send, Http, HSample, HTouch, HRec, Stage,
+  PreVerify, PSample, PTouch, PRec, Rename, Check2,
   Write, Release, RelStat, RelRm, Done}
 
 /- Pi's update timer: off, waiting for its next tick, or between its stat and its `utimes`. -/
@@ -82,7 +84,7 @@ individual staller : proc
 individual stallUsed : Nat
 function sinceUpd : proc → Nat
 function httpAge : proc → Nat
-function sinceTouch : proc → Nat
+function sinceSample : proc → Nat
 relation polled : proc → Bool
 
 -- auth.json: the stored version of each provider, and each process's snapshot.
@@ -137,7 +139,7 @@ after_init {
   stallUsed := 0
   sinceUpd P := 0
   httpAge P := 0
-  sinceTouch P := 0
+  sinceSample P := 0
   polled P := false
   stA := 0
   stB := 0
@@ -187,8 +189,9 @@ procedure Advance {
   lockProbe := false
   recTick P := false
   sinceUpd P := if tpc P = TWait then min (sinceUpd P + 1) 15 else sinceUpd P
-  httpAge P := if pc P = Http then min (httpAge P + 1) 15 else httpAge P
-  sinceTouch P := min (sinceTouch P + 1) 2
+  httpAge P := if pc P = Http ∨ pc P = HSample ∨ pc P = HTouch ∨ pc P = HRec then
+    min (httpAge P + 1) 15 else httpAge P
+  sinceSample P := min (sinceSample P + 1) 2
   polled P := false
   lostOld P := lost P
 }
@@ -314,22 +317,27 @@ action ProbeFail (p : proc) {
   pc p := Done
 }
 
-/- LeanPi records the lock's mtime and starts its renew clock (`Auth.lean:452-453`). -/
+/- LeanPi records the lock's mtime, then samples the clock in StartClock (`Auth.lean:452-453`). -/
 action Record (p : proc) {
   require pc p = Record
   recMatch p := lockOn
   recTick p := lockOn && lockProbe
-  sinceTouch p := 0
+  pc p := StartClock
+}
+
+action StartClock (p : proc) {
+  require pc p = StartClock
+  sinceSample p := 0
   pc p := Verify0
 }
 
-/- LeanPi's first `renew`: verify only, since under 2 s have passed (`Auth.lean:467`). -/
+/- LeanPi's first `renew`, before the action (`Auth.lean:467`). -/
 action Verify0 (p : proc) {
   require pc p = Verify0
   if leanVerify ∧ ¬ (lockOn ∧ recMatch p) then
     pc p := RelStat
   else
-    pc p := Read
+    pc p := Sample0
 }
 
 /- Pi's compromised check before the read (`auth-storage.js:141`). -/
@@ -397,36 +405,46 @@ action Abort (p : proc) {
 action Poll (p : proc) {
   require pc p = Http
   require p = leanPi
-  polled p := true
   if leanVerify ∧ ¬ (lockOn ∧ recMatch p) then
     pc p := RelStat
   else
-    if leanTouch ∧ sinceTouch p ≥ 2 then
-      pc p := HTouch
+    pc p := HSample
+}
+
+/- All three renewals sample `now` after verifying. On the touch branch, no renewal can read
+`lastRenewed` again before this one returns, so count from the sample immediately. Ticks during
+Touch and RecordTouch count towards the next renewal (`Auth.lean:460-464`). -/
+action Sample (p : proc) {
+  require pc p = Sample0 ∨ pc p = HSample ∨ pc p = PSample
+  if leanTouch ∧ sinceSample p ≥ 2 then
+    sinceSample p := 0
+    pc p := if pc p = Sample0 then Touch0 else if pc p = HSample then HTouch else PTouch
+  else
+    if pc p = HSample then
+      polled p := true
+      pc p := Http
+    else
+      pc p := if pc p = Sample0 then PC_EnumClass.Read else Rename
 }
 
 /- `touch -cm` changes whatever directory is at the lock path (`Auth.lean:462`). -/
 action Touch (p : proc) {
-  require pc p = HTouch ∨ pc p = PTouch
+  require pc p = Touch0 ∨ pc p = HTouch ∨ pc p = PTouch
   if lockOn then
     NewMtime
-  if pc p = HTouch then
-    pc p := HRec
-  else
-    pc p := PRec
+  pc p := if pc p = Touch0 then Rec0 else if pc p = HTouch then HRec else PRec
 }
 
 /- LeanPi records the mtime after `touch`, with no compare (`Auth.lean:463`). -/
 action RecordTouch (p : proc) {
-  require pc p = HRec ∨ pc p = PRec
+  require pc p = Rec0 ∨ pc p = HRec ∨ pc p = PRec
   recMatch p := lockOn
   recTick p := lockOn && lockProbe
-  sinceTouch p := 0
   if pc p = HRec then
     polled p := true
     pc p := Http
   else
-    pc p := Rename
+    pc p := if pc p = Rec0 then PC_EnumClass.Read else Rename
 }
 
 /- LeanPi stages the new file (`Auth.lean:571-588`); the model takes its byte check to pass. -/
@@ -444,10 +462,7 @@ action PreVerify (p : proc) {
   if leanVerify ∧ ¬ (lockOn ∧ recMatch p) then
     pc p := RelStat
   else
-    if leanTouch ∧ sinceTouch p ≥ 2 then
-      pc p := PTouch
-    else
-      pc p := Rename
+    pc p := PSample
 }
 
 action Rename (p : proc) {
@@ -545,7 +560,7 @@ invariant [lean_commit_owned] checkLeanLock → ¬ bad leanPi CommitOwned
 invariant [lean_release_own] checkLeanLock → ¬ bad leanPi ReleaseOwn
 invariant [lean_takeover_observed] checkLeanLock → ¬ bad leanPi TakeoverObserved
 invariant [lean_fresh_commit] checkLeanFresh → ¬ bad leanPi StaleCommit
-invariant [lean_no_refresh_reuse] checkLeanData → ¬ bad leanPi RefreshReuse
+invariant [no_refresh_reuse] checkLeanData → ∀ p, refresher p → ¬ bad p RefreshReuse
 invariant [lean_monotone] checkLeanData → ¬ bad leanPi Monotone
 invariant [lean_sibling] checkLeanData → ¬ bad leanPi Sibling
 
@@ -563,7 +578,7 @@ termination false
 -- END MODEL
 
 -- One process may stall for 8 s in total: every invariant holds.
-/-- info: ✅ No violation (explored 5332253 states) -/
+/-- info: ✅ No violation (explored 5495363 states) -/
 #guard_msgs in
 #model_check interpreted {}
   { withWriter := true, withRefresher := false, withLean := true,
@@ -590,7 +605,7 @@ termination false
     checkLeanFresh := false, checkLeanData := true, canary := 0 }
 
 -- 9 s: freshness still holds; LeanPi loses the lock in the tick it commits.
-/-- info: ✅ No violation (explored 6698485 states) -/
+/-- info: ✅ No violation (explored 7190531 states) -/
 #guard_msgs in
 #model_check interpreted {}
   { withWriter := true, withRefresher := false, withLean := true,
