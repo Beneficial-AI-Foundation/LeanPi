@@ -42,6 +42,7 @@ import LeanPi.Skills
 import LeanPi.Sse
 import LeanPi.Templates
 import LeanPi.Transcript
+import LeanPi.TranscriptTheorems
 import LeanPi.Terminal
 import LeanPi.Tools
 import LeanPi.Tools.Bash

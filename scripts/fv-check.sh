@@ -63,6 +63,7 @@ executeBash: LeanPi/Tools/Bash.lean LeanPi/Rpc.lean
 authorizeCall: LeanPi/Guard.lean LeanPi/Agent.lean
 projectInputs: LeanPi/Settings.lean
 lifecycleStep: LeanPi/Lifecycle.lean LeanPi/LifecycleTheorems.lean LeanPi/LifecycleTraces.lean LeanPi/Agent.lean
+closePending: LeanPi/Transcript.lean LeanPi/TranscriptTheorems.lean LeanPi/Agent.lean
 '
 
 # Kernel modules, which own their state, and the files where production applies each
@@ -87,7 +88,7 @@ SPEC_FORBIDDEN_TEXT='veil.smt.trust true|Trusting SMT solver'
 # the parts of a row are enforced once its stage is in LEDGER_STAGES.
 LEDGER=FV-LEDGER.md
 DECISIONS=FV-DECISIONS.md
-LEDGER_STAGES='A'
+LEDGER_STAGES='A B'
 # The rows the ledger must have, so that no row is dropped or added unnoticed.
 LEDGER_ROWS='L1 L2 L3 L4 L5 L6 L7 L8 L9 R1 R2 R3 R4 R5 R6 R7 R8 T1 T2 T3 T4 K1 K2 K3 K4 K5 K6 K7'
 
@@ -95,7 +96,7 @@ LEDGER_ROWS='L1 L2 L3 L4 L5 L6 L7 L8 L9 R1 R2 R3 R4 R5 R6 R7 R8 T1 T2 T3 T4 K1 K
 # the last two fields are the output of: sed -n 'FIRST,LASTp' FILE | cksum
 # After an edit to a span, re-read the model that cites it, then update the line.
 CITED_SPANS='
-LeanPi/Agent.lean 201 263 3315328536 3067
+LeanPi/Agent.lean 165 228 1010245137 3108
 LeanPi/Rpc.lean 35 39 533986317 182
 LeanPi/Rpc.lean 52 72 1644977498 755
 LeanPi/Rpc.lean 106 135 664428216 1551

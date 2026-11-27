@@ -3,6 +3,8 @@ import LeanPi.Auth
 import LeanPi.Guard
 import LeanPi.LifecycleTheorems
 import LeanPi.Interactive
+import LeanPi.TranscriptTheorems
+import LeanPi.Session
 import LeanPi.PackageSource
 import LeanPi.Settings
 
@@ -123,6 +125,28 @@ Hint: Type class instance resolution failures can be inspected with the `set_opt
 -- ledger: R8 verdict
 /-- info: 'LeanPi.Lifecycle.real_compactEnd_own' depends on axioms: [propext, Quot.sound] -/
 #guard_msgs in #print axioms Lifecycle.real_compactEnd_own
+
+-- Tool-call pairing and the session tree.
+
+-- ledger: T2 verdict
+/-- info: 'LeanPi.Transcript.closePending_paired' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Transcript.closePending_paired
+
+-- ledger: T2 verdict
+/-- info: 'LeanPi.Transcript.closePending_kept' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Transcript.closePending_kept
+
+-- ledger: T3 verdict
+/-- info: 'LeanPi.Session.insert_wellFormed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Session.insert_wellFormed
+
+-- ledger: T4 verdict
+/-- info: 'LeanPi.Session.projectEntries_split' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Session.projectEntries_split
+
+-- ledger: T4 verdict
+/-- info: 'LeanPi.Session.visibleEntries_split' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Session.visibleEntries_split
 
 -- ledger: L4 verdict
 /-- info: 'LeanPi.Lifecycle.real_interrupt_clears' depends on axioms: [propext] -/

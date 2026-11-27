@@ -48,11 +48,13 @@ structure State where
   private importDir : Option FilePath := none
   leaf : Option String := none
 
-private def insert (session : State) (entry : Json) : Except String State := do
+/-- Add an entry with a new, non-empty id whose parent, if any, is already present.
+`checkParent := false` is a mutant for the ledger's traces; production never passes it. -/
+private def insert (session : State) (entry : Json) (checkParent : Bool := true) : Except String State := do
   let id ← entry.getObjValAs? String "id"
   let parent ← entry.getObjValAs? (Option String) "parentId"
   if id.isEmpty || session.byId.contains id then throw "Invalid or duplicate session entry ID"
-  if parent.any (!session.byId.contains ·) then throw "Unknown parent in session entry"
+  if checkParent && parent.any (!session.byId.contains ·) then throw "Unknown parent in session entry"
   let _ ← entry.getObjValAs? String "type"
   let _ ← entry.getObjValAs? String "timestamp"
   return { session with
@@ -233,14 +235,23 @@ def append (session : State) (payload : Json) : IO State := do
 def appendMessage (session : State) (message : Message) : IO State :=
   append session (Json.mkObj [("type", toJson "message"), ("message", toJson message)])
 
-def activeEntries (session : State) : List Json := Id.run do
-  let mut entries := []
-  let mut next := session.leaf
-  while let some id := next do
-    let some entry := session.byId[id]? | break
-    entries := entry :: entries
-    next := (entry.getObjValAs? (Option String) "parentId").toOption.join
-  return entries
+/-- An entry's parent id, or `none` for a root. -/
+def parentOf (entry : Json) : Option String :=
+  (entry.getObjValAs? (Option String) "parentId").toOption.join
+
+/-- Follow parent links from `next`, prepending each entry to `acc`, for at most `fuel` steps. -/
+private def ancestors (byId : Std.HashMap String Json) : Nat → Option String → List Json → List Json
+  | 0, _, acc => acc
+  | _ + 1, none, acc => acc
+  | fuel + 1, some id, acc =>
+    match byId[id]? with
+    | none => acc
+    | some entry => ancestors byId fuel (parentOf entry) (entry :: acc)
+
+/-- The entries from the root to the leaf. Every parent comes before its child, so the chain has
+at most as many entries as the session, and the fuel never runs out. -/
+def activeEntries (session : State) : List Json :=
+  ancestors session.byId (session.entries.size + 1) session.leaf []
 
 def selectedModel (session : State) : Option (String × String) :=
   (activeEntries session).reverse.findSome? fun entry =>
@@ -258,18 +269,44 @@ def selectedThinking (session : State) : Option String :=
 
 private def storedMessage (entry : Json) : Except String Message := fromJson? (get entry "message")
 
-def projected (session : State) (raw : Bool := false) : Except String (Array (Json × Message)) := do
-  let mut entries := (activeEntries session)
-  unless raw do
-    if let some compact := entries.reverse.find? (fun e => str e "type" == "compaction") then
-      let id := str compact "id"
-      let before := entries.takeWhile (fun e => str e "id" != id)
-      let kept := (before.dropWhile (fun e => str e "id" != str compact "firstKeptEntryId")).filter fun e =>
-        str (get e "message") "role" != "system" && str e "type" != "compaction"
-      entries := compact :: (kept ++ ((entries.drop before.length).drop 1))
-  let edits := entries.foldl (init := ({} : Std.HashMap String Json)) fun map entry =>
-    if !raw && str entry "type" == "context_edit" then map.insert (str entry "targetId") (get entry "replacement")
+/-- Whether an entry before the last compaction may stay after it: not a system message and not
+an earlier compaction. -/
+def eligible (entry : Json) : Bool :=
+  str (get entry "message") "role" != "system" && str entry "type" != "compaction"
+
+/-- The entries that projection reads, from the active branch `entries`: with no compaction, all
+of them; otherwise the last compaction, then the eligible entries from its `firstKeptEntryId` up
+to it, then every entry after it. `keepIneligible` and `fromCompactionOnly` are mutants for the
+ledger's traces; production never passes them. -/
+def projectEntries (entries : List Json) (keepIneligible fromCompactionOnly : Bool := false) :
+    List Json :=
+  match entries.reverse.find? (fun e => str e "type" == "compaction") with
+  | none => entries
+  | some compact =>
+    let id := str compact "id"
+    let before := entries.takeWhile (fun e => str e "id" != id)
+    let kept := if fromCompactionOnly then [] else
+      (before.dropWhile (fun e => str e "id" != str compact "firstKeptEntryId")).filter fun e =>
+        keepIneligible || eligible e
+    compact :: (kept ++ ((entries.drop before.length).drop 1))
+
+/-- The replacement that each `context_edit` among `entries` sets for its target. -/
+def editsOf (entries : List Json) : Std.HashMap String Json :=
+  entries.foldl (init := {}) fun map entry =>
+    if str entry "type" == "context_edit" then map.insert (str entry "targetId") (get entry "replacement")
     else map
+
+/-- The entries that projection turns into messages: `projectEntries`, without the entries that a
+context edit removes. -/
+def visibleEntries (entries : List Json) : List Json :=
+  let projectedEntries := projectEntries entries
+  let edits := editsOf projectedEntries
+  projectedEntries.filter fun entry => edits[str entry "id"]? != some .null
+
+def projected (session : State) (raw : Bool := false) : Except String (Array (Json × Message)) := do
+  let active := activeEntries session
+  let entries := if raw then active else visibleEntries active
+  let edits : Std.HashMap String Json := if raw then {} else editsOf (projectEntries active)
   let mut result := #[]
   for entry in entries do
     let date := str entry "timestamp"
@@ -319,5 +356,195 @@ def fork (session : State) (cwd : FilePath) (dir : Option FilePath) : IO State :
   let header := session.path.elim target.header fun path => target.header.setObjVal! "parentSession" (toJson path.toString)
   let result ← IO.ofExcept ((activeEntries session).foldlM insert { target with header })
   persistNew result
+
+/-! ## Theorems
+
+A well-formed session has entries with distinct, non-empty ids, in which every parent comes
+before its children, and an id index that holds exactly those ids. `insert_wellFormed`: a
+successful `insert` keeps a session well-formed. `projectEntries_split`: after the last
+compaction, projection keeps the eligible entries of the active branch from its
+`firstKeptEntryId`, in order, then everything after it.
+-/
+
+/-- An entry's id, if it has one. -/
+def idOf (entry : Json) : Option String := (entry.getObjValAs? String "id").toOption
+
+/-- The entries' ids are distinct and non-empty, and each entry's parent comes before it. -/
+inductive Ordered : List Json → Prop
+  | nil : Ordered []
+  | snoc {entries : List Json} {entry : Json} {id : String} : Ordered entries →
+      idOf entry = some id → id ≠ "" → id ∉ entries.filterMap idOf →
+      (∀ p, parentOf entry = some p → p ∈ entries.filterMap idOf) → Ordered (entries ++ [entry])
+
+/-- A session is well-formed when its entries are `Ordered` and its index holds their ids. -/
+structure WellFormed (session : State) : Prop where
+  ordered : Ordered session.entries.toList
+  index : ∀ id, session.byId.contains id = true ↔ id ∈ session.entries.toList.filterMap idOf
+
+theorem insert_wellFormed {session next : State} {entry : Json} (h : WellFormed session)
+    (hi : insert session entry = .ok next) : WellFormed next := by
+  unfold insert at hi
+  simp only [bind, Except.bind] at hi
+  split at hi
+  · simp at hi
+  rename_i id hid
+  split at hi
+  · simp at hi
+  rename_i parent hparent
+  split at hi
+  · simp at hi
+  rename_i hnew
+  split at hi
+  · simp at hi
+  rename_i hpar
+  split at hi
+  · simp at hi
+  split at hi
+  · simp at hi
+  simp only [pure, Except.pure, Except.ok.injEq] at hi
+  subst hi
+  have hidOf : idOf entry = some id := by unfold idOf; rw [hid]; rfl
+  have hnotin : id ∉ session.entries.toList.filterMap idOf := by
+    intro hm
+    have := (h.index id).mpr hm
+    simp_all
+  constructor
+  · simp only [Array.toList_push]
+    refine .snoc h.ordered hidOf (by simp_all) hnotin ?_
+    intro p hp
+    apply (h.index p).mp
+    have : parent = some p := by
+      unfold parentOf at hp
+      rw [hparent] at hp
+      exact hp
+    subst this
+    simpa using hpar
+  · intro x
+    simp only [Std.HashMap.contains_insert, Array.toList_push, List.filterMap_append, List.mem_append,
+      Bool.or_eq_true, beq_iff_eq, h.index x]
+    simp [hidOf, eq_comm, or_comm]
+
+/-- The `type` and `id` fields that projection reads. -/
+theorem projectEntries_split (pre kept post : List Json) (first compaction : Json)
+    (hc : str compaction "type" = "compaction")
+    (hpost : ∀ e ∈ post, str e "type" ≠ "compaction")
+    (hfirst : str compaction "firstKeptEntryId" = str first "id")
+    (hpre : ∀ e ∈ pre, str e "id" ≠ str first "id")
+    (hid : ∀ e ∈ pre ++ first :: kept, str e "id" ≠ str compaction "id") :
+    projectEntries (pre ++ first :: kept ++ compaction :: post) =
+      compaction :: ((first :: kept).filter eligible ++ post) := by
+  have hfind : (pre ++ first :: kept ++ compaction :: post).reverse.find?
+      (fun e => str e "type" == "compaction") = some compaction := by
+    rw [List.reverse_append, List.find?_append]
+    have : post.reverse.find? (fun e => str e "type" == "compaction") = none := by
+      rw [List.find?_eq_none]; intro e he; simpa using hpost e (List.mem_reverse.mp he)
+    simp [this, hc]
+  have htake : (pre ++ first :: kept ++ compaction :: post).takeWhile
+      (fun e => str e "id" != str compaction "id") = pre ++ first :: kept := by
+    rw [List.takeWhile_append_of_pos]
+    · simp
+    · intro e he; simpa using hid e he
+  have hdrop : (pre ++ first :: kept).dropWhile (fun e => str e "id" != str first "id") =
+      first :: kept := by
+    rw [List.dropWhile_append_of_pos]
+    · simp
+    · intro e he; simpa using hpre e he
+  simp only [projectEntries, hfind, htake, hfirst, hdrop, Bool.false_or]
+  simp [List.drop_append]
+  omega
+
+/-- Projection after context edits: `visibleEntries` reads the entries of `projectEntries_split`,
+without those that a context edit among them removes. -/
+theorem visibleEntries_split (pre kept post : List Json) (first compaction : Json)
+    (hc : str compaction "type" = "compaction")
+    (hpost : ∀ e ∈ post, str e "type" ≠ "compaction")
+    (hfirst : str compaction "firstKeptEntryId" = str first "id")
+    (hpre : ∀ e ∈ pre, str e "id" ≠ str first "id")
+    (hid : ∀ e ∈ pre ++ first :: kept, str e "id" ≠ str compaction "id") :
+    visibleEntries (pre ++ first :: kept ++ compaction :: post) =
+      let entries := compaction :: ((first :: kept).filter eligible ++ post)
+      entries.filter fun e => (editsOf entries)[str e "id"]? != some .null := by
+  simp only [visibleEntries, projectEntries_split pre kept post first compaction hc hpost hfirst hpre hid]
+
+/-! ## Build-time checks
+
+Each `ledger:` comment names a part of a row of `FV-LEDGER.md`.
+-/
+
+/-- `activeEntries` as it was written before, with a `while` loop: the checks below compare the
+two on the session fixture. -/
+private def activeEntriesLoop (session : State) : List Json := Id.run do
+  let mut entries := []
+  let mut next := session.leaf
+  while let some id := next do
+    let some entry := session.byId[id]? | break
+    entries := entry :: entries
+    next := (entry.getObjValAs? (Option String) "parentId").toOption.join
+  return entries
+
+private def fixture : Except String State :=
+  parse (include_str "../tests/fixtures/session-v3.jsonl")
+
+-- Both versions of `activeEntries` agree on the fixture, from every leaf.
+#guard match fixture with
+  | .ok s => s.entries.size > 3 && activeEntries s == activeEntriesLoop s &&
+      s.entries.all fun e =>
+        match branch s (some (str e "id")) with
+        | .ok b => activeEntries b == activeEntriesLoop b
+        | .error _ => false
+  | .error _ => false
+
+private def entry (id : String) (parent : Option String) (fields : List (String × Json) := []) : Json :=
+  Json.mkObj ([("type", toJson "message"), ("id", toJson id), ("parentId", toJson parent),
+    ("timestamp", toJson "2024-12-03T14:00:00.000Z")] ++ fields)
+
+private def empty : State := { path := none, header := Json.mkObj [] }
+
+private def inserts (entries : List Json) (checkParent := true) : Except String State :=
+  entries.foldlM (fun s e => insert s e checkParent) empty
+
+-- ledger: T3 canary
+#guard (inserts [entry "a" none, entry "b" (some "a")]).isOk &&
+  !(inserts [entry "a" none, entry "b" (some "missing")]).isOk &&
+  !(inserts [entry "a" none, entry "a" none]).isOk
+
+-- ledger: T3 mutant
+#guard (inserts [entry "a" none, entry "b" (some "missing")] (checkParent := false)).isOk
+
+private def role (r : String) : List (String × Json) := [("message", Json.mkObj [("role", toJson r)])]
+
+private def compactionEntry (id parent firstKept : String) : Json :=
+  Json.mkObj [("type", toJson "compaction"), ("id", toJson id), ("parentId", toJson parent),
+    ("firstKeptEntryId", toJson firstKept), ("timestamp", toJson "2024-12-03T14:00:00.000Z")]
+
+/-- An active branch: two old messages, the first kept message, a system message, a bash record
+appended while the compaction summarized, the compaction, and a later message. -/
+private def branchEntries : List Json :=
+  [entry "u1" none (role "user"), entry "a1" (some "u1") (role "assistant"),
+    entry "u2" (some "a1") (role "user"), entry "s1" (some "u2") (role "system"),
+    entry "b1" (some "s1") (role "bashExecution"), compactionEntry "c1" "b1" "u2",
+    entry "u3" (some "c1") (role "user")]
+
+private def ids (entries : List Json) : List String := entries.map (str · "id")
+
+-- ledger: T4 canary
+#guard ids (projectEntries branchEntries) == ["c1", "u2", "b1", "u3"] &&
+  ids (visibleEntries (branchEntries ++ [Json.mkObj [("type", toJson "context_edit"),
+    ("id", toJson "e1"), ("targetId", toJson "u3"), ("replacement", Json.null)]])) == ["c1", "u2", "b1", "e1"]
+
+-- ledger: T4 mutant
+#guard ids (projectEntries branchEntries (keepIneligible := true)) == ["c1", "u2", "s1", "b1", "u3"]
+
+-- The RPC `compact` command commits its entry on the live session, after any record appended
+-- while it summarized; that record lies between `firstKeptEntryId` and the compaction, and stays.
+
+-- ledger: R5 verdict
+#guard (projectEntries branchEntries).any (str · "id" == "b1")
+
+-- ledger: R5 canary
+#guard (ids branchEntries).contains "b1" && (ids branchEntries).idxOf "b1" < (ids branchEntries).idxOf "c1"
+
+-- ledger: R5 mutant
+#guard !(projectEntries branchEntries (fromCompactionOnly := true)).any (str · "id" == "b1")
 
 end LeanPi.Session

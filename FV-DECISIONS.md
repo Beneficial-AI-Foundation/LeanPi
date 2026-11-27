@@ -110,8 +110,10 @@ package root, and the quoted lines are from those files.
 - **Default.** No change: refuted (row R5). The compaction commits its entry with
   `Runtime.appendEntry` on the live session (`RpcSession.lean`, `compactSession ... (some
   rt.appendEntry)`), so the entry is appended after those records, which stay after
-  `firstKeptEntryId` on the active branch, and projection keeps them. Pi also appends a bash
-  record at once while no run is active (`dist/core/agent-session.js:3299-3305`).
+  `firstKeptEntryId` on the active branch. `Session.projectEntries_split` proves that projection
+  keeps every eligible entry between `firstKeptEntryId` and the compaction, and a record is
+  eligible (only system messages and earlier compactions are not). Pi also appends a bash record
+  at once while no run is active (`dist/core/agent-session.js:3299-3305`).
 - **Flip.** Not applicable: no behaviour was changed.
 
 ## D8. Interactive compaction and the session reference
@@ -249,3 +251,51 @@ package root, and the quoted lines are from those files.
   - **Reads.** `get_state` reads `busy` and `compacting` in one read of the kernel state, after
     the queues.
 - **Flip.** Not applicable: these are the kernel's shape, not behaviour.
+
+## D19. A trailing batch of tool calls without results
+
+- **Question.** `closePending` gave each open tool call a synthetic result before the next
+  message, but not at the end of the history. Should a history that ends with unanswered calls
+  have them closed?
+- **Default.** Yes: they get synthetic error results too, so the provider never sees a call
+  without a result (row T1). Production passes such a history only after a crash between an
+  assistant message and its tool results: within a run every call gets a result before the next
+  provider call, and a new prompt adds a user message after the batch.
+- **Evidence.** Pi's `transformMessages` closes them at the end
+  (`pi-ai/dist/api/transform-messages.js:210-211`): `// If the conversation ends with unresolved
+  tool calls, synthesize results now.` `closePendingToolCalls();`.
+- **Flip.** Call `Transcript.closePending` with `closeTrailing := false`.
+
+## D20. A tool result that answers no open call
+
+- **Question.** Should a tool result whose call is not open (an earlier batch's, or none) reach
+  the provider?
+- **Default.** No, as before: `closePending` drops it, since providers reject a result without
+  its call. Pi keeps every result (`pi-ai/dist/api/transform-messages.js:189-191`:
+  `existingToolResultIds.add(msg.toolCallId); result.push(msg);`). Pairing (row T2) states that
+  every result answers an open call, which Pi's output does not guarantee.
+- **Flip.** Call `Transcript.closePending` with `keepUnmatched := true`.
+
+## D21. Repeated tool-call ids in one assistant message
+
+- **Question.** If one assistant message has two calls with the same id, should `closePending`
+  give them one result each, or one between them?
+- **Default.** No change, and no claim: pairing (row T2) is proved for histories in which the
+  calls of each finished assistant message have distinct ids. LeanPi takes the ids from the
+  provider unchanged (`Providers/Anthropic.lean`, `OpenAIChat.lean`, `OpenAICodex.lean`), and
+  each provider API gives the calls of one reply distinct ids; this is a trusted assumption.
+  With repeated ids, one result closes every call with that id, and calls still open each get a
+  synthetic result, as in Pi (`pi-ai/dist/api/transform-messages.js:147-160`), which also
+  synthesizes one result per open call.
+- **Flip.** Deduplicate the open calls by id in `Transcript.Pairing.next`.
+
+## D22. The active branch without a `while` loop
+
+- **Question.** `Session.activeEntries` followed parent links with a `while` loop, which the
+  theorems cannot unfold. Rewrite it?
+- **Default.** Yes: it follows the links with fuel equal to the number of entries plus one.
+  Every session is built by `insert`, which adds an entry only after its parent (row T3), so a
+  chain from any entry has at most as many links as there are entries, and the result is the
+  same. A build-time check compares the two versions on `tests/fixtures/session-v3.jsonl` from
+  every entry as the leaf.
+- **Flip.** Restore the `while` loop (kept as `activeEntriesLoop` for that check).

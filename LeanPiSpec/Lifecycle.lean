@@ -52,7 +52,7 @@ The actions follow these spans, which `scripts/fv-check.sh` pins by checksum (`C
 - `LeanPi/RpcSession.lean:174-186` (`waitRetry`): `Retry1`, `Retry2`, `RetryWait`, `RetryDone`.
 - `LeanPi/RpcSession.lean:212-253` (`Runtime.compact`): `CompactRun`, `CompactEnd`.
 - `LeanPi/RpcSession.lean:265-356` (`Runtime.submit`): `Begin` to `ContDrain`, `End`'s retry decision.
-- `LeanPi/Agent.lean:201-263` (`runMessages`): `Begin`, `Drain0`, `Turn`, `After`, `Follow`, `End`.
+- `LeanPi/Agent.lean:165-228` (`runMessages`): `Begin`, `Drain0`, `Turn`, `After`, `Follow`, `End`.
 
 `Fail` with `splitFail`, `Tail`, `ContDrain` with `separateDrain` and `StaleEnd` with
 `staleCompactEnd` follow the code before the fixes recorded in `FV-DECISIONS.md` (D3, D6, D17).
