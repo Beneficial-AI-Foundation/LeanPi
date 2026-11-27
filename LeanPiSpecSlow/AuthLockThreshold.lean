@@ -5,7 +5,7 @@ public import Veil
 /-!
 # Stall thresholds for the auth.json lock model
 
-Slow checks, built only on request with `lake build LeanPiSpecSlow` (about 40 minutes). The model is
+Slow checks, built only on request with `lake build LeanPiSpecSlow` (about 30 minutes). The model is
 `LeanPiSpec/AuthLock.lean`'s, copied verbatim, because a Veil module cannot be reopened from
 another file. A `#guard` at the end of this file fails the build if the copy differs.
 
@@ -217,7 +217,7 @@ action Start (p : proc) {
   pc p := Want
 }
 
-/- mkdir the lock directory (`lockfile.js:29`, `Auth.lean:162`). `Mkdir0` is Pi's retry with
+/- mkdir the lock directory (`lockfile.js:29`, `Auth.lean:430`). `Mkdir0` is Pi's retry with
 `stale: 0` after it removed a stale lock or found it gone (`lockfile.js:61,78`). -/
 action Mkdir (p : proc) {
   require pc p = Want ∨ pc p = Mkdir0
@@ -238,7 +238,7 @@ action Mkdir (p : proc) {
       pc p := Probe
 }
 
-/- The stat after EEXIST (`lockfile.js:56-69`, `Auth.lean:167-169`). -/
+/- The stat after EEXIST (`lockfile.js:56-69`, `Auth.lean:435-437`). -/
 action Stat1 (p : proc) {
   require pc p = Stat1
   if lockOn then
@@ -259,7 +259,7 @@ action Stat1 (p : proc) {
       pc p := Mkdir0
 }
 
-/- LeanPi's second stat: the mtime must still equal the first stat's (`Auth.lean:169`). -/
+/- LeanPi's second stat: the mtime must still equal the first stat's (`Auth.lean:437`). -/
 action Stat2 (p : proc) {
   require pc p = Stat2
   if obsStale p ∧ lockOn ∧ obs p then
@@ -268,7 +268,7 @@ action Stat2 (p : proc) {
     pc p := Want
 }
 
-/- Remove a lock judged stale (`lockfile.js:73,90`, `Auth.lean:170`). -/
+/- Remove a lock judged stale (`lockfile.js:73,90`, `Auth.lean:438`). -/
 action RmStale (p : proc) {
   require pc p = RmStale
   if lockOn then
@@ -314,7 +314,7 @@ action ProbeFail (p : proc) {
   pc p := Done
 }
 
-/- LeanPi records the lock's mtime and starts its renew clock (`Auth.lean:184-185`). -/
+/- LeanPi records the lock's mtime and starts its renew clock (`Auth.lean:452-453`). -/
 action Record (p : proc) {
   require pc p = Record
   recMatch p := lockOn
@@ -323,7 +323,7 @@ action Record (p : proc) {
   pc p := Verify0
 }
 
-/- LeanPi's first `renew`: verify only, since under 2 s have passed (`Auth.lean:199`). -/
+/- LeanPi's first `renew`: verify only, since under 2 s have passed (`Auth.lean:467`). -/
 action Verify0 (p : proc) {
   require pc p = Verify0
   if leanVerify ∧ ¬ (lockOn ∧ recMatch p) then
@@ -405,7 +405,7 @@ action Poll (p : proc) {
       pc p := HTouch
 }
 
-/- `touch -cm` changes whatever directory is at the lock path (`Auth.lean:194`). -/
+/- `touch -cm` changes whatever directory is at the lock path (`Auth.lean:462`). -/
 action Touch (p : proc) {
   require pc p = HTouch ∨ pc p = PTouch
   if lockOn then
@@ -416,7 +416,7 @@ action Touch (p : proc) {
     pc p := PRec
 }
 
-/- LeanPi records the mtime after `touch`, with no compare (`Auth.lean:195`). -/
+/- LeanPi records the mtime after `touch`, with no compare (`Auth.lean:463`). -/
 action RecordTouch (p : proc) {
   require pc p = HRec ∨ pc p = PRec
   recMatch p := lockOn
@@ -429,7 +429,7 @@ action RecordTouch (p : proc) {
     pc p := Rename
 }
 
-/- LeanPi stages the new file (`Auth.lean:259-263`). -/
+/- LeanPi stages the new file (`Auth.lean:571-588`); the model takes its byte check to pass. -/
 action Stage (p : proc) {
   require pc p = Stage
   if leanPreRenew then
@@ -438,7 +438,7 @@ action Stage (p : proc) {
     pc p := Rename
 }
 
-/- LeanPi's `renew` before `rename` (`Auth.lean:265`). -/
+/- LeanPi's `renew` before `rename` (`Auth.lean:590`). -/
 action PreVerify (p : proc) {
   require pc p = PreVerify
   if leanVerify ∧ ¬ (lockOn ∧ recMatch p) then
@@ -486,7 +486,7 @@ action Release (p : proc) {
   pc p := Done
 }
 
-/- LeanPi's release compares the mtime first (`Auth.lean:203`). -/
+/- LeanPi's release compares the mtime first (`Auth.lean:471`). -/
 action RelStat (p : proc) {
   require pc p = RelStat
   if lockOn ∧ recMatch p then
