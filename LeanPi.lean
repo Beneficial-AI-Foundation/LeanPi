@@ -79,10 +79,13 @@ module's source. The audit therefore works on elaborated terms:
 4. No scanned constant without a checkable body (a postulate, an `opaque` or foreign
    declaration, or one with a substituted implementation) may mention a witness type
    in its type, directly or through scanned definitions such as `abbrev` aliases.
-5. No scanned foreign declaration, or one with a substituted implementation, may take
-   a type parameter, as a foreign `opaque f {α : Type} : IO α` does: a caller could
-   instantiate it at a witness type, which its own type never mentions. A plain `opaque`
-   or `partial def` is allowed, since its compiled code is its own checked body.
+5. No scanned foreign declaration, or one with a substituted implementation, may have
+   a result type that a type argument could turn into a witness: one that mentions a
+   parameter ranging over types, as `IO α` in a foreign `opaque f {α : Type} : IO α`
+   does, or that contains a binder over types, as `Option ((α : Type) → α)` does. Its
+   own type never mentions the witness. Scanned definitions are unfolded first, so an
+   alias such as `abbrev U := Type` hides nothing. A plain `opaque` or `partial def` is
+   allowed, since its compiled code is its own checked body.
 6. No scanned constant may use a postulate other than `propext`, `Classical.choice`
    and `Quot.sound`, or `unsafeCast`, in its type or value. `sorryAx` and `unsafeCast` can
    produce a value of any type, a witness included, without the constructor.
@@ -92,7 +95,7 @@ A Lean upgrade can rename generated constants. The build then fails and prints t
 observed set; review it and re-pin.
 -/
 
-open Lean
+open Lean Meta
 
 namespace LeanPi.Audit
 
@@ -175,11 +178,26 @@ private def mentions (env : Environment) (type : Name) (e : Expr) : Bool := Id.r
 private def returns (info : ConstantInfo) (type : Name) : Bool :=
   info.type.getForallBody.getAppFn.constName? == some type
 
-/-- Whether `type` has a binder that ranges over types, such as `{α : Type}`. -/
-private def typeParameter : Expr → Bool
-  | .forallE _ domain body _ => domain.getForallBody.isSort || typeParameter body
-  | .mdata _ e => typeParameter e
-  | _ => false
+/-- Whether the closed term `e` contains a binder that ranges over types. -/
+private partial def typeBinder (e : Expr) : MetaM Bool := do
+  match e with
+  | .forallE n d b bi | .lam n d b bi =>
+    if (← isTypeFormerType d) || (← typeBinder d) then return true
+    withLocalDecl n bi d fun x => typeBinder (b.instantiate1 x)
+  | .letE _ _ v b _ => return (← typeBinder v) || (← typeBinder (b.instantiate1 v))
+  | .app f a => return (← typeBinder f) || (← typeBinder a)
+  | .mdata _ e | .proj _ _ e => typeBinder e
+  | _ => return false
+
+/-- Whether some choice of type arguments could make the result of `type` a witness: the
+result mentions a parameter that ranges over types, or contains a binder over types.
+Scanned definitions are unfolded first. -/
+private def typeGenericResult (env : Environment) (type : Expr) : MetaM Bool := do
+  forallTelescopeReducing (← deltaExpand type (inScope env)) fun params result => do
+    for x in params do
+      if (← isTypeFormerType (← inferType x)) && result.containsFVar x.fvarId! then
+        return true
+    typeBinder result
 
 /-- The postulates that verified code may use: Lean's three standard ones. -/
 private def standardAxioms : List Name := [``propext, ``Classical.choice, ``Quot.sound]
@@ -238,8 +256,8 @@ def run : CoreM Unit := do
       if opaqueLike env name info && mentions env w.type info.type then
         problems := problems.push s!"{w.type}: {name} has no checkable body (postulate, opaque, foreign or substituted implementation) and its type mentions the witness"
   for (name, info) in scanned do
-    if substituted env name && typeParameter info.type then
-      problems := problems.push s!"{name} is foreign or has a substituted implementation, and has a type parameter, so it could return a witness"
+    if substituted env name && (← (typeGenericResult env info.type).run') then
+      problems := problems.push s!"{name} is foreign or has a substituted implementation, and its result type is generic over types, so it could return a witness"
     let used := info.type.getUsedConstants ++
       ((info.value? (allowOpaque := true)).map Expr.getUsedConstants).getD #[]
     for target in used.filter (anyValue env) do
