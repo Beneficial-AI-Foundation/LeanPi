@@ -265,7 +265,7 @@ private def generatedImpl (env : Environment) (name : Name) (info : ConstantInfo
   let .str (.str indName "ctorIdx") "_impl" := name | return false
   let some (.inductInfo ind) := env.find? indName | return false
   let some ctorIdx := env.find? (.str indName "ctorIdx") | return false
-  unless ind.numCtors > 1 && Compiler.getImplementedBy? env ctorIdx.name == some name &&
+  unless ind.numCtors != 1 && Compiler.getImplementedBy? env ctorIdx.name == some name &&
       ctorIdx.type == info.type && ctorIdx.value? == some (← canonicalCtorIdx ind) do
     return false
   let impl ← forallTelescope info.type fun args _ => do
