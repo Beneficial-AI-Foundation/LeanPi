@@ -93,6 +93,22 @@ LEDGER_STAGES='A'
 # the last two fields are the output of: sed -n 'FIRST,LASTp' FILE | cksum
 # After an edit to a span, re-read the model that cites it, then update the line.
 CITED_SPANS='
+LeanPi/Agent.lean 201 263 3315328536 3067
+LeanPi/Rpc.lean 35 39 533986317 182
+LeanPi/Rpc.lean 52 72 1644977498 755
+LeanPi/Rpc.lean 106 136 3388767321 1572
+LeanPi/Rpc.lean 272 305 772111161 1625
+LeanPi/RpcSession.lean 71 75 206818516 254
+LeanPi/RpcSession.lean 77 81 2088492989 270
+LeanPi/RpcSession.lean 90 101 2762640345 509
+LeanPi/RpcSession.lean 131 134 1393513485 122
+LeanPi/RpcSession.lean 212 251 292866190 2428
+LeanPi/RpcSession.lean 263 354 2972399964 5343
+LeanPi/Interactive.lean 295 303 871407908 517
+LeanPi/Interactive.lean 471 480 1531324133 621
+LeanPi/Interactive.lean 490 494 1155106245 146
+LeanPi/Interactive.lean 512 517 834928993 360
+LeanPi/Interactive.lean 518 528 292325160 694
 '
 
 # Number of lines per file that contain the string literal ".pi" or
@@ -386,7 +402,7 @@ check_kernel_state() {
       ks_files="$ks_files $ks_file"
     fi
   done
-  ks_hits=$(search -nwH -E -e '(busy|pendingBash)[[:space:]]*:([^=]|$)' $ks_files)
+  ks_hits=$(search -nH -E -e '(^|[^A-Za-z0-9_.])(busy|pendingBash)[[:space:]]*:([^=]|$)' $ks_files)
   fail_hits '' 'busy and pendingBash belong to the lifecycle kernel state' "$ks_hits"
   ks_hits=$(search -nwH -E -e '(steering|followUp)[[:space:]]*:[[:space:]]*(Array|List|IO\.Ref|ST\.Ref|Std\.Mutex)' $ks_files)
   fail_hits '' 'the message queues belong to the lifecycle kernel state' "$ks_hits"

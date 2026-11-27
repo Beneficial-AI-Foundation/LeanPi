@@ -32,6 +32,24 @@ interpreted: a compiled checker needs the module system and links the package's 
   with tool calls are limited by a budget, so every run has finite work.
 - **Output.** Ghost state records the order of `started` acknowledgements and settlements.
 
+## Code followed
+
+The actions follow these spans, which `scripts/fv-check.sh` pins by checksum (`CITED_SPANS`):
+
+- `LeanPi/Rpc.lean:35-39` (`Jobs.stop`): `AbortWait`, `CompactWait`.
+- `LeanPi/Rpc.lean:52-72` (`startPrompt`): `Preflight`, `Start`, and the start of `Fail`.
+- `LeanPi/Rpc.lean:106-136` (`prompt`, `steer`, `follow_up`): `PromptLock`, `PromptEvent`, `Enqueue`.
+- `LeanPi/Rpc.lean:272-305` (`compact`, `bash`): `Compact`, `CompactBegin`, `CompactDone`, `Bash`.
+- `LeanPi/RpcSession.lean:71-81` (`appendHeld`, `recordBash`): `Record`.
+- `LeanPi/RpcSession.lean:90-101` (`failRun`): `Fail`, `Fail2`.
+- `LeanPi/RpcSession.lean:131-134` (`Runtime.abort`): `Abort`, `AbortKernel`.
+- `LeanPi/RpcSession.lean:212-251` (`Runtime.compact`): `CompactRun`, `CompactEnd`.
+- `LeanPi/RpcSession.lean:263-354` (`Runtime.submit`): `Begin` to `ContDrain`.
+- `LeanPi/Agent.lean:201-263` (`runMessages`): `Begin`, `Drain0`, `Turn`, `After`, `Follow`, `End`.
+
+`Fail` with `splitFail`, `Tail`, and `ContDrain` with `separateDrain` follow the code before the
+fixes recorded in `FV-DECISIONS.md` (D3, D6).
+
 ## Not modelled
 
 - Retries, overflow and threshold compaction inside a run, and `Terminal.interrupted`.
