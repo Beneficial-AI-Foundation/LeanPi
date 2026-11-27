@@ -19,6 +19,10 @@ lean_lib LeanPiMain where
 lean_lib LeanPiSpec where
   globs := #[.submodules `LeanPiSpec]
 
+/-- Slow specification checks, built only on request: `lake build LeanPiSpecSlow`. -/
+lean_lib LeanPiSpecSlow where
+  globs := #[.submodules `LeanPiSpecSlow]
+
 target shim.o pkg : System.FilePath := do
   let src ← inputTextFile <| pkg.dir / "c" / "shim.c"
   let o := pkg.buildDir / "c" / "shim.o"
