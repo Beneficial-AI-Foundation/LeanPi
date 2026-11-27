@@ -303,6 +303,11 @@ theorem real_abort_stops_run (s : LifecycleState α β) :
     (s.abortRequested = true → ∀ e, e ≠ .start → (lifecycleStep .real s e).1.abortRequested = true) :=
   abort_stops_run .real rfl rfl s
 
+theorem real_settled_once (s : LifecycleState α β) (ho : s.owed = 0) (es : List (Event α β))
+    (hn : .abandon ∉ es) :
+    Alternates s.busy ((trace .real s es).2.filterMap (ack ∘ Prod.snd)) :=
+  settled_once .real rfl rfl s ho es hn
+
 /-- The variant under which continuations belong to their run: a failed prompt that leaves
 queued messages reports its settlement as aborted. -/
 def reportsQueued : Variant := { Variant.real with splitFail := false, failReportsQueued := true }

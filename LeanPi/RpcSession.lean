@@ -84,6 +84,22 @@ def Runtime.flushPendingBash (rt : Runtime) : IO Unit :=
   rt.lifecycle.atomically do
     if let .flush held _ ← rt.queues.apply .flushHeld then rt.appendHeld held
 
+/-- Settle a prompt whose task threw, under the lifecycle mutex: write the held bash records if
+the kernel releases them (they stay held if that fails), then emit the settlement in the same
+step that clears `busy`. -/
+def Runtime.failRun (rt : Runtime) : IO Unit :=
+  rt.lifecycle.atomically do
+    let mut writeHeld := true
+    repeat
+      let aborted ← rt.cancelled.get
+      let effect ← rt.queues.applyWith (.fail aborted writeHeld) fun effect => do
+        if let .settled aborted := effect then rt.emit (JsonMode.settled aborted)
+        return effect
+      let .flush held _ := effect | break
+      try rt.appendHeld held catch error =>
+        (← IO.getStderr).putStrLn error.toString
+        writeHeld := false
+
 def Runtime.models (rt : Runtime) : IO (Array Model) := do
   let model := (← rt.snapshot).model
   let catalog := if rt.catalog.models.any (·.fullId == model.fullId) then rt.catalog.models else rt.catalog.models.push model

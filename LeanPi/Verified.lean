@@ -108,6 +108,10 @@ Hint: Type class instance resolution failures can be inspected with the `set_opt
 /-- info: 'LeanPi.Lifecycle.real_abort_stops_run' depends on axioms: [propext] -/
 #guard_msgs in #print axioms Lifecycle.real_abort_stops_run
 
+-- ledger: L7 verdict
+/-- info: 'LeanPi.Lifecycle.real_settled_once' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in #print axioms Lifecycle.real_settled_once
+
 -- ledger: L4 verdict
 /-- info: 'LeanPi.Lifecycle.real_interrupt_clears' depends on axioms: [propext] -/
 #guard_msgs in #print axioms Lifecycle.real_interrupt_clears

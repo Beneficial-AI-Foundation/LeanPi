@@ -182,11 +182,10 @@ def drainOld : Variant := { Variant.real with separateDrain := true }
 -- ledger: R2 canary
 #guard acks Variant.real [.start, settle, .start, settle] == [true, false, true, false]
 
--- ledger: L7 failing
 -- ledger: R2 failing
 #guard acks failOld [.start, .fail false false, .start, .emitOwed false] == [true, true, false]
 
--- ledger: L7 passing
+-- ledger: R2 verdict
 #guard acks failFixed [.start, .fail false true, .start, .emitOwed false] == [true, false, true]
 
 -- ledger: L7 mutant

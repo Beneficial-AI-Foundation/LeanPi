@@ -617,24 +617,24 @@ termination [quiet] rpc = RIdle ∧ wpc = WOff ∧ tail = 0 ∧ running = 0 ∧ 
     checkBash := false, checkEmpty := false, checkExclusion := false,
     canary := 0 }
 
--- R2, production: each acknowledged prompt settles before the next is acknowledged fails.
+-- R2, old behaviour: each acknowledged prompt settles before the next is acknowledged fails.
 -- ledger: R2 failing
 /-- error: ❌ Violation: safety_failure (violates: settlement_order) -/
 #guard_msgs (substring := true) in
 #model_check interpreted {}
-  { variant := LeanPi.Lifecycle.Variant.real,
+  { variant := { LeanPi.Lifecycle.Variant.real with splitFail := true },
     maxPrompts := 2, maxQueued := 0, maxTurns := 0, maxBash := 0,
     withAbort := false, withClear := false, withCompact := false, withThrow := true,
     checkOrder := true, checkAbort := false, checkQueued := false,
     checkBash := false, checkEmpty := false, checkExclusion := false,
     canary := 0 }
 
--- R2, with the fix: each acknowledged prompt settles before the next is acknowledged.
--- ledger: R2 passing
+-- R2, production: each acknowledged prompt settles before the next is acknowledged.
+-- ledger: R2 verdict
 /-- info: ✅ No violation (explored 42 states) -/
 #guard_msgs in
 #model_check interpreted {}
-  { variant := { LeanPi.Lifecycle.Variant.real with splitFail := false },
+  { variant := LeanPi.Lifecycle.Variant.real,
     maxPrompts := 2, maxQueued := 0, maxTurns := 0, maxBash := 0,
     withAbort := false, withClear := false, withCompact := false, withThrow := true,
     checkOrder := true, checkAbort := false, checkQueued := false,
@@ -658,7 +658,7 @@ termination [quiet] rpc = RIdle ∧ wpc = WOff ∧ tail = 0 ∧ running = 0 ∧ 
 /-- info: ✅ No violation (explored 50 states) -/
 #guard_msgs in
 #model_check interpreted {}
-  { variant := { LeanPi.Lifecycle.Variant.real with splitFail := false, failKeepsBash := false },
+  { variant := { LeanPi.Lifecycle.Variant.real with failKeepsBash := false },
     maxPrompts := 1, maxQueued := 0, maxTurns := 0, maxBash := 1,
     withAbort := false, withClear := false, withCompact := false, withThrow := true,
     checkOrder := false, checkAbort := false, checkQueued := false,
@@ -787,7 +787,7 @@ termination [quiet] rpc = RIdle ∧ wpc = WOff ∧ tail = 0 ∧ running = 0 ∧ 
 
 -- L9: every acknowledged prompt settles, with aborts, failures and queued messages.
 -- ledger: L9 verdict
-/-- info: ✅ No liveness violation (checked 1 properties, explored 16765 product states) -/
+/-- info: ✅ No liveness violation (checked 1 properties, explored 7532 product states) -/
 #guard_msgs in
 #temporal_check [settles] interpreted {}
   { variant := LeanPi.Lifecycle.Variant.real,
