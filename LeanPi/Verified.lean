@@ -121,7 +121,7 @@ Hint: Type class instance resolution failures can be inspected with the `set_opt
 
 /-- error: Invalid `⟨...⟩` notation: Constructor for `LeanPi.Lifecycle.LifecycleState` is marked as private -/
 #guard_msgs in example : Lifecycle.LifecycleState Nat Nat :=
-  ⟨false, false, [], [], true, [], false, false, false, false⟩
+  ⟨false, false, [], [], true, [], false, false, 0, false⟩
 
 /-- error: invalid {...} notation, constructor for `Lifecycle.LifecycleState` is marked as private -/
 #guard_msgs in example (s : Lifecycle.LifecycleState Nat Nat) : Lifecycle.LifecycleState Nat Nat :=

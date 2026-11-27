@@ -161,7 +161,7 @@ theorem interrupt_clears (v : Variant) (hc : v.clearKeepsFollowUp = false) (s : 
 
 /-- The failed-prompt path never leaves a settlement owed unless `splitFail`. -/
 theorem not_owed (v : Variant) (hv : v.splitFail = false) {s : LifecycleState α β}
-    (h : Reachable v s) : s.owed = false := by
+    (h : Reachable v s) : s.owed = 0 := by
   induction h with
   | init => simp [LifecycleState.init]
   | step e _ ih =>
@@ -193,8 +193,8 @@ def Alternates : Bool → List Bool → Prop
 
 /-- One event's part in the start/settle sequence, away from `abandon`. -/
 theorem ack_step (v : Variant) (hs : v.splitFail = false) (hb : v.startIgnoresBusy = false)
-    (s : LifecycleState α β) (ho : s.owed = false) (e : Event α β) (he : e ≠ .abandon) :
-    (lifecycleStep v s e).1.owed = false ∧
+    (s : LifecycleState α β) (ho : s.owed = 0) (e : Event α β) (he : e ≠ .abandon) :
+    (lifecycleStep v s e).1.owed = 0 ∧
     (ack (lifecycleStep v s e).2 = none → (lifecycleStep v s e).1.busy = s.busy) ∧
     (ack (lifecycleStep v s e).2 = some true → s.busy = false ∧ (lifecycleStep v s e).1.busy = true) ∧
     (ack (lifecycleStep v s e).2 = some false → s.busy = true ∧ (lifecycleStep v s e).1.busy = false) := by
@@ -203,7 +203,7 @@ theorem ack_step (v : Variant) (hs : v.splitFail = false) (hb : v.startIgnoresBu
 /-- On a working output channel (no `abandon`), each start owns exactly one settlement, emitted
 before the next start. -/
 theorem settled_once (v : Variant) (hs : v.splitFail = false) (hb : v.startIgnoresBusy = false)
-    (s : LifecycleState α β) (ho : s.owed = false) (es : List (Event α β))
+    (s : LifecycleState α β) (ho : s.owed = 0) (es : List (Event α β))
     (hn : .abandon ∉ es) :
     Alternates s.busy ((trace v s es).2.filterMap (ack ∘ Prod.snd)) := by
   induction es generalizing s with

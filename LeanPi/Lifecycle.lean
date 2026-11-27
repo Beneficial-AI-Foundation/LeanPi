@@ -88,15 +88,15 @@ structure LifecycleState (α β : Type) where private mk ::
   compacting : Bool
   /-- The compaction in progress is the RPC `compact` command. -/
   manual : Bool
-  /-- A failed prompt cleared `busy` and has not emitted its settlement yet. -/
-  owed : Bool
+  /-- Failed prompts that cleared `busy` and have not emitted their settlements yet. -/
+  owed : Nat
   /-- An RPC abort arrived during the current run. -/
   abortRequested : Bool
   deriving DecidableEq, Hashable, Repr
 
 /-- The state at startup: idle, with empty queues. -/
 def LifecycleState.init : LifecycleState α β :=
-  LifecycleState.mk false false [] [] false [] false false false false
+  LifecycleState.mk false false [] [] false [] false false 0 false
 
 instance : Inhabited (LifecycleState α β) := ⟨LifecycleState.init⟩
 
@@ -233,7 +233,7 @@ def lifecycleStep (v : Variant) (s : LifecycleState α β) (event : Event α β)
       else ({ s with steering := keep steeringMode s.steering }, .continue (take steeringMode s.steering) false)
     else ({ s with busy := false }, .settled (aborted || stopped))
   | .fail aborted writeHeld =>
-    if v.splitFail then ({ s with busy := false, owed := true }, .none)
+    if v.splitFail then ({ s with busy := false, owed := s.owed + 1 }, .none)
     else if !s.busy then (s, .none)
     else if writeHeld && !s.pendingBash.isEmpty then
       ({ s with pendingBash := [] }, .flush s.pendingBash none)
@@ -241,7 +241,7 @@ def lifecycleStep (v : Variant) (s : LifecycleState α β) (event : Event α β)
       let queued := v.failReportsQueued && !(s.steering.isEmpty && s.followUp.isEmpty)
       ({ s with busy := false }, .settled (aborted || (s.abortRequested && !v.abortContinues) || queued))
   | .emitOwed aborted =>
-    if s.owed then ({ s with owed := false }, .settled aborted) else (s, .none)
+    if s.owed > 0 then ({ s with owed := s.owed - 1 }, .settled aborted) else (s, .none)
   | .compactBegin manual =>
     if manual && s.busy && !v.compactIgnoresBusy then (s, .rejectedBusy)
     else ({ s with compacting := true, manual := s.manual || manual }, .none)
