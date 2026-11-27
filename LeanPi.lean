@@ -78,7 +78,9 @@ module's source. The audit therefore works on elaborated terms:
    exactly, never by prefix.
 4. No scanned constant without a checkable body (a postulate, an `opaque` or foreign
    declaration, or one with a substituted implementation) may mention a witness type
-   in its type, directly or through scanned definitions such as `abbrev` aliases.
+   in its type, directly or through scanned definitions such as `abbrev` aliases. For a
+   foreign declaration the walk also enters the fields of scanned inductive types, since
+   foreign code can fill them with anything.
 5. The foreign declarations must be exactly the pinned list, each with its type as
    printed. Foreign code can return any value, and a type that never mentions a
    witness can still deliver one: through a type parameter, as `IO α` in
@@ -87,8 +89,8 @@ module's source. The audit therefore works on elaborated terms:
 6. Every substituted implementation must be a scanned constant, so the rules here
    check it too.
 7. No scanned constant may be marked `isUnsafe`, except the implementation Lean
-   generates for an inductive type's `ctorIdx`. Such code can produce a value of any
-   type, for example with `unsafeCast`.
+   generates for an inductive type's `ctorIdx`, checked by its exact form. Such code can
+   produce a value of any type, for example with `unsafeCast`.
 8. No scanned constant may use a postulate other than `propext`, `Classical.choice`
    and `Quot.sound` in its type or value. `sorryAx`, which a missing proof elaborates
    to, can produce a value of any type, a witness included, without the constructor.
@@ -198,8 +200,11 @@ private def refersTo (info : ConstantInfo) (targets : NameSet) : Bool :=
   hit info.type || (info.value? (allowOpaque := true)).any hit
 
 /-- Whether `e` mentions `type`, directly or through the bodies of scanned definitions
-it uses, such as an `abbrev` alias, at any depth. Fails closed if the walk runs long. -/
-private def mentions (env : Environment) (type : Name) (e : Expr) : Bool := Id.run do
+it uses, such as an `abbrev` alias, at any depth. With `fields`, the walk also enters the
+constructors of scanned inductive types, such as a structure's fields. Fails closed if
+the walk runs long. -/
+private def mentions (env : Environment) (type : Name) (e : Expr) (fields := false) :
+    Bool := Id.run do
   let mut todo := e.getUsedConstants.toList
   let mut seen : NameSet := {}
   for _ in [0:100000] do
@@ -211,8 +216,14 @@ private def mentions (env : Environment) (type : Name) (e : Expr) : Bool := Id.r
       unless seen.contains name do
         seen := seen.insert name
         if inScope env name then
-          if let some (.defnInfo d) := env.find? name then
-            todo := d.value.getUsedConstants.toList ++ todo
+          match env.find? name with
+          | some (.defnInfo d) => todo := d.value.getUsedConstants.toList ++ todo
+          | some (.inductInfo i) =>
+            if fields then
+              for ctor in i.ctors do
+                if let some c := env.find? ctor then
+                  todo := c.type.getUsedConstants.toList ++ todo
+          | _ => pure ()
   return true
 
 private def returns (info : ConstantInfo) (type : Name) : Bool :=
@@ -227,12 +238,21 @@ private def otherPostulate (env : Environment) (name : Name) : Bool :=
   | some (.axiomInfo _) => !standardAxioms.contains name
   | _ => false
 
-/-- Whether `name` is the implementation Lean generates for `I.ctorIdx`, which is marked
-`isUnsafe`. -/
-private def generatedImpl (env : Environment) (name : Name) : Bool :=
+private def lambdaBody : Expr → Expr
+  | .lam _ _ body _ => lambdaBody body
+  | e => e
+
+/-- Whether `info` is the implementation Lean generates for an inductive type `I`'s
+`I.ctorIdx`, which is marked `isUnsafe`: `fun params x => getObjTagNat (I params) x`, of
+type `Nat`. -/
+private def generatedImpl (env : Environment) (name : Name) (info : ConstantInfo) : Bool :=
   match name with
   | .str (.str ind "ctorIdx") "_impl" =>
-    Compiler.getImplementedBy? env (.str ind "ctorIdx") == some name
+    let body := lambdaBody (info.value?.getD (.sort .zero))
+    (env.find? ind matches some (.inductInfo _)) &&
+      Compiler.getImplementedBy? env (.str ind "ctorIdx") == some name &&
+      info.type.getForallBody == .const ``Nat [] &&
+      body.isAppOfArity ``getObjTagNat 2 && body.appArg! == .bvar 0
   | _ => false
 
 /-- Whether `info` has no checkable body: a postulate, an `opaque` or foreign
@@ -279,7 +299,8 @@ def run : CoreM Unit := do
       problems := problems.push
         s!"{w.type}: constructor referrers differ from the pinned list\n  unexpected: {extra}\n  missing: {missing}\n  observed: {observed}"
     for (name, info) in scanned do
-      if opaqueLike env name info && mentions env w.type info.type then
+      if opaqueLike env name info &&
+          mentions env w.type info.type (fields := isExtern env name) then
         problems := problems.push s!"{w.type}: {name} has no checkable body (postulate, opaque, foreign or substituted implementation) and its type mentions the witness"
   let mut foreignSeen := #[]
   for (name, info) in scanned do
@@ -288,7 +309,7 @@ def run : CoreM Unit := do
     if let some impl := Compiler.getImplementedBy? env name then
       unless inScope env impl do
         problems := problems.push s!"{name} is implemented by {impl}, which the audit does not scan"
-    if info.isUnsafe && !generatedImpl env name then
+    if info.isUnsafe && !generatedImpl env name info then
       problems := problems.push s!"{name} is marked isUnsafe, and such code can produce a value of any type"
     let used := info.type.getUsedConstants ++
       ((info.value? (allowOpaque := true)).map Expr.getUsedConstants).getD #[]
