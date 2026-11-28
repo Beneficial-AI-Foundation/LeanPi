@@ -33,17 +33,29 @@ private def wireMessage (message : Message) : Array Json :=
       if tools.isEmpty && value.isEmpty then #[] else
         let entry := role "assistant" (if value.isEmpty then .null else toJson value)
         #[if tools.isEmpty then entry else entry.setObjVal! "tool_calls" (toJson tools)]
-  | .toolResult msg =>
-    let images := msg.content.filter (fun | .image _ => true | _ => false)
-    let value := ContentBlock.texts msg.content
-    let entry := (role "tool" (toJson value)).setObjVal! "tool_call_id"
-      (toJson ((msg.toolCallId.splitOn "|").head!))
-    if images.isEmpty then #[entry] else
-      #[entry, role "user" (userContent (.blocks images))]
   | _ => #[]
 
+private def wireMessages (history : Array Message) : Array Json := Id.run do
+  let mut messages := #[]
+  let mut images := #[]
+  for message in history do
+    match message with
+    | .toolResult msg =>
+      let entry := (role "tool" (toJson (ContentBlock.texts msg.content))).setObjVal! "tool_call_id"
+        (toJson ((msg.toolCallId.splitOn "|").head!))
+      messages := messages.push entry
+      images := images ++ msg.content.filter (fun | .image _ => true | _ => false)
+    | _ =>
+      unless images.isEmpty do
+        messages := messages.push (role "user" (userContent (.blocks images)))
+        images := #[]
+      messages := messages ++ wireMessage message
+  unless images.isEmpty do
+    messages := messages.push (role "user" (userContent (.blocks images)))
+  return messages
+
 private def body (request : ModelRequest) : Json :=
-  let messages := request.messages.flatMap wireMessage
+  let messages := wireMessages request.messages
   let messages := if request.systemPrompt.isEmpty then messages
     else #[role "system" (toJson request.systemPrompt)] ++ messages
   let fields := if request.tools.isEmpty then [] else
@@ -51,6 +63,21 @@ private def body (request : ModelRequest) : Json :=
   let fields := fields ++ request.thinking.toList.map fun level => ("reasoning_effort", toJson level)
   Json.mkObj ([("model", toJson request.model), ("stream", toJson true), ("messages", .arr messages),
     ("stream_options", Json.mkObj [("include_usage", toJson true)])] ++ fields)
+
+-- Chat requires all tool results before the user message carrying their images.
+#guard Id.run do
+  let call (id : String) := ContentBlock.toolCall { id, name := "read", arguments := Json.mkObj [] }
+  let result (id : String) (content : Array ContentBlock) := Message.toolResult {
+    toolCallId := id, toolName := "read", content, isError := false, timestamp := 0 }
+  let image := ContentBlock.image { data := "YQ==", mimeType := "image/png" }
+  let messages := array (body { model := "", systemPrompt := "", messages := #[
+    .assistant {
+      api := "", provider := "", model := "", timestamp := 0,
+      stopReason := .toolUse, content := #[call "a", call "b"] },
+    result "a" #[image], result "b" #[.text { text := "ok" }]] }) "messages"
+  return messages.map (str · "role") == #["assistant", "tool", "tool", "user"] &&
+    messages.map (str · "tool_call_id") == #["", "a", "b", ""] &&
+    (messages[3]?.map (get · "content")) == some (userContent (.blocks #[image]))
 
 private def stopReason : String → StopReason
   | "stop" => .stop
