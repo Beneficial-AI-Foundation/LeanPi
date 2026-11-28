@@ -61,7 +61,7 @@ set_option veil.deferVCGeneration true
 
 enum proc = {lean, pi}
 
-enum PC = {Idle, Check, Compute, Want, Stat1, Stat2, RmStale, Mkdir0, Probe, Record, Read, Write,
+enum PC = {Idle, Check, Compute, Want, Stat1, Stat2, RmStale, Mkdir0, Probe, ProbeStat, Record, Read, Write,
   Release, RelStat, RelRm, Done, Failed}
 
 -- Run selection.
@@ -336,11 +336,23 @@ action RmStale (p : proc) {
     pc p := Mkdir0
 }
 
-/- Pi's mtime probe after `mkdir`; a lock that vanished fails the attempt. -/
-action Probe (p : proc) {
+/- On a cold precision cache, Pi writes the directory mtime, invalidating saved comparisons.
+See Pi's dist/bundle/chunks/chunk-4KSTFUIK.js:3, proper-lockfile/lib/mtime-precision.js. -/
+action ProbeWrite (p : proc) {
   require pc p = Probe
   if lockOn then
     lockAge := 0
+    obs Q := false
+    leanRec := false
+    pc p := ProbeStat
+  else
+    pc p := Failed
+}
+
+/- Pi stats after the write. With cached precision it goes directly from mkdir to this stat. -/
+action ProbeStat (p : proc) {
+  require pc p = Probe ∨ pc p = ProbeStat
+  if lockOn then
     if read p then
       pc p := Write
     else
@@ -433,7 +445,7 @@ termination [quiet] (pc lean = Done ∨ pc lean = Failed ∨ pc lean = Idle) ∧
 
 -- K2: settings.json present, no stall: both updates survive.
 -- ledger: K2 verdict
-/-- info: ✅ No violation (explored 102 states) -/
+/-- info: ✅ No violation (explored 122 states) -/
 #guard_msgs in
 #model_check interpreted {}
   { trustFile := false, startExists := true, piLockFirst := false,
@@ -471,7 +483,7 @@ termination [quiet] (pc lean = Done ∨ pc lean = Failed ∨ pc lean = Idle) ∧
 -- K3 with Pi locking first: both updates survive.
 -- ledger: K3 passing
 -- ledger: K6 passing
-/-- info: ✅ No violation (explored 102 states) -/
+/-- info: ✅ No violation (explored 122 states) -/
 #guard_msgs in
 #model_check interpreted {}
   { trustFile := false, startExists := false, piLockFirst := true,
@@ -508,7 +520,7 @@ termination [quiet] (pc lean = Done ∨ pc lean = Failed ∨ pc lean = Idle) ∧
 
 -- K4: trust.json present, no stall: both decisions survive.
 -- ledger: K4 verdict
-/-- info: ✅ No violation (explored 102 states) -/
+/-- info: ✅ No violation (explored 122 states) -/
 #guard_msgs in
 #model_check interpreted {}
   { trustFile := true, startExists := true, piLockFirst := false,
@@ -535,7 +547,7 @@ termination [quiet] (pc lean = Done ∨ pc lean = Failed ∨ pc lean = Idle) ∧
 
 -- K5: trust.json absent, no stall: both decisions survive.
 -- ledger: K5 verdict
-/-- info: ✅ No violation (explored 102 states) -/
+/-- info: ✅ No violation (explored 122 states) -/
 #guard_msgs in
 #model_check interpreted {}
   { trustFile := true, startExists := false, piLockFirst := false,
@@ -562,7 +574,7 @@ termination [quiet] (pc lean = Done ∨ pc lean = Failed ∨ pc lean = Idle) ∧
 
 -- K7, settings present: one process late by 10 s in total: every property holds.
 -- ledger: K7 verdict
-/-- info: ✅ No violation (explored 6217 states) -/
+/-- info: ✅ No violation (explored 7287 states) -/
 #guard_msgs in
 #model_check interpreted {}
   { trustFile := false, startExists := true, piLockFirst := false,
@@ -587,7 +599,7 @@ termination [quiet] (pc lean = Done ∨ pc lean = Failed ∨ pc lean = Idle) ∧
 
 -- K7, trust present: one process late by 10 s in total: every property holds.
 -- ledger: K7 verdict
-/-- info: ✅ No violation (explored 6217 states) -/
+/-- info: ✅ No violation (explored 7287 states) -/
 #guard_msgs in
 #model_check interpreted {}
   { trustFile := true, startExists := true, piLockFirst := false,
@@ -612,7 +624,7 @@ termination [quiet] (pc lean = Done ∨ pc lean = Failed ∨ pc lean = Idle) ∧
 
 -- K7, trust absent: one process late by 10 s in total: every property holds.
 -- ledger: K7 verdict
-/-- info: ✅ No violation (explored 6217 states) -/
+/-- info: ✅ No violation (explored 7287 states) -/
 #guard_msgs in
 #model_check interpreted {}
   { trustFile := true, startExists := false, piLockFirst := false,
