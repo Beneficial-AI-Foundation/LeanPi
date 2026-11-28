@@ -357,6 +357,8 @@ action Record (p : proc) {
   lk := r.1
   if r.2 = LeanPi.Lock.LockEffect.runAction then
     pc p := Read
+  else
+    pc p := RelStat
 }
 
 action Read (p : proc) {
@@ -368,13 +370,17 @@ action Read (p : proc) {
 /- The in-place write; for LeanPi the locked action then ends and the release starts. -/
 action Write (p : proc) {
   require pc p = Write
-  Commit p
   if p = lean then
+    let gate := LockModel.configStep attempts lockVariant lk .commitRequested
+    lk := gate.1
+    if gate.2 = LeanPi.Lock.LockEffect.commit then
+      Commit p
     let r := LockModel.configStep attempts lockVariant lk .finish
     lk := r.1
     if r.2 = LeanPi.Lock.LockEffect.releaseStat then
       pc p := RelStat
   else
+    Commit p
     pc p := Release
 }
 

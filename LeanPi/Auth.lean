@@ -480,10 +480,10 @@ private def withLock (path : System.FilePath) (cancelled : BaseIO Bool)
   let client ← IO.mkRef Lock.LockClient.init
   acquire lock cancelled client
   let mtime ← IO.mkRef (← modified lock)
-  discard (lockEvent client .recorded)
+  unless (← lockEvent client .recorded) == .startClock do throw (IO.userError "Lost auth.json lock")
   let lastRenewed ← IO.mkRef (← IO.monoMsNow)
   -- Carry out the kernel's effects until it lets the action run or commit.
-  let drive (first : Lock.LockEffect) : IO Unit := do
+  let drive (expected first : Lock.LockEffect) : IO Unit := do
     let mut effect := first
     let mut now := 0
     repeat
@@ -491,7 +491,6 @@ private def withLock (path : System.FilePath) (cancelled : BaseIO Bool)
       | .verify =>
         let time ← mtime.get
         effect ← lockEvent client (.verifyResult (time.isSome && (← modified lock) == time))
-      | .lost => throw (IO.userError "Lost auth.json lock")
       | .sample =>
         now ← IO.monoMsNow
         effect ← lockEvent client (.sampleResult (now - (← lastRenewed.get)))
@@ -502,12 +501,14 @@ private def withLock (path : System.FilePath) (cancelled : BaseIO Bool)
         mtime.set (← modified lock)
         lastRenewed.set now
         effect ← lockEvent client .touchRecorded
-      | _ => return
-  let renew := do drive (← lockEvent client .renew)
-  let commit := do drive (← lockEvent client .commitRequested)
+      | _ =>
+        unless effect == expected do throw (IO.userError "Lost auth.json lock")
+        return
+  let renew := do drive .runAction (← lockEvent client .renew)
+  let commit := do drive .commit (← lockEvent client .commitRequested)
   try
     if ← cancelled then throw (IO.userError "Request aborted")
-    drive (← lockEvent client .clockStarted)
+    drive .runAction (← lockEvent client .clockStarted)
     action renew commit
   finally
     try

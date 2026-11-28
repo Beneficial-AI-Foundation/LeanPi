@@ -42,7 +42,7 @@ private def lockTime (path : FilePath) : IO (Option IO.FS.SystemTime) := do
 private def lockEvent (client : IO.Ref Lock.LockClient) (event : Lock.LockEvent) : BaseIO Lock.LockEffect :=
   client.modifyGet fun s => (Lock.lockStep .real .config s event).swap
 
-private def withConfigLock (path : FilePath) (action : IO α) : IO α := do
+private def withConfigLock (path : FilePath) (action : IO Unit → IO α) : IO α := do
   -- Pi's settings and trust locks are mkdir locks beside the configured pathname.
   let lock := lockPath path
   let client ← IO.mkRef Lock.LockClient.init
@@ -78,8 +78,12 @@ private def withConfigLock (path : FilePath) (action : IO α) : IO α := do
     | .record => break
     | _ => throw (IO.userError s!"Could not lock {path}")
   let time ← lockTime lock
-  discard (lockEvent client .recorded)
-  try action finally
+  let commit := do
+    unless (← lockEvent client .commitRequested) == .commit do throw (IO.userError s!"Lost lock for {path}")
+  try
+    unless (← lockEvent client .recorded) == .runAction do throw (IO.userError s!"Lost lock for {path}")
+    action commit
+  finally
     if (← lockEvent client .finish) == .releaseStat then
       if (← lockEvent client (.releaseResult (time.isSome && (← lockTime lock) == time))) == .releaseRemove then
         IO.FS.removeDir lock
@@ -87,7 +91,7 @@ private def withConfigLock (path : FilePath) (action : IO α) : IO α := do
 
 private def readConfig (path : FilePath) : IO Json := do
   if !(← path.pathExists) && !(← (lockPath path).pathExists) then return Json.mkObj []
-  withConfigLock path (readSettings path)
+  withConfigLock path fun _ => readSettings path
 
 private partial def configFormat (value : Json) : Std.Format :=
   match value with
@@ -119,8 +123,9 @@ private def trustEntries (path : FilePath) (value : Json) : IO (List (String × 
 def updateSettings (dir : FilePath) (update : Json → Except String Json) : IO Unit := do
   IO.FS.createDirAll dir
   let path := dir / "settings.json"
-  withConfigLock path do
+  withConfigLock path fun commit => do
     let updated ← IO.ofExcept (update (← readSettings path))
+    commit
     FileIO.writeInPlace path.toString (configFormat updated |>.pretty |>.toUTF8) none
 
 def setTheme (dir : FilePath) (name : String) : IO Unit :=
@@ -130,10 +135,11 @@ def setProjectTrust (dir cwd : FilePath) (trusted : Bool) : IO Unit := do
   IO.FS.createDirAll dir
   let path := dir / "trust.json"
   let cwd ← canonical cwd
-  withConfigLock path do
+  withConfigLock path fun commit => do
     let entries ← trustEntries path (← readSettings path)
     let entries ← entries.filterM fun (key, _) => return (← trustKey key) != some cwd
     let updated := Json.mkObj ((cwd.toString, toJson trusted) :: entries)
+    commit
     FileIO.writeInPlace path.toString ((configFormat updated |>.pretty) ++ "\n").toUTF8 none
 
 private def storedTrust (dir cwd : FilePath) : IO (Option Bool) := do

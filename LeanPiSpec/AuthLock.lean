@@ -579,14 +579,17 @@ action Sample (p : proc) {
     sinceSample p := 0
     pc p := if pc p = Sample0 then Touch0 else if pc p = HSample then HTouch else PTouch
   else
-    if r.2 = LeanPi.Lock.LockEffect.commit then
+    if pc p = PSample ∧ r.2 = LeanPi.Lock.LockEffect.commit then
       pc p := Rename
     else
-      if pc p = HSample then
+      if pc p = HSample ∧ r.2 = LeanPi.Lock.LockEffect.runAction then
         polled p := true
         pc p := Http
       else
-        pc p := PC_EnumClass.Read
+        if pc p = Sample0 ∧ r.2 = LeanPi.Lock.LockEffect.runAction then
+          pc p := PC_EnumClass.Read
+        else
+          pc p := RelStat
 }
 
 /- `touch -cm` changes whatever directory is at the lock path (kernel phase `touch`). -/
@@ -607,14 +610,17 @@ action RecordTouch (p : proc) {
   recTick p := lockOn && lockProbe
   let r := LockModel.authStep lockVariant lk .touchRecorded
   lk := r.1
-  if r.2 = LeanPi.Lock.LockEffect.commit then
+  if pc p = PRec ∧ r.2 = LeanPi.Lock.LockEffect.commit then
     pc p := Rename
   else
-    if pc p = HRec then
+    if pc p = HRec ∧ r.2 = LeanPi.Lock.LockEffect.runAction then
       polled p := true
       pc p := Http
     else
-      pc p := PC_EnumClass.Read
+      if pc p = Rec0 ∧ r.2 = LeanPi.Lock.LockEffect.runAction then
+        pc p := PC_EnumClass.Read
+      else
+        pc p := RelStat
 }
 
 /- LeanPi stages the new file and asks to commit (`writeEntries`); the model takes its byte check
@@ -626,7 +632,10 @@ action Stage (p : proc) {
   if r.2 = LeanPi.Lock.LockEffect.verify then
     pc p := PreVerify
   else
-    pc p := Rename
+    if r.2 = LeanPi.Lock.LockEffect.commit then
+      pc p := Rename
+    else
+      pc p := RelStat
 }
 
 /- LeanPi's renew before `rename` (the `commit` gate; kernel phase `verify` before `commit`). -/
