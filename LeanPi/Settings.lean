@@ -75,7 +75,8 @@ private def withConfigLock (path : FilePath) (action : IO α) : IO α := do
       IO.sleep 20
       effect ← lockEvent client (.waited false)
     | .gaveUp => throw (IO.userError s!"Could not lock {path}")
-    | _ => break
+    | .record => break
+    | _ => throw (IO.userError s!"Could not lock {path}")
   let time ← lockTime lock
   discard (lockEvent client .recorded)
   try action finally

@@ -468,7 +468,8 @@ private def acquire (lock : System.FilePath) (cancelled : BaseIO Bool)
         delay := min (delay * 2) 1000
       effect ← lockEvent client (.waited expired)
     | .gaveUp => throw (IO.userError "Timed out waiting for auth.json lock")
-    | _ => return
+    | .record => return
+    | _ => throw (IO.userError "Could not acquire auth.json lock")
 
 /-- Pi uses proper-lockfile's directory beside the canonical auth file. Refresh polls the
 lease during HTTP and renews before Pi's synchronous readers can consider it stale. The action

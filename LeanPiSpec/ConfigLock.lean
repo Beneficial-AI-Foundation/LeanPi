@@ -38,6 +38,13 @@ checks that two writers' updates of different entries both survive.
 - **Pi-side switch.** `piLockFirst` makes Pi's settings writer lock before it reads, as the trust
   writer does. It is not LeanPi code; it shows that the failure needs Pi's order.
 
+## Not modelled
+
+- `Settings.readConfig`, a lock client that reads and never commits, and that skips the lock
+  when neither the file nor the lock exists.
+- Failures of `mkdir`, stat, `rmdir` or the write other than those listed, and Pi's mtime probe
+  failing.
+
 ## Properties
 
 - `data_kept`: once both writers have committed, both entries are in the file, and every

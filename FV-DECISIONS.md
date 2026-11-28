@@ -349,3 +349,17 @@ package root, and the quoted lines are from those files.
   `ELOCKED` up to ten times with a 20 ms busy wait (`settings-manager.js:126-148`,
   `trust-manager.js:116-135`) and releases without a check.
 - **Flip.** Not applicable.
+
+## D27. What stays in the lock shells
+
+- **Question.** Which parts of `Auth.withLock` and `Settings.withConfigLock` stay outside the lock
+  kernel?
+- **Default.** The parts that are not lock decisions, in spans that `scripts/fv-check.sh` pins:
+  the cancellation check before each `mkdir` and before the first renew (auth.json); the 30 s
+  deadline and the doubling sleep between attempts (auth.json), and the 20 ms sleep
+  (settings and trust); the test that a settings or trust lock is a directory (`lockTime`), which
+  the kernel sees as a lock that is not present; the computation of a lock's age and of the time
+  since the last renew; release errors, which auth.json ignores and settings and trust raise.
+  Any effect a shell does not expect makes it throw, so it never runs the action without the
+  lock.
+- **Flip.** Move one of these into `LockConfig` and give it a kernel event.
