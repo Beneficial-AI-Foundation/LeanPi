@@ -95,6 +95,11 @@ built); `lake build LeanPiSpec` 969 s; `lake build LeanPiSpecSlow` 6,323 s, of w
 `AuthLockThreshold` module took 4,195 s. In the working tree, the spec files alone took about
 5 min 45 s (`AuthLock`), 4 min (`Lifecycle`) and 45 s (`ConfigLock`).
 
+Linux review rerun through `cb99d10`, using existing dependency and build caches:
+`lake build LeanPi` 16.4 s, `lake build LeanPiSpec` 380.2 s and `lake build LeanPiSpecSlow`
+2496.2 s. The fast and slow builds overlapped. Rebuilding the final sync-probe change took
+48.4 s for `LeanPiSpec`. The source audit took 1.0 s and all five test modules typechecked.
+
 ### What stays trusted
 
 - **Theorems.** Lean's kernel and the three standard axioms (`propext`, `Classical.choice`,
