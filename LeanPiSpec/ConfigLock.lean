@@ -443,6 +443,11 @@ invariant [canary_both_commit] canary = 1 → ¬ (committed lean ∧ committed p
 invariant [canary_takeover] canary = 2 → ¬ tookOver
 invariant [canary_pi_overwrites] canary = 3 → ¬ piOverwrote
 
+-- Pi changes the mtime between LeanPi's stale stats, or after LeanPi records a replacement lock.
+invariant [probe_changes_stat] canary = 4 → ¬ (pc pi = PC_EnumClass.ProbeStat ∧ pc lean = PC_EnumClass.Stat2 ∧ ¬ obs lean)
+invariant [probe_changes_record] canary = 5 →
+  ¬ (pc pi = PC_EnumClass.ProbeStat ∧ pc lean = PC_EnumClass.Read ∧ lockOn ∧ lockGen = myGen lean ∧ ¬ leanRec)
+
 termination [quiet] (pc lean = Done ∨ pc lean = Failed ∨ pc lean = Idle) ∧
   (pc pi = Done ∨ pc pi = Failed ∨ pc pi = Idle)
 
@@ -689,6 +694,22 @@ termination [quiet] (pc lean = Done ∨ pc lean = Failed ∨ pc lean = Idle) ∧
   { trustFile := false, startExists := true, piLockFirst := false,
     MaxPause := 11, attempts := 2, lockVariant := LeanPi.Lock.LockVariant.real,
     checkData := false, checkLock := false, canary := 2 }
+
+-- ledger: K7 canary
+/-- error: ❌ Violation: safety_failure (violates: probe_changes_stat) -/
+#guard_msgs (substring := true) in
+#model_check interpreted {}
+  { trustFile := false, startExists := true, piLockFirst := false,
+    MaxPause := 11, attempts := 2, lockVariant := LeanPi.Lock.LockVariant.real,
+    checkData := false, checkLock := false, canary := 4 }
+
+-- ledger: K7 canary
+/-- error: ❌ Violation: safety_failure (violates: probe_changes_record) -/
+#guard_msgs (substring := true) in
+#model_check interpreted {}
+  { trustFile := false, startExists := true, piLockFirst := false,
+    MaxPause := 11, attempts := 2, lockVariant := LeanPi.Lock.LockVariant.real,
+    checkData := false, checkLock := false, canary := 5 }
 
 -- K7 mutant: LeanPi goes ahead past a held lock, at 10 ticks.
 -- ledger: K7 mutant
