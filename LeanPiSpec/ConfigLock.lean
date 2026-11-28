@@ -18,7 +18,7 @@ checks that two writers' updates of different entries both survive.
 - Pi 1.5.2's settings writer, `dist/core/settings-manager.js:150-176` (`withLock`): if the file
   exists, it locks, reads, computes and writes; if it does not, it computes the new content
   from nothing first, then locks and writes it. Pi's trust writer,
-  `dist/core/trust-manager.js:116-121, 197-209` (`withTrustFileLock`, `setMany`), always locks,
+  `dist/core/trust-manager.js:116-121, 194-207` (`withTrustFileLock`, `setMany`), always locks,
   then reads, computes and writes. Both take `proper-lockfile` 4.1.2's `lockSync`
   (`lib/lockfile.js:25-98, 205-220`): `mkdir`; on `EEXIST`, a stat, and a lock older than 10 s
   is removed without a second stat, then `mkdir` once more; the mtime probe after `mkdir`; up to
@@ -37,7 +37,7 @@ checks that two writers' updates of different entries both survive.
   must take its next step before the clock moves, except while idle or done. One process may
   stall for at most `MaxPause` ticks in total.
 - **Attempts.** Each client tries `mkdir` at most `attempts` times (production: ten). Retries
-  take no time.
+  take no time. A real 20 ms wait can carry an already-aged lock over the stale cutoff.
 - **Pi-side switch.** `piLockFirst` makes Pi's settings writer lock before it reads, as the trust
   writer does. It is not LeanPi code; it shows that the failure needs Pi's order.
 
@@ -45,6 +45,7 @@ checks that two writers' updates of different entries both survive.
 
 - `Settings.readConfig`, a lock client that reads and never commits, and that skips the lock
   when neither the file nor the lock exists.
+- Intermediate bytes of an in-place write or a writer interleaving inside it after takeover (D28).
 - Failures of `mkdir`, stat, `rmdir` or the write other than those listed, and Pi's mtime probe
   failing.
 
@@ -536,7 +537,7 @@ termination [quiet] (pc lean = Done ∨ pc lean = Failed ∨ pc lean = Idle) ∧
     MaxPause := 0, attempts := 2, lockVariant := { ignoreHeldLock := true },
     checkData := true, checkLock := false, canary := 0 }
 
--- K6 canary: Pi writes over an entry that LeanPi committed after Pi computed.
+-- K6 canary: Pi overwrites LeanPi’s entry after observing an absent settings file.
 -- ledger: K6 canary
 /-- error: ❌ Violation: safety_failure (violates: canary_pi_overwrites) -/
 #guard_msgs (substring := true) in
@@ -599,7 +600,7 @@ termination [quiet] (pc lean = Done ∨ pc lean = Failed ∨ pc lean = Idle) ∧
     MaxPause := 0, attempts := 2, lockVariant := { ignoreHeldLock := true },
     checkData := true, checkLock := false, canary := 0 }
 
--- K7, settings present: one process late by 10 s in total: every property holds.
+-- K7, settings present: one process late by 10 ticks in total: every property holds.
 -- ledger: K7 verdict
 /-- info: ✅ No violation (explored 7287 states) -/
 #guard_msgs in
@@ -608,7 +609,7 @@ termination [quiet] (pc lean = Done ∨ pc lean = Failed ∨ pc lean = Idle) ∧
     MaxPause := 10, attempts := 2, lockVariant := LeanPi.Lock.LockVariant.real,
     checkData := true, checkLock := true, canary := 0 }
 
--- K7, settings present: late by 11 s: LeanPi's lock properties fail.
+-- K7, settings present: late by 11 ticks: LeanPi's lock properties fail.
 -- ledger: K7 settings-lock-failure
 /-- error: ❌ Violation: safety_failure (violates: lean_commit_owned) -/
 #guard_msgs (substring := true) in
@@ -617,7 +618,7 @@ termination [quiet] (pc lean = Done ∨ pc lean = Failed ∨ pc lean = Idle) ∧
     MaxPause := 11, attempts := 2, lockVariant := LeanPi.Lock.LockVariant.real,
     checkData := false, checkLock := true, canary := 0 }
 
--- K7, settings present: late by 11 s: the data property fails.
+-- K7, settings present: late by 11 ticks: the data property fails.
 -- ledger: K7 settings-data-failure
 /-- error: ❌ Violation: safety_failure (violates: data_kept) -/
 #guard_msgs (substring := true) in
@@ -626,7 +627,7 @@ termination [quiet] (pc lean = Done ∨ pc lean = Failed ∨ pc lean = Idle) ∧
     MaxPause := 11, attempts := 2, lockVariant := LeanPi.Lock.LockVariant.real,
     checkData := true, checkLock := false, canary := 0 }
 
--- K7, trust present: one process late by 10 s in total: every property holds.
+-- K7, trust present: one process late by 10 ticks in total: every property holds.
 -- ledger: K7 trust-present-passing
 /-- info: ✅ No violation (explored 7287 states) -/
 #guard_msgs in
@@ -635,7 +636,7 @@ termination [quiet] (pc lean = Done ∨ pc lean = Failed ∨ pc lean = Idle) ∧
     MaxPause := 10, attempts := 2, lockVariant := LeanPi.Lock.LockVariant.real,
     checkData := true, checkLock := true, canary := 0 }
 
--- K7, trust present: late by 11 s: LeanPi's lock properties fail.
+-- K7, trust present: late by 11 ticks: LeanPi's lock properties fail.
 -- ledger: K7 trust-present-lock-failure
 /-- error: ❌ Violation: safety_failure (violates: lean_commit_owned) -/
 #guard_msgs (substring := true) in
@@ -644,7 +645,7 @@ termination [quiet] (pc lean = Done ∨ pc lean = Failed ∨ pc lean = Idle) ∧
     MaxPause := 11, attempts := 2, lockVariant := LeanPi.Lock.LockVariant.real,
     checkData := false, checkLock := true, canary := 0 }
 
--- K7, trust present: late by 11 s: the data property fails.
+-- K7, trust present: late by 11 ticks: the data property fails.
 -- ledger: K7 trust-present-data-failure
 /-- error: ❌ Violation: safety_failure (violates: data_kept, distrust_kept) -/
 #guard_msgs (substring := true) in
@@ -653,7 +654,7 @@ termination [quiet] (pc lean = Done ∨ pc lean = Failed ∨ pc lean = Idle) ∧
     MaxPause := 11, attempts := 2, lockVariant := LeanPi.Lock.LockVariant.real,
     checkData := true, checkLock := false, canary := 0 }
 
--- K7, trust absent: one process late by 10 s in total: every property holds.
+-- K7, trust absent: one process late by 10 ticks in total: every property holds.
 -- ledger: K7 trust-absent-passing
 /-- info: ✅ No violation (explored 7287 states) -/
 #guard_msgs in
@@ -662,7 +663,7 @@ termination [quiet] (pc lean = Done ∨ pc lean = Failed ∨ pc lean = Idle) ∧
     MaxPause := 10, attempts := 2, lockVariant := LeanPi.Lock.LockVariant.real,
     checkData := true, checkLock := true, canary := 0 }
 
--- K7, trust absent: late by 11 s: LeanPi's lock properties fail.
+-- K7, trust absent: late by 11 ticks: LeanPi's lock properties fail.
 -- ledger: K7 trust-absent-lock-failure
 /-- error: ❌ Violation: safety_failure (violates: lean_commit_owned) -/
 #guard_msgs (substring := true) in
@@ -671,7 +672,7 @@ termination [quiet] (pc lean = Done ∨ pc lean = Failed ∨ pc lean = Idle) ∧
     MaxPause := 11, attempts := 2, lockVariant := LeanPi.Lock.LockVariant.real,
     checkData := false, checkLock := true, canary := 0 }
 
--- K7, trust absent: late by 11 s: the data property fails.
+-- K7, trust absent: late by 11 ticks: the data property fails.
 -- ledger: K7 trust-absent-data-failure
 /-- error: ❌ Violation: safety_failure (violates: data_kept, distrust_kept) -/
 #guard_msgs (substring := true) in
@@ -680,7 +681,7 @@ termination [quiet] (pc lean = Done ∨ pc lean = Failed ∨ pc lean = Idle) ∧
     MaxPause := 11, attempts := 2, lockVariant := LeanPi.Lock.LockVariant.real,
     checkData := true, checkLock := false, canary := 0 }
 
--- K7 canary: a stall of 11 s lets the other process take over a stale lock.
+-- K7 canary: a stall of 11 ticks lets the other process take over a stale lock.
 -- ledger: K7 canary
 /-- error: ❌ Violation: safety_failure (violates: canary_takeover) -/
 #guard_msgs (substring := true) in
@@ -689,7 +690,7 @@ termination [quiet] (pc lean = Done ∨ pc lean = Failed ∨ pc lean = Idle) ∧
     MaxPause := 11, attempts := 2, lockVariant := LeanPi.Lock.LockVariant.real,
     checkData := false, checkLock := false, canary := 2 }
 
--- K7 mutant: LeanPi goes ahead past a held lock, at 10 s.
+-- K7 mutant: LeanPi goes ahead past a held lock, at 10 ticks.
 -- ledger: K7 mutant
 /-- error: ❌ Violation: safety_failure (violates: data_kept) -/
 #guard_msgs (substring := true) in

@@ -314,7 +314,7 @@ package root, and the quoted lines are from those files.
   const current = fileExists ? readFileSync(path, "utf-8") : undefined; const next = fn(current);`
   and only then `if (!release) { release = this.acquireLockSyncWithRetry(path); }
   writeFileSync(path, next, "utf-8");`. Pi's trust writer takes the lock before it reads
-  (`dist/core/trust-manager.js:197-209`), so trust.json has no such window (rows K4, K5).
+  (`dist/core/trust-manager.js:194–207`, `withTrustFileLock` then `readTrustFile`), so trust.json has no such window (rows K4, K5).
 - **Flip.** Not a LeanPi change. The model's `piLockFirst` switch shows the property holds once
   Pi locks before it reads, as its trust writer does.
 
@@ -354,6 +354,10 @@ package root, and the quoted lines are from those files.
   fire while Pi's synchronous section runs, so Pi never renews these locks. Pi retries
   `ELOCKED` up to ten times with a 20 ms busy wait (`settings-manager.js:126-148`,
   `trust-manager.js:116-135`) and releases without a check.
+- **Probe.** On a cold precision cache Pi calls `fs.utimes(file,mtime,mtime,…)` and then
+  `fs.stat(file,…)`. A cached probe only stats. The model allows either cache state and a
+  competing stat between these calls (Pi bundle `dist/bundle/chunks/chunk-4KSTFUIK.js:3`,
+  `proper-lockfile/lib/mtime-precision.js:20–40`).
 - **Flip.** Not applicable.
 
 ## D27. What stays in the lock shells
@@ -366,6 +370,21 @@ package root, and the quoted lines are from those files.
   (settings and trust); the test that a settings or trust lock is a directory (`lockTime`), which
   the kernel sees as a lock that is not present; the computation of a lock's age and of the time
   since the last renew; release errors, which auth.json ignores and settings and trust raise.
-  Any effect a shell does not expect makes it throw, so it never runs the action without the
-  lock.
+  The shells require `.runAction` to enter the action or return from a renew, and `.commit`
+  before a credential rename or settings/trust write. A caught lost-lock error cannot authorize
+  a later commit. Config commits do not renew or recheck ownership.
 - **Flip.** Move one of these into `LockConfig` and give it a kernel event.
+
+## D28. Publication of settings and trust writes
+
+- **Question.** Which parts of a settings.json or trust.json write can interleave in the model?
+- **Default.** `ConfigLock.Write` publishes the file and its contents in one action. In both
+  implementations a lock-free reader can see an empty or partial file. The model omits that
+  intermediate state and a second writer interleaving inside the write after a stale takeover.
+- **Evidence.** Pi calls `writeFileSync(path, next, "utf-8")` for settings
+  (`dist/core/settings-manager.js:156–170`) and calls `writeFileSync` on the trust path
+  (`dist/core/trust-manager.js:101–110,194–207`). LeanPi calls `FileIO.writeInPlace`
+  (`LeanPi/Settings.lean:123–129,134–143`). Its shim opens or creates the file, calls
+  `ftruncate(fd, 0)`, then loops on `write` (`c/shim.c:244–279`, pinned by checksum).
+- **Flip.** Split `Write` into open/create, truncate and byte-write actions and expose the
+  intermediate contents to readers and competing writers.

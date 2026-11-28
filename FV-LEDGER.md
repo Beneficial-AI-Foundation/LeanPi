@@ -55,8 +55,8 @@ The kernel-state pattern check is syntactic. It does not expand type aliases.
 | K3 | C | Disjoint successful updates of settings.json by Pi and LeanPi both survive, file absent at the start | failing: Pi computes its first write before it locks, and loses LeanPi's update with no stall | D23. Passing variant: Pi locking first (`piLockFirst`, a switch of the Pi model, not LeanPi code): 122 states | model: both writers commit | `ignoreHeldLock` | kernel and model | as K2 |
 | K4 | C | An unrelated trust.json write preserves the initial and LeanPi distrust values (`some false`) and Pi's entry, file present at the start | checker: `LeanPiSpec/ConfigLock.lean` | Instance: one write each, two `mkdir` attempts each (D25), no stall; no state constraints; 122 states. 63-bit state fingerprints, collision bound in D13 | model: both writers commit | `ignoreHeldLock` | kernel and model | Pi's trust writer and `lockSync` (D26), cited by line; `Settings.lean`'s shell spans |
 | K5 | C | Pi preserves LeanPi’s stored `false` on an unrelated trust.json write, file absent at the start | checker: `LeanPiSpec/ConfigLock.lean` | Instance: as K4, with no file at the start; no state constraints; 122 states. 63-bit state fingerprints, collision bound in D13 | model: both writers commit | `ignoreHeldLock` | kernel and model | as K4 |
-| K6 | C | Pi's first settings write, computed before it takes the lock, at zero stall | failing: confirmed; LeanPi's entry is lost | D23. Model trace: LeanPi locks; Pi finds no file; LeanPi reads, writes and releases; Pi computes from no file, locks and writes. Passing variant: `piLockFirst` | model: Pi writes over an entry LeanPi committed after Pi computed | `ignoreHeldLock` | kernel and model | as K2 |
-| K7 | C | Stall thresholds of the settings.json and trust.json locks | checker: `LeanPiSpec/ConfigLock.lean` | Instance: settings present, trust present and trust absent, one process late by at most 10 or 11 s in total; no state constraints. At 10 s every property holds (7287 states each); at 11 s the other process takes over the stale lock, and LeanPi's ownership and the data property fail. 63-bit state fingerprints, collision bound in D13 | model: a stall of 11 s lets the other process take over | `ignoreHeldLock` | kernel and model | as K2; the 1 s tick |
+| K6 | C | Pi's first settings write, computed before it takes the lock, at zero stall | failing: confirmed; LeanPi's entry is lost | D23. Model trace: LeanPi locks; Pi finds no file; LeanPi reads, writes and releases; Pi computes from no file, locks and writes. Passing variant: `piLockFirst` | model: Pi overwrites LeanPi’s entry after observing an absent file | `ignoreHeldLock` | kernel and model | as K2 |
+| K7 | C | Stall thresholds of the settings.json and trust.json locks | checker: `LeanPiSpec/ConfigLock.lean` | Instance: settings present, trust present and trust absent, one process stalls for at most 10 or 11 whole model ticks in total; no state constraints. At 10 ticks every property holds (7287 states each). At 11 a stale takeover can break LeanPi’s commit ownership and data preservation. 63-bit state fingerprints, collision bound in D13 | model: takeover at 11 ticks | `ignoreHeldLock` | kernel and model | as K2. Each 20 ms retry costs zero ticks. An already-aged real lock can cross the stale cutoff during a retry (D25) |
 
 ## Lock-free flags
 
@@ -78,10 +78,14 @@ These flags stay outside the kernels (D11). Each write to one of them is its own
   Five races were confirmed and fixed (R1, R2, R4, R7, R8), one is kept (R3) and one refuted (R6).
 - **B (transcript and session tree).** Four properties hold as theorems (T2–T4) or as a fix with
   a theorem behind it (T1). The race about appends during `compact` is refuted (R5).
-- **C (locks).** One lock client serves auth.json, settings.json and trust.json. The auth.json
-  verdicts hold with LeanPi bound to it (K1). Disjoint updates and recorded trust decisions
-  survive (K2, K4, K5), except after Pi's first settings write (K3, K6), which is Pi's code.
-  Stall thresholds are 10 s held and 11 s broken (K7).
+- **C (locks).** Credential, settings and project-trust updates use one lock client.
+  `storeOAuth` can first create an empty `auth.json` before taking the lock, as before.
+  The auth verdicts hold (K1). At zero stall, disjoint current-schema settings updates survive
+  with an existing file (K2), and unrelated trust writes preserve stored distrust (K4, K5).
+  Pi can overwrite LeanPi’s entry after observing an absent settings file (K3, K6).
+  K7 holds through 10 whole model ticks and fails at 11. Real retries wait 20 ms and can cross
+  the stale cutoff. K7 charges zero time for them. Config writes publish atomically in the model
+  (D28).
 
 ### Wall times (sandbox, Linux aarch64, 8 cores)
 
