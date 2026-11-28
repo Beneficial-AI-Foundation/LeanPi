@@ -173,8 +173,9 @@ package root, and the quoted lines are from those files.
 - **Default.** The 63-bit hash, with a collision bound: if the hash behaves like a uniform
   function, a run that stores `n` states has a fingerprint collision with probability at most
   `n(n-1)/2^64`: below `4.2 * 10^-6` for the largest lifecycle run (8,721,732 states), below
-  `3 * 10^-6` for the largest lock threshold run, and below `10^-7` for the others. A collision could hide a state, so a passing run is a test with that
-  error bound, not a proof.
+  `3 * 10^-6` for the two auth.json lock threshold runs (5,487,352 and 7,181,163 states), and
+  below `10^-7` for the others (at most 877,641 states). A collision could hide a state, so a
+  passing run is a test with that error bound, not a proof.
 - **Flip.** Pass `(fingerprintType := ...)` with an injective `StateFingerprint` instance.
 
 ## D14. What the lifecycle model assumes
@@ -328,8 +329,8 @@ package root, and the quoted lines are from those files.
   lock. The stall thresholds do not move: with one process late by 8 ticks in total, every
   invariant holds (5,495,363 states before, 5,487,352 now); at 9, LeanPi's lock and data
   invariants fail and freshness holds (7,190,531 before, 7,181,163 now); at 10, freshness fails.
-  The slow file takes about 140 minutes, against 36 before: each LeanPi step now evaluates the
-  kernel.
+  The slow file took 4,195 s (about 70 minutes) in the clean-clone build, against about 36
+  minutes for the whole slow library before: each LeanPi step now evaluates the kernel.
 - **Flip.** Not applicable.
 
 ## D25. Attempts in the settings and trust lock model
