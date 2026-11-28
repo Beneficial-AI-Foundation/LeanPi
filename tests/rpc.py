@@ -222,7 +222,13 @@ def check_rpc_commands(root, project, env):
         rejected = rpc.send("prompt", message="busy")
         assert rpc.response(rejected, success=False) is None
         assert rpc.call("prompt", message="queued follow-up", streamingBehavior="followUp") == {"disposition": "queued"}
-        rpc.call("abort")
+        abort = rpc.send("abort")
+        events = rpc.until(lambda e: e.get("type") == "response" and e.get("id") == abort)
+        # Like Pi, an abort stops the run: the follow-up stays queued for the next prompt.
+        assert [e for e in events if e["type"] == "agent_settled"] == [{"type": "agent_settled", "aborted": True}], events
+        assert not any(e["type"] == "message_start" and "queued follow-up" in json.dumps(e["message"])
+                       for e in events), events
+        assert rpc.call("clear_queue") == {"steering": [], "followUp": ["queued follow-up"]}
         assert rpc.call("get_last_assistant_text") == {"text": "Finished fixture"}
         image = {"type": "image", "data": "ZmFrZQ==", "mimeType": "image/png"}
         rpc.response(rpc.send("prompt", message="image fixture", images=[image]))

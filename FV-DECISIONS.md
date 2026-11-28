@@ -1,0 +1,251 @@
+# Verification decisions
+
+Each entry records a question that the verification work had to answer, the default taken, the
+evidence, and the one-line change that flips it. Rows of `FV-LEDGER.md` cite these entries by
+number.
+
+Pi's behaviour is read from the published 1.5.2 packages: `@earendil-works/pi-coding-agent`,
+`@earendil-works/pi-agent-core` and `@earendil-works/pi-ai`. Paths below are relative to the
+package root, and the quoted lines are from those files.
+
+## D1. How a Veil model uses a kernel
+
+- **Question.** Can a Veil action call a LeanPi `step` function without `LeanPi/` importing Veil?
+- **Default.** Yes. The kernels are ordinary (non-`module`) files in `LeanPi/`, and the
+  specifications that use them are ordinary files too, starting with `import Veil`. Lean 4.35
+  refuses a `module` file that imports a non-`module` one, so a spec that imports a kernel cannot
+  be a `module`. Interpreted `#model_check` and `#temporal_check` both work this way.
+- **Evidence.** `LeanPiSpec/Lifecycle.lean` imports `LeanPi.LifecycleTheorems` and calls
+  `lifecycleStep` in every action that touches the kernel state.
+- **Compiled checking.** Not available. Veil compiles a checker only for a `module` file, and the
+  compiled checker links the package's C library, whose sources do not compile in the sandbox
+  (`lean.h` cannot find `stddef.h`, and `c/shim.c` needs the macOS SDK). Moving `-lyaml` from the
+  package to the executables does not change this, so the lakefile is unchanged.
+- **Flip.** Make a kernel a `module` with public, unexposed definitions; its spec can then be a
+  `module` and use `#model_check compiled` once the C library builds on the host.
+
+## D2. RPC abort with a queued follow-up
+
+- **Question.** After an RPC `abort`, does the run go on with a follow-up that was queued
+  before the abort?
+- **Default.** No: the run stops, settles as aborted, and keeps the queued messages for the next
+  prompt. This fixes the earlier behaviour (row R1).
+- **Evidence.** Pi's `abort()` only records the request (`dist/core/agent-session.js:2073-2083`):
+  `if (this._isAgentRunActive) { this._agentRunAbortRequested = true; }` and
+  `this.agent.abort(); await this.waitForIdle();`. The run loop stops on it
+  (`dist/core/agent-session.js:1514`): `while (!this._agentRunAbortRequested) {`, and so does the
+  agent loop, without reading the follow-up queue (`pi-agent-core/dist/agent-loop.js:148-153`):
+  `if (message.stopReason === "error" || message.stopReason === "aborted") { ... return; }`.
+  Nothing in `abort()` clears the queues; `clearQueue()` is a separate command
+  (`dist/core/agent-session.js:2046-2053`). Before the fix, LeanPi's end of run continued
+  whenever a queue was not empty and cleared `Runtime.cancelled`
+  (`LeanPiSpec/Lifecycle.lean`, run R1 on the old behaviour: prompt, steer, abort, turn, end,
+  settle, continue, then the kernel abort lands and the next turn starts uncancelled).
+- **Flip.** `abortContinues := true` in `Variant.real` (`LeanPi/Lifecycle.lean`).
+
+## D3. The settlement of a failed prompt
+
+- **Question.** When the prompt task throws, can the next prompt be acknowledged before the
+  failed prompt's `agent_settled`?
+- **Default.** No: the failed prompt clears `busy` and emits its settlement in one kernel step,
+  under the lifecycle mutex. This fixes the earlier behaviour (row R2).
+- **Evidence.** Pi emits the settlement in the run's `finally`
+  (`dist/core/agent-session.js:1528-1535`) through `_emitAgentSettled`, which sets
+  `this._isAgentRunActive = false;` and emits `agent_settled` with no I/O in between when no
+  extension handles `agent_settled` (`dist/core/agent-session.js:738-746`); JavaScript runs no
+  other command in that interval. LeanPi has no `agent_settled` extension hook. Before the fix,
+  the task cleared `busy` and then emitted without a lock, so the reader could acknowledge a new
+  prompt in between (minimized trace: prompt, start, turn throws, fail, prompt, start).
+- **Flip.** Two lines: `splitFail := true` in `Variant.real`, and in `Rpc.startPrompt` the old
+  error exit (`.fail` then `.emitOwed`, without the lifecycle mutex) in place of
+  `rt.failRun`.
+
+## D4. Queued messages when a prompt fails
+
+- **Question.** When the prompt task throws with messages still queued, does its run deliver
+  them, clear them, or report the settlement as aborted?
+- **Default.** None of these: the settlement reports `aborted` as before and the messages stay
+  queued for the next prompt, as in Pi. The property "a settlement reported as not aborted leaves
+  both queues empty" stays pinned as failing (rows L6 and R3).
+- **Evidence.** Pi's run `finally` flushes held records and emits the settlement, and does not
+  touch the queues (`dist/core/agent-session.js:1528-1535`). Trace: follow-up queued, prompt,
+  start, turn throws, fail, settled with `aborted = false`.
+- **Flip.** `failReportsQueued := true` in `Variant.real`: such a settlement then reports
+  `aborted = true` (`reportsQueued_continuations` proves the property for that variant).
+
+## D5. Held bash records when a prompt fails
+
+- **Question.** Are bash records held during a run written when the prompt task throws?
+- **Default.** Yes, before the settlement; if writing them fails, they stay held and the run
+  still settles. This fixes the earlier behaviour (row R4).
+- **Evidence.** Pi's run `finally` calls `this._flushPendingBashMessages();` before
+  `await this._emitAgentSettled();` (`dist/core/agent-session.js:1533-1535`). Before the fix,
+  LeanPi's error exit left them held until the next bash record or session switch (trace: prompt,
+  start, bash, record held, turn throws, fail, settled while a record is held).
+- **Flip.** `failKeepsBash := true` in `Variant.real`.
+
+## D6. A `clear_queue` between the end of a run and its drain
+
+- **Question.** Can the end of a run decide to continue and then find the queue empty?
+- **Default.** No: the end of a run takes the next queued messages in the same kernel step that
+  decides to continue. This fixes the earlier behaviour (row R7), which the model found.
+- **Evidence.** Pi decides with `return !this._agentRunAbortRequested &&
+  this.agent.hasQueuedMessages();` and calls `await this.agent.continue();` with no I/O in
+  between (`dist/core/agent-session.js:1514-1525, 1626-1628`); the agent loop then reads the
+  queues first (`pi-agent-core/dist/agent-loop.js:89-90`). Before the fix, LeanPi read the queues
+  and drained them in two critical sections, so a `clear_queue` in between started a turn with no
+  new message (trace: prompt, start, turn, follow-up queued, end, settle continues, clear, drain
+  finds nothing, the next turn has no input).
+- **Steering.** When the end of a run continues with steering messages, it takes them as well,
+  and `Agent.runMessages` then skips its first drain of the steering queue
+  (`drainSteeringFirst := false`), so one-at-a-time mode still delivers one steering message per
+  turn and no system-prompt update is computed for them, as before.
+- **Flip.** `separateDrain := true` in `Variant.real`.
+
+## D7. Appends during the RPC `compact` command
+
+- **Question.** RPC `compact` runs with `busy = false`, so bash records and `set_model`,
+  `set_thinking_level` and `set_session_name` append to the session during summarization. Are
+  they lost?
+- **Default.** No change: refuted (row R5). The compaction commits its entry with
+  `Runtime.appendEntry` on the live session (`RpcSession.lean`, `compactSession ... (some
+  rt.appendEntry)`), so the entry is appended after those records, which stay after
+  `firstKeptEntryId` on the active branch, and projection keeps them. Pi also appends a bash
+  record at once while no run is active (`dist/core/agent-session.js:3299-3305`).
+- **Flip.** Not applicable: no behaviour was changed.
+
+## D8. Interactive compaction and the session reference
+
+- **Question.** Interactive mode keeps the live session in an unsynchronized `IO.Ref`, and
+  compaction writes back a value read before summarization. Can that lose a concurrent write?
+- **Default.** No change: refuted (row R6). Only the worker writes the reference while the UI is
+  running a request or a compaction: the UI refuses the session commands while running
+  (`Interactive.busyCommands`), the model and thinking cycle keys check `!state.running`, and the
+  menus that change the session open only from those commands. Reads of an `IO.Ref` are atomic.
+  The terminal UI itself is not modelled.
+- **Flip.** Not applicable.
+
+## D9. A prompt during compaction inside a run
+
+- **Question.** Should an RPC `prompt` with `streamingBehavior` be rejected while the active run
+  compacts its context?
+- **Default.** Yes, as before: LeanPi rejects a prompt during any compaction. Pi rejects it only
+  during a manual compaction or branch summary (`dist/core/agent-session.js:1712-1714`):
+  `if (this._compactionAbortController !== undefined || this._branchSummaryAbortController !==
+  undefined) { throw ... }`, and queues it during threshold or overflow compaction.
+- **Flip.** In `Rpc.lean`'s `prompt` handler, test `(← rt.queues.read).manual` instead of
+  `.compacting`.
+
+## D10. `steer` and `follow_up` while idle
+
+- **Question.** Should `steer` and `follow_up` be accepted when no run is active?
+- **Default.** Yes, as before: they are queued and delivered by the next prompt's run. Pi queues
+  them the same way (`dist/core/agent-session.js:1836-1851`, `_queueUserInput`, which does not
+  check whether a run is active).
+- **Flip.** Reject them in `Rpc.lean` when `(← rt.queues.read).busy` is false.
+
+## D11. Flags that stay lock-free
+
+- **Question.** Which run flags stay outside the lifecycle kernel?
+- **Default.** `Runtime.cancelled`, `Runtime.retrying` and `Runtime.retryAborted` stay lock-free
+  `IO.Ref`s, as before. Each write to one of them is its own action of the lifecycle model, which
+  models one retry wait per run and the `abort_retry` command. Interactive mode's `Work.cancelled`
+  and the terminal UI's `running`, `compacting` and `cancelling` belong to the terminal UI, which
+  is out of scope.
+- **Flip.** Move a flag into `LifecycleState` and give its writes kernel events.
+
+## D12. Kernel checks that production never reaches
+
+- **Question.** May the kernel refuse an event that production never sends in that state?
+- **Default.** Yes, where the refusal makes a property hold for every event sequence: `start`
+  refuses while busy or during a manual compaction, the `compact` command's `compactBegin`
+  refuses while busy, `settle` does nothing when not busy, and a settlement reports `aborted`
+  when the process was interrupted. Production reaches none of these: the reader handles one
+  command at a time and `compact` first waits for the active task (`Jobs.stop`), and
+  `Terminal.interrupted` is sticky, so `aborted` already included it.
+- **Flip.** Remove the check from `lifecycleStep`.
+
+## D13. State fingerprints
+
+- **Question.** Injective state fingerprints, or Veil's 63-bit hash?
+- **Default.** The 63-bit hash, with a collision bound: if the hash behaves like a uniform
+  function, a run that stores `n` states has a fingerprint collision with probability at most
+  `n(n-1)/2^64`: below `4.2 * 10^-6` for the largest lifecycle run (8,721,732 states) and below
+  `10^-9` for the others. A collision could hide a state, so a passing run is a test with that
+  error bound, not a proof.
+- **Flip.** Pass `(fingerprintType := ...)` with an injective `StateFingerprint` instance.
+
+## D14. What the lifecycle model assumes
+
+- **Question.** Under which assumptions is eventual settlement checked?
+- **Default.** Input stops (the command budgets are finite), every run has finite work (replies
+  with tool calls and retries are limited), the provider returns (its call is a weakly fair
+  action), and the threads are scheduled fairly (weak fairness on every action except the
+  reader's choice of the next command). More than one retry per run, the retry delay, threshold
+  and overflow compaction, `Terminal.interrupted` and failures to write the output channel are
+  not modelled.
+- **Flip.** Remove a fairness assumption from the `settles` property; the check then reports a
+  run that stops at that action.
+
+## D15. The smoke specification's SMT check
+
+- **Question.** `Smoke.lean` checked its inductive invariant with `#check_invariants`, which
+  trusts cvc5. Keep it?
+- **Default.** Keep it, with `set_option veil.smt.trust false`: Veil then rebuilds each of cvc5's
+  answers (six goals here) as a Lean proof that the kernel checks, and the build prints no
+  "Trusting SMT solver" warning. `scripts/fv-check.sh` allows `#check_invariants` only in a file
+  that sets this option.
+- **Flip.** Remove the `set_option` line (and the fv-check rule) to trust cvc5's answers again.
+
+## D16. The constructor audit for kernel states
+
+- **Question.** Proofs about a kernel state destructure it, so many generated constants refer to
+  its private constructor. Pin each one?
+- **Default.** No. A kernel witness names its kernel module and its theorem module. Constants of
+  the kernel module, and theorems and matchers of the theorem module, may refer to the
+  constructor; code anywhere else may only call the minters (the initial state and the step
+  function), and the generated wrappers stay constructor-like, so calling them elsewhere fails
+  the audit.
+- **Flip.** Leave `kernel` and `proofs` unset in the witness entry of `LeanPi.lean`, and pin the
+  referrers the build then prints.
+
+## D17. A `compact` task that ends late
+
+- **Question.** RPC `compact` marks a manual compaction, and its task ends it twice: in
+  `Runtime.compact`, then again in its own `finally`. A prompt can start between the two, after
+  which `jobs.active` holds the prompt task. If another `compact` then begins before the first
+  task's `finally` runs, can that `finally` end the second compaction?
+- **Default.** No: each compaction gets a number when it begins, and an end clears the
+  compaction flags only for the latest one. This fixes the earlier behaviour (row R8), which the
+  model found.
+- **Evidence.** Pi's `compact()` starts with `await this.abort();`, which waits until no
+  compaction is active (`isIdle`, `dist/core/agent-session.js:1131-1132, 2073-2083,
+  2326-2328`), and clears its own state in its `finally`
+  (`this._compactionAbortController = undefined;`, `dist/core/agent-session.js:2307-2309,
+  2449-2451`), so one compaction ends before the next begins. Before the fix, LeanPi's late
+  `finally` cleared `compacting` and `manual` during the second compaction, and a prompt could
+  start (minimized trace in the ledger row).
+- **Flip.** `staleCompactEnd := true` in `Variant.real`.
+
+## D18. Which runtime steps the kernel events merge
+
+- **Question.** The kernel turns runtime steps into events. Where one event covers steps that
+  were separate before, can other threads tell?
+- **Default.** Only steps that other threads cannot tell apart are merged, as follows.
+  - **`prompt`.** It reads `busy` and queues the message, or decides that the prompt may start,
+    in one step. Before, these were separate reads and writes under the lifecycle mutex. Only the
+    error exit of a prompt task wrote `busy` without that mutex, and it only clears it. Clearing
+    `busy` after the read but before the queueing reaches the same state as clearing it just
+    after the event.
+  - **`settle`.** It receives `aborted`, the process signal flag and the queue modes, read just
+    before the event. Before, they were read during the end of the run. An abort or mode change
+    that lands between the early and the late read gives an outcome that the merged event also
+    gives, when the abort or mode change is ordered after it. The flags are written by single
+    stores.
+  - **Emissions.** A `started` acknowledgement and a settlement are now emitted inside the
+    critical section of the event that produced them. They are still ordered against every
+    other emission as before. The kernel mutex only fixes their order against kernel events,
+    which is what the settlement-order property needs.
+  - **Reads.** `get_state` reads `busy` and `compacting` in one read of the kernel state, after
+    the queues.
+- **Flip.** Not applicable: these are the kernel's shape, not behaviour.

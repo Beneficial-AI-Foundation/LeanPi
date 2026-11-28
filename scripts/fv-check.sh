@@ -45,6 +45,7 @@ AuditCanary
 Permit
 ProjectAccess
 CheckedSplice
+LifecycleState
 '
 
 # Files that may write a witness constructor without counting (the audit
@@ -61,6 +62,57 @@ CALL_SITE_LIMITS='
 executeBash: LeanPi/Tools/Bash.lean LeanPi/Rpc.lean
 authorizeCall: LeanPi/Guard.lean LeanPi/Agent.lean
 projectInputs: LeanPi/Settings.lean
+lifecycleStep: LeanPi/Lifecycle.lean LeanPi/LifecycleTheorems.lean LeanPi/LifecycleTraces.lean LeanPi/Agent.lean
+'
+
+# Kernel modules, which own their state, and the files where production applies each
+# kernel's step function. In those files every call passes `.real`, the production variant.
+KERNEL_FILES='
+LeanPi/Lifecycle.lean
+LeanPi/LifecycleTheorems.lean
+LeanPi/LifecycleTraces.lean
+'
+KERNEL_CALLS='
+lifecycleStep: LeanPi/Agent.lean
+'
+
+# Words that may not appear (whole word) in a specification under LeanPiSpec*/: proof holes,
+# depth-bounded searches and assumed invariants. An SMT invariant check (#check_invariants) is
+# allowed only in a file that sets `veil.smt.trust false`, so that Veil rebuilds each answer as
+# a kernel-checked proof.
+SPEC_FORBIDDEN='sorry admit maxDepth trusted'
+SPEC_FORBIDDEN_TEXT='veil.smt.trust true|Trusting SMT solver'
+
+# The verification ledger and the decisions file. Every row is listed from the first stage;
+# the parts of a row are enforced once its stage is in LEDGER_STAGES.
+LEDGER=FV-LEDGER.md
+DECISIONS=FV-DECISIONS.md
+LEDGER_STAGES='A'
+# The rows the ledger must have, so that no row is dropped or added unnoticed.
+LEDGER_ROWS='L1 L2 L3 L4 L5 L6 L7 L8 L9 R1 R2 R3 R4 R5 R6 R7 R8 T1 T2 T3 T4 K1 K2 K3 K4 K5 K6 K7'
+
+# Spans of this repository that a model follows by hand: "file first last checksum size", where
+# the last two fields are the output of: sed -n 'FIRST,LASTp' FILE | cksum
+# After an edit to a span, re-read the model that cites it, then update the line.
+CITED_SPANS='
+LeanPi/Agent.lean 201 263 3315328536 3067
+LeanPi/Rpc.lean 35 39 533986317 182
+LeanPi/Rpc.lean 52 72 1644977498 755
+LeanPi/Rpc.lean 106 135 664428216 1551
+LeanPi/Rpc.lean 200 202 52708475 94
+LeanPi/Rpc.lean 272 304 3522143190 1612
+LeanPi/RpcSession.lean 71 81 1387862223 525
+LeanPi/RpcSession.lean 90 101 2762640345 509
+LeanPi/RpcSession.lean 131 134 1393513485 122
+LeanPi/RpcSession.lean 174 186 4161302763 451
+LeanPi/RpcSession.lean 212 253 1398650540 2520
+LeanPi/RpcSession.lean 265 356 2972399964 5343
+LeanPi/Interactive.lean 295 301 3259942911 393
+LeanPi/Interactive.lean 303 307 521786498 410
+LeanPi/Interactive.lean 471 480 1531324133 621
+LeanPi/Interactive.lean 490 495 1640833879 218
+LeanPi/Interactive.lean 512 517 834928993 360
+LeanPi/Interactive.lean 518 528 292325160 694
 '
 
 # Number of lines per file that contain the string literal ".pi" or
@@ -81,6 +133,8 @@ PROJECT_DIR_PATTERN='"\.pi"|"\.agents"'
 
 # Every module under LeanPi/.
 tree_files=$(find LeanPi -type f -name '*.lean' | LC_ALL=C sort)
+# Every specification.
+spec_files=$(find LeanPiSpec LeanPiSpecSlow -type f -name '*.lean' 2>/dev/null | LC_ALL=C sort)
 # LeanPi/ and Main.lean.
 source_files="$tree_files Main.lean"
 # LeanPi/, Main.lean and the root module LeanPi.lean (when it exists).
@@ -315,6 +369,246 @@ check_root_imports() {
   end_check
 }
 
+# 8. Specifications have no proof holes, depth bounds, assumed invariants or SMT answers taken
+#    on trust.
+check_spec_words() {
+  begin_check spec-words
+  for sw_word in $SPEC_FORBIDDEN; do
+    sw_hits=$(search -nwH -F -e "$sw_word" $spec_files)
+    fail_hits '' "forbidden word '$sw_word' in a specification" "$sw_hits"
+  done
+  sw_hits=$(search -nH -E -e "$SPEC_FORBIDDEN_TEXT" $spec_files)
+  fail_hits '' 'a specification may not trust the SMT solver' "$sw_hits"
+  for sw_file in $spec_files; do
+    if grep -q -w -e '#check_invariants' "$sw_file" &&
+       ! grep -q -x -F -e 'set_option veil.smt.trust false' "$sw_file"; then
+      fail "$sw_file runs #check_invariants without 'set_option veil.smt.trust false'"
+    fi
+  done
+  end_check
+}
+
+# 9. Production code does not depend on Veil.
+check_no_veil() {
+  begin_check no-veil
+  nv_hits=$(search -nH -E -e '^[[:space:]]*(public[[:space:]]+)?(meta[[:space:]]+)?import[[:space:]]+(all[[:space:]]+)?Veil' $all_files)
+  fail_hits '' 'LeanPi may not import Veil' "$nv_hits"
+  end_check
+}
+
+# 10. The run state lives only in the lifecycle kernel: no busy flag, held bash records or
+#     message queue outside it.
+check_kernel_state() {
+  begin_check kernel-state
+  ks_files=
+  for ks_file in $source_files; do
+    if ! in_list "$ks_file" $KERNEL_FILES; then
+      ks_files="$ks_files $ks_file"
+    fi
+  done
+  ks_hits=$(search -nH -E -e '(^|[^A-Za-z0-9_.])(busy|pendingBash)[[:space:]]*:([^=]|$)' $ks_files)
+  fail_hits '' 'busy and pendingBash belong to the lifecycle kernel state' "$ks_hits"
+  ks_hits=$(search -nwH -E -e '(steering|followUp)[[:space:]]*:[[:space:]]*(Array|List|IO\.Ref|ST\.Ref|Std\.Mutex)' $ks_files)
+  fail_hits '' 'the message queues belong to the lifecycle kernel state' "$ks_hits"
+  ks_hits=$(search -nH -E -e '(IO\.Ref|ST\.Ref|Std\.Mutex)[[:space:]]*\((Array|List)[[:space:]]+(UserMessage|BashExecutionMessage)\)' $ks_files)
+  fail_hits '' 'queued messages and held bash records belong to the lifecycle kernel state' "$ks_hits"
+  end_check
+}
+
+# 11. Production applies each kernel with the production variant.
+check_kernel_calls() {
+  begin_check kernel-calls
+  while IFS= read -r kc_row; do
+    if [ -z "$kc_row" ]; then
+      continue
+    fi
+    kc_name=${kc_row%%:*}
+    for kc_file in ${kc_row#*:}; do
+      kc_hits=$(search -nwH -F -e "$kc_name" "$kc_file")
+      if [ -z "$kc_hits" ]; then
+        fail "$kc_file never calls $kc_name; production must change the kernel state through it"
+        continue
+      fi
+      kc_bad=$(printf '%s\n' "$kc_hits" | search -v -F -e "$kc_name .real")
+      fail_hits '' "$kc_name must be called with .real in production" "$kc_bad"
+    done
+  done <<ROWS
+$KERNEL_CALLS
+ROWS
+  end_check
+}
+
+# ledger_tag ID PART : the `-- ledger: ID PART` tags, as `grep -nH` hits.
+ledger_tag() {
+  search -nH -E -e "^-- ledger: $1 $2\$" $tree_files $spec_files
+}
+
+# check_tag ID PART KIND : the part has at least one tag, and every tag is followed by a
+# build-time check of KIND: guard (a #guard or a #guard_msgs), axioms (a pinned #print axioms)
+# or checker (a #guard_msgs-pinned #model_check or #temporal_check). Prints the 12 lines after
+# each tag.
+check_tag() {
+  ct_hits=$(ledger_tag "$1" "$2")
+  if [ -z "$ct_hits" ]; then
+    fail "$LEDGER row $1 has no '$2' part: no '-- ledger: $1 $2' tag in LeanPi/ or LeanPiSpec*/"
+    return 0
+  fi
+  while IFS= read -r ct_hit; do
+    ct_file=${ct_hit%%:*}
+    ct_rest=${ct_hit#*:}
+    ct_line=${ct_rest%%:*}
+    ct_text=$(sed -n "$((ct_line + 1)),$((ct_line + 16))p" "$ct_file" | sed '/^-- ledger: /d')
+    ct_head=$(printf '%s\n' "$ct_text" | sed -n '1p')
+    case $3 in
+      guard)
+        case $ct_head in
+          '#guard '*|'#guard_msgs'*|'/--'*) ;;
+          *) fail "$ct_file:$ct_line: the '$1 $2' tag must be followed by a #guard or #guard_msgs" ;;
+        esac ;;
+      axioms)
+        if ! printf '%s\n' "$ct_text" | grep -q -E '^#guard_msgs in #print axioms'; then
+          fail "$ct_file:$ct_line: the '$1 $2' tag must be followed by a pinned #print axioms"
+        fi ;;
+      checker)
+        if ! printf '%s\n' "$ct_text" | grep -q -E '^#(model_check|temporal_check)' ||
+           ! printf '%s\n' "$ct_text" | grep -q -E '^#guard_msgs'; then
+          fail "$ct_file:$ct_line: the '$1 $2' tag must be followed by a #guard_msgs-pinned checker run"
+        fi ;;
+    esac
+    printf '%s\n' "$ct_text"
+  done <<HITS
+$ct_hits
+HITS
+}
+
+# 12. Each ledger row has every part its verdict needs, each a build-time check:
+#     theorem: a pinned #print axioms;
+#     checker: a pinned checker run, and evidence that states the instance, the state
+#       constraints, the state count and the fingerprint;
+#     failing: the pinned failure on production and the passing variant;
+#     fixed: the old behaviour's pinned failure and the verdict on production;
+#     refuted: the verdict that rules the race out.
+#     Every row needs a canary, a mutant whose check names the variant, its binding kind and
+#     what stays trusted; failing, fixed and refuted rows also need a decisions entry.
+check_ledger() {
+  begin_check ledger
+  if [ ! -f "$LEDGER" ]; then
+    fail "$LEDGER is missing"
+    end_check
+    return 0
+  fi
+  lg_rows=$(search -E -e '^\| [A-Z][0-9]+ \|' "$LEDGER")
+  if [ -z "$lg_rows" ]; then
+    fail "$LEDGER has no rows"
+  fi
+  lg_ids=$(printf '%s\n' "$lg_rows" | cut -d'|' -f2 | tr -d ' ')
+  lg_dups=$(printf '%s\n' "$lg_ids" | LC_ALL=C sort | uniq -d)
+  for lg_dup in $lg_dups; do
+    fail "$LEDGER lists row $lg_dup more than once"
+  done
+  for lg_want in $LEDGER_ROWS; do
+    if ! printf '%s\n' "$lg_ids" | grep -q -x -F -e "$lg_want"; then
+      fail "$LEDGER has no row $lg_want (LEDGER_ROWS in scripts/fv-check.sh)"
+    fi
+  done
+  for lg_have in $lg_ids; do
+    if ! in_list "$lg_have" $LEDGER_ROWS; then
+      fail "$LEDGER row $lg_have is not in LEDGER_ROWS (scripts/fv-check.sh)"
+    fi
+  done
+  while IFS= read -r lg_row; do
+    if [ -z "$lg_row" ]; then
+      continue
+    fi
+    lg_id=$(printf '%s' "$lg_row" | cut -d'|' -f2 | tr -d ' ')
+    lg_stage=$(printf '%s' "$lg_row" | cut -d'|' -f3 | tr -d ' ')
+    lg_verdict=$(printf '%s' "$lg_row" | cut -d'|' -f5)
+    lg_evidence=$(printf '%s' "$lg_row" | cut -d'|' -f6)
+    lg_canary=$(printf '%s' "$lg_row" | cut -d'|' -f7 | tr -d ' ')
+    lg_mutant=$(printf '%s' "$lg_row" | cut -d'|' -f8)
+    lg_binding=$(printf '%s' "$lg_row" | cut -d'|' -f9 | tr -d ' ')
+    lg_trusted=$(printf '%s' "$lg_row" | cut -d'|' -f10 | tr -d ' ')
+    case $lg_stage in
+      A|B|C) ;;
+      *) fail "$LEDGER row $lg_id has stage '$lg_stage'; use A, B or C"; continue ;;
+    esac
+    if ! in_list "$lg_stage" $LEDGER_STAGES; then
+      continue
+    fi
+    if [ -z "$lg_canary" ] || [ -z "$lg_binding" ] || [ -z "$lg_trusted" ]; then
+      fail "$LEDGER row $lg_id needs its canary, its binding kind and what stays trusted"
+    fi
+    lg_kind=$(printf '%s' "$lg_verdict" | sed -E 's/^[[:space:]]*([a-z]+).*/\1/')
+    case $lg_kind in
+      theorem)
+        lg_text=$(check_tag "$lg_id" verdict axioms)
+        for lg_thm in $(printf '%s' "$lg_verdict" | grep -o -E '`[A-Za-z][A-Za-z0-9_.]*`' | tr -d '`'); do
+          if ! printf '%s\n' "$lg_text" | grep -q -F -e "#print axioms $lg_thm"; then
+            fail "$LEDGER row $lg_id names theorem $lg_thm, but no '$lg_id verdict' tag pins its axioms"
+          fi
+        done ;;
+      checker)
+        check_tag "$lg_id" verdict checker >/dev/null
+        for lg_word in instance constraints states fingerprint; do
+          if ! printf '%s' "$lg_evidence" | grep -q -i -e "$lg_word"; then
+            fail "$LEDGER row $lg_id has a checker verdict; its evidence must state the $lg_word"
+          fi
+        done ;;
+      failing)
+        check_tag "$lg_id" failing guard >/dev/null
+        check_tag "$lg_id" passing guard >/dev/null ;;
+      fixed)
+        check_tag "$lg_id" failing guard >/dev/null
+        check_tag "$lg_id" verdict guard >/dev/null ;;
+      refuted) check_tag "$lg_id" verdict guard >/dev/null ;;
+      *) fail "$LEDGER row $lg_id has verdict '$lg_kind'; use theorem, checker, failing, fixed or refuted" ;;
+    esac
+    case $lg_kind in
+      failing|fixed|refuted)
+        lg_decision=$(printf '%s' "$lg_evidence" | grep -o -E 'D[0-9]+' | head -n 1)
+        if [ -z "$lg_decision" ]; then
+          fail "$LEDGER row $lg_id needs a decisions entry (D<n>) in its evidence"
+        elif ! grep -q -E "^## $lg_decision\." "$DECISIONS" 2>/dev/null; then
+          fail "$LEDGER row $lg_id cites $lg_decision, which $DECISIONS does not have"
+        fi ;;
+    esac
+    check_tag "$lg_id" canary guard >/dev/null
+    lg_name=$(printf '%s' "$lg_mutant" | grep -o -E '`[A-Za-z][A-Za-z0-9_.]*`' | head -n 1 | tr -d '`')
+    if [ -z "$lg_name" ]; then
+      fail "$LEDGER row $lg_id needs a named mutant, in backticks"
+    else
+      lg_text=$(check_tag "$lg_id" mutant guard)
+      if ! printf '%s\n' "$lg_text" | grep -q -F -e "$lg_name"; then
+        fail "$LEDGER row $lg_id: the check after its mutant tag does not use $lg_name"
+      fi
+    fi
+  done <<ROWS
+$lg_rows
+ROWS
+  end_check
+}
+
+# 13. The spans that a model follows by hand have not changed since it was last checked.
+check_cited_spans() {
+  begin_check cited-spans
+  while read -r cs_file cs_first cs_last cs_sum cs_size; do
+    if [ -z "$cs_file" ]; then
+      continue
+    fi
+    if [ ! -f "$cs_file" ]; then
+      fail "$cs_file is listed in CITED_SPANS but does not exist"
+      continue
+    fi
+    cs_now=$(sed -n "${cs_first},${cs_last}p" "$cs_file" | cksum)
+    if [ "$cs_now" != "$cs_sum $cs_size" ]; then
+      fail "$cs_file:$cs_first-$cs_last changed (cksum now $cs_now); re-read the model that cites it, then update CITED_SPANS"
+    fi
+  done <<SPANS
+$CITED_SPANS
+SPANS
+  end_check
+}
+
 check_build
 check_forbidden_words
 check_extern
@@ -322,6 +616,12 @@ check_witnesses
 check_call_sites
 check_project_dirs
 check_root_imports
+check_spec_words
+check_no_veil
+check_kernel_state
+check_kernel_calls
+check_ledger
+check_cited_spans
 
 if [ "$failed_checks" -gt 0 ]; then
   printf 'fv-check: %s check(s) failed\n' "$failed_checks" >&2

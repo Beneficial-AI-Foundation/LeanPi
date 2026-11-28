@@ -14,9 +14,6 @@ structure Runtime where
   queues : LeanPi.Agent.Queues
   emit : Json → IO Unit
   lifecycle : Std.Mutex Unit
-  pendingBash : IO.Ref (Array BashExecutionMessage)
-  busy : IO.Ref Bool
-  compacting : IO.Ref Bool
   cancelled : IO.Ref Bool
   retrying : IO.Ref Bool
   retryAborted : IO.Ref Bool
@@ -45,8 +42,7 @@ def Runtime.openSession (opts : AgentPrint.Args) (emit : Json → IO Unit)
   return {
     dir, opts, catalog, extensions, live := ← Std.Mutex.new live, sessionDir := ← IO.mkRef sessionDir
     queues := ← LeanPi.Agent.Queues.create, emit
-    lifecycle := ← Std.Mutex.new (), pendingBash := ← IO.mkRef #[]
-    busy := ← IO.mkRef false, compacting := ← IO.mkRef false, cancelled := ← IO.mkRef false
+    lifecycle := ← Std.Mutex.new (), cancelled := ← IO.mkRef false
     retrying := ← IO.mkRef false, retryAborted := ← IO.mkRef false
     autoCompact := ← IO.mkRef none, autoRetry := ← IO.mkRef none
     modes := ← IO.mkRef (live.settings.steeringMode, live.settings.followUpMode) }
@@ -70,23 +66,39 @@ def Runtime.appendEntry (rt : Runtime) (entry : Json) : IO Session.State :=
 private def Runtime.appendBash (rt : Runtime) (message : BashExecutionMessage) : IO Unit :=
   discard (rt.appendEntry (typed "message" [("message", JsonMode.messageJson (.bashExecution message))]))
 
-private def Runtime.flushBash (rt : Runtime) : IO Unit := do
-  let pending ← rt.pendingBash.get
-  for (message, i) in pending.zipIdx do
+/-- Write bash records that the kernel released, in order. On a failure, hold the unwritten ones
+again and rethrow. -/
+private def Runtime.appendHeld (rt : Runtime) (held : List BashExecutionMessage) : IO Unit := do
+  for (message, i) in held.zipIdx do
     try rt.appendBash message catch error =>
-      rt.pendingBash.set (pending.extract i)
+      discard (rt.queues.apply (.restore (held.drop i)))
       throw error
-  rt.pendingBash.set #[]
 
 def Runtime.recordBash (rt : Runtime) (message : BashExecutionMessage) : IO Unit :=
   rt.lifecycle.atomically do
-    if ← rt.busy.get then rt.pendingBash.modify (·.push message)
-    else
-      rt.flushBash
-      rt.appendBash message
+    if let .flush held next ← rt.queues.apply (.record message) then
+      rt.appendHeld held
+      if let some message := next then rt.appendBash message
 
 def Runtime.flushPendingBash (rt : Runtime) : IO Unit :=
-  rt.lifecycle.atomically rt.flushBash
+  rt.lifecycle.atomically do
+    if let .flush held _ ← rt.queues.apply .flushHeld then rt.appendHeld held
+
+/-- Settle a prompt whose task threw, under the lifecycle mutex: write the held bash records if
+the kernel releases them (they stay held if that fails), then emit the settlement in the same
+step that clears `busy`. -/
+def Runtime.failRun (rt : Runtime) : IO Unit :=
+  rt.lifecycle.atomically do
+    let mut writeHeld := true
+    repeat
+      let aborted ← rt.cancelled.get
+      let effect ← rt.queues.applyWith (.fail aborted writeHeld) fun effect => do
+        if let .settled aborted := effect then rt.emit (JsonMode.settled aborted)
+        return effect
+      let .flush held _ := effect | break
+      try rt.appendHeld held catch error =>
+        (← IO.getStderr).putStrLn error.toString
+        writeHeld := false
 
 def Runtime.models (rt : Runtime) : IO (Array Model) := do
   let model := (← rt.snapshot).model
@@ -208,7 +220,9 @@ def Runtime.compact (rt : Runtime) (reason : String) (focus : Option String)
     unless (← rt.compactionEnabled live) &&
         contextSize live.saved (Prompt.render parts) before > live.model.contextWindow - config.reserveTokens do
       return none
-  rt.compacting.set true
+  let gen ← match ← rt.queues.apply (.compactBegin false) with
+    | .compactionBegan gen => pure gen
+    | _ => pure 0
   try
     rt.emit (typed "compaction_start" [("reason", toJson reason)])
     let result ← try
@@ -226,17 +240,17 @@ def Runtime.compact (rt : Runtime) (reason : String) (focus : Option String)
         ("details", get entry "details")] ++ summary.usage.toList.map ("usage", JsonMode.usageJson ·)))
     catch error =>
       let aborted ← rt.interrupted
-      rt.compacting.set false
+      discard (rt.queues.apply (.compactEnd gen))
       let fields := [("reason", toJson reason), ("aborted", toJson aborted), ("willRetry", toJson false)]
       rt.emit (typed "compaction_end" (fields ++ if aborted then [] else
         [("errorMessage", toJson ("Compaction failed: " ++ error.toString))]))
       if reason == "manual" then throw error else return none
-    rt.compacting.set false
+    discard (rt.queues.apply (.compactEnd gen))
     rt.emit (typed "compaction_end" [("reason", toJson reason), ("result", result),
       ("aborted", toJson false), ("willRetry", toJson willRetry)])
     return some result
   finally
-    rt.compacting.set false
+    discard (rt.queues.apply (.compactEnd gen))
 
 def Runtime.userMessage (rt : Runtime) (prompt : String) (images : Array ImageContent) : IO UserMessage := do
   let prompt ← (← rt.snapshot).resources.expand (← Extension.rewrite rt.extensions prompt)
@@ -250,6 +264,8 @@ def Runtime.preflight (rt : Runtime) : IO Unit := do
 
 def Runtime.submit (rt : Runtime) (user : UserMessage) : IO Unit := do
   let mut initial := #[Message.user user]
+  -- Steering messages that the end of the previous run took for the next turn.
+  let mut steered := #[]
   let mut attempt := 0
   let mut overflowHandled := false
   let mut wasAborted := false
@@ -260,7 +276,7 @@ def Runtime.submit (rt : Runtime) (user : UserMessage) : IO Unit := do
     let parts ← Prompt.sections rt.dir live.cwd tools live.settings.project live.resources.skills
     let history ← IO.ofExcept (Session.messages live.saved)
     let update ← if initial.isEmpty then pure none else Prompt.update history parts tools
-    let prompts := (update.toArray.map Message.system) ++ initial
+    let prompts := (update.toArray.map Message.system) ++ initial ++ steered
     let model := live.model
     let request ← model.request live.thinking (Prompt.render parts) history tools
     let some transport := model.transport | throw (IO.userError "Unsupported model API")
@@ -282,6 +298,7 @@ def Runtime.submit (rt : Runtime) (user : UserMessage) : IO Unit := do
       provider, providerName := model.provider, request, cwd := live.cwd, cancelled := rt.interrupted, extensions := rt.extensions
       shellPath := live.settings.shellPath, shellCommandPrefix := live.settings.shellCommandPrefix
       queueModes := some <$> rt.modes.get, onDequeue := rt.queueUpdate
+      drainSteeringFirst := steered.isEmpty
       prepareMessages := fun _ => do
         unless ← rt.interrupted do discard (rt.compact "threshold" none)
         IO.ofExcept (Session.messages (← rt.snapshot).saved)
@@ -293,6 +310,7 @@ def Runtime.submit (rt : Runtime) (user : UserMessage) : IO Unit := do
           lastId.set saved.leaf
       emit event
     initial := #[]
+    steered := #[]
     wasAborted := wasAborted || result.stopReason == .aborted || (← rt.interrupted)
     retryError := result.errorMessage
     if !wasAborted && !overflowHandled && overflow result && (← rt.compactionEnabled live) then
@@ -308,23 +326,32 @@ def Runtime.submit (rt : Runtime) (user : UserMessage) : IO Unit := do
           discard (rt.appendEntry (typed "context_edit" [("targetId", toJson target), ("replacement", Json.null)]))
       if resumed then continue
       retryError := some "Retry cancelled"
-    let (shouldContinue, followUp) ← rt.lifecycle.atomically do
-      rt.flushBash
-      let (steering, followUp) ← rt.queues.pending
-      if !(steering.isEmpty && followUp.isEmpty) && !(← Terminal.interrupted) then
-        rt.cancelled.set false
-        let messages ← if steering.isEmpty then rt.queues.drain (← rt.modes.get).2 false else pure #[]
-        unless messages.isEmpty do rt.queueUpdate
-        return (true, messages)
-      if attempt > 0 then
-        let fields := [("attempt", toJson attempt), ("success", toJson retryError.isNone)]
-        rt.emit (typed "auto_retry_end" (fields ++ retryError.toList.map ("finalError", toJson ·)))
-      let aborted := wasAborted || (← rt.interrupted)
-      rt.busy.set false
-      rt.emit (JsonMode.settled aborted)
-      return (false, #[])
+    let (shouldContinue, followUp, steering) ← rt.lifecycle.atomically do
+      -- The first `settle` releases the held bash records; once they are written, the next one
+      -- continues with queued messages or settles.
+      repeat
+        let interrupted ← Terminal.interrupted
+        let aborted := wasAborted || (← rt.interrupted)
+        let (steeringMode, followUpMode) ← rt.modes.get
+        let effect ← rt.queues.applyWith (.settle interrupted aborted steeringMode followUpMode) fun effect => do
+          if let .settled aborted := effect then
+            if attempt > 0 then
+              let fields := [("attempt", toJson attempt), ("success", toJson retryError.isNone)]
+              rt.emit (typed "auto_retry_end" (fields ++ retryError.toList.map ("finalError", toJson ·)))
+            rt.emit (JsonMode.settled aborted)
+          return effect
+        match effect with
+        | .flush held _ => rt.appendHeld held
+        | .continue taken drainFollowUp steering =>
+          rt.cancelled.set false
+          let messages := taken.toArray.map Message.user
+          let messages ← if drainFollowUp then rt.queues.drain (← rt.modes.get).2 false else pure messages
+          unless messages.isEmpty do rt.queueUpdate
+          return (true, messages, steering)
+        | _ => return (false, #[], false)
+      return (false, #[], false)
     if shouldContinue then
-      initial := followUp
+      if steering then steered := followUp else initial := followUp
       continue
     break
 

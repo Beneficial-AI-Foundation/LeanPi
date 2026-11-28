@@ -290,11 +290,20 @@ private def switchThinking (agent : Agent) (state : State) (level : String) : IO
   agent.setThinking level
   return { state with info := ← agent.sessionInfo }
 
+/-- The commands refused while a request or compaction runs. Every command that changes the
+session is one of them, so while the worker task runs it is the only writer of the session. -/
+def busyCommands : Array String :=
+  #["/new", "/resume", "/tree", "/model", "/name", "/fork", "/thinking",
+    "/compact", "/login", "/logout", "/reload", "/trust"]
+
+/-- Whether `cmd` must wait: a request or compaction is running and `cmd` is in `gate`. -/
+def refusedWhileRunning (running : Bool) (cmd : String) (gate : Array String := busyCommands) : Bool :=
+  running && gate.contains cmd
+
 private def command (agent : Agent) (work : Work) (stdout : IO.FS.Stream) (state : State) (text : String) : IO State := do
   let cmd : String := (text.takeWhile (fun c : Char => !c.isWhitespace)).toString
   let args : String := (text.drop cmd.length).trimAscii.toString
-  if state.running && #["/new", "/resume", "/tree", "/model", "/name", "/fork", "/thinking",
-      "/compact", "/login", "/logout", "/reload", "/trust"].contains cmd then
+  if refusedWhileRunning state.running cmd then
     return { state with status := "Wait for the current request or press Escape to abort" }
   match cmd with
   | "/quit" => return { state with quit := true }

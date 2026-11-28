@@ -52,15 +52,23 @@ private def disposition (result : String) : Json := Json.mkObj [field "dispositi
 private def startPrompt (rt : Runtime) (jobs : Jobs) (cmd : Command) (user : UserMessage) : IO Unit := do
   rt.preflight
   rt.cancelled.set false
-  rt.busy.set true
-  try cmd.respond rt (some (disposition "started")) catch error =>
-    rt.busy.set false
+  let acknowledged ← rt.queues.applyWith .start fun
+    | .started => do
+      try
+        cmd.respond rt (some (disposition "started"))
+        pure (some none)
+      catch error => pure (some (some error))
+    | _ => pure none
+  match acknowledged with
+  | none => throw (IO.userError "Agent is already processing.")
+  | some (some error) =>
+    discard (rt.queues.apply .abandon)
     throw error
+  | some none => pure ()
   let task ← IO.asTask (prio := .dedicated) do
     try rt.submit user catch error =>
       (← IO.getStderr).putStrLn error.toString
-      rt.busy.set false
-      rt.emit (JsonMode.settled (← rt.cancelled.get))
+      rt.failRun
   jobs.active.set (some task)
 
 private def queuePrompt (rt : Runtime) (followUp : Bool) (user : UserMessage) : IO Json := do
@@ -104,7 +112,7 @@ private def handle (rt : Runtime) (jobs : Jobs) (cmd : Command) : IO (Option Jso
     rt.lifecycle.atomically do
       if cmd.kind != "prompt" then
         return some (← queuePrompt rt (cmd.kind == "follow_up") (← rt.userMessage text images))
-      if ← rt.compacting.get then
+      if (← rt.queues.read).compacting then
         throw (IO.userError "Cannot submit a prompt while compaction is in progress. Wait for compaction to finish and retry.")
       let behavior : Option String ← cmd.readOptional "streamingBehavior"
       if behavior.any (!["steer", "followUp"].contains ·) then
@@ -115,12 +123,15 @@ private def handle (rt : Runtime) (jobs : Jobs) (cmd : Command) : IO (Option Jso
           return some (disposition "handled")
         prompt := submitted
       let user ← rt.userMessage prompt images
-      if ← rt.busy.get then
-        let some behavior := behavior | throw (IO.userError
+      match ← rt.queues.apply (.prompt (behavior.map (· == "followUp")) user) with
+      | .queued =>
+        rt.queueUpdate
+        return some (disposition "queued")
+      | .rejectedBusy => throw (IO.userError
           "Agent is already processing. Specify streamingBehavior ('steer' or 'followUp') to queue the message.")
-        return some (← queuePrompt rt (behavior == "followUp") user)
-      startPrompt rt jobs cmd user
-      return none
+      | _ =>
+        startPrompt rt jobs cmd user
+        return none
   | "abort" => jobs.stop rt; return none
   | "clear_queue" =>
     let old ← rt.queues.pending true
@@ -262,14 +273,15 @@ private def handle (rt : Runtime) (jobs : Jobs) (cmd : Command) : IO (Option Jso
     let focus := (← cmd.readOptional "customInstructions").getD ""
     jobs.stop rt
     rt.cancelled.set false
-    rt.compacting.set true
+    let .compactionBegan gen ← rt.queues.apply (.compactBegin true) |
+      throw (IO.userError "Agent is already processing.")
     let task ← IO.asTask (prio := .dedicated) do
       try
         let result ← rt.compact "manual" (some focus)
         cmd.respond rt result
       catch error =>
         cmd.respond rt (error := some error.toString)
-      finally rt.compacting.set false
+      finally discard (rt.queues.apply (.compactEnd gen))
     jobs.active.set (some task)
     return none
   | "bash" =>

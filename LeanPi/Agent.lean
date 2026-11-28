@@ -1,31 +1,45 @@
 import LeanPi.Tools
 import LeanPi.Extension
+import LeanPi.Lifecycle
 import Std.Sync.Mutex
 
 namespace LeanPi.Agent
 open Lean System
 
-inductive QueueMode where
-  | oneAtATime | all
-  deriving BEq, Inhabited
+abbrev QueueMode := Lifecycle.QueueMode
 
-private structure State where
-  running : Bool := false
-  cancelled : Bool := false
-  steering : Array UserMessage := #[]
-  followUp : Array UserMessage := #[]
+/-- The run state shared by the threads of one session (see `LeanPi.Lifecycle`). -/
+abbrev Kernel := Lifecycle.LifecycleState UserMessage BashExecutionMessage
+abbrev KernelEvent := Lifecycle.Event UserMessage BashExecutionMessage
+abbrev KernelEffect := Lifecycle.Effect UserMessage BashExecutionMessage
 
+/-- The lifecycle kernel's state behind a mutex. Every change goes through the kernel's step
+function, one event per critical section. -/
 structure Queues where
   private mk ::
-  private state : Std.Mutex State
+  private state : Std.Mutex Kernel
 
 def Queues.create : IO Queues := do
-  return ⟨← Std.Mutex.new {}⟩
+  return ⟨← Std.Mutex.new .init⟩
+
+/-- Apply `event`, then run `k` on its effect before releasing the lock, so that effects happen
+in the order of their events. `k` must not use `queues`. -/
+def Queues.applyWith (queues : Queues) (event : KernelEvent) (k : KernelEffect → IO γ) : IO γ :=
+  queues.state.atomically do
+    let (next, effect) := Lifecycle.lifecycleStep .real (← get) event
+    set next
+    k effect
+
+/-- Apply `event` and return its effect. -/
+def Queues.apply (queues : Queues) (event : KernelEvent) : BaseIO KernelEffect :=
+  queues.state.atomically (modifyGet fun state => (Lifecycle.lifecycleStep .real state event).swap)
+
+/-- The current state, for reading. -/
+def Queues.read (queues : Queues) : BaseIO Kernel :=
+  queues.state.atomically get
 
 def Queues.enqueue (queues : Queues) (followUp : Bool) (message : UserMessage) : BaseIO Unit :=
-  queues.state.atomically (modify fun state => if followUp then
-    { state with followUp := state.followUp.push message }
-    else { state with steering := state.steering.push message })
+  discard (queues.apply (.enqueue followUp message))
 
 def Queues.steer (queues : Queues) (text : String) : IO Unit := do
   queues.enqueue false { content := .text text, timestamp := ← nowMs }
@@ -33,23 +47,24 @@ def Queues.steer (queues : Queues) (text : String) : IO Unit := do
 def Queues.followUp (queues : Queues) (text : String) : IO Unit := do
   queues.enqueue true { content := .text text, timestamp := ← nowMs }
 
-def Queues.pending (queues : Queues) (clear : Bool := false) : BaseIO (Array String × Array String) :=
-  queues.state.atomically do
-    let state ← get
-    if clear then set { state with steering := #[], followUp := #[] }
-    return (state.steering.map (·.content.textValue), state.followUp.map (·.content.textValue))
+private def texts (messages : List UserMessage) : Array String :=
+  messages.toArray.map (·.content.textValue)
+
+def Queues.pending (queues : Queues) (clear : Bool := false) : BaseIO (Array String × Array String) := do
+  if clear then
+    match ← queues.apply .clear with
+    | .cleared steering followUp => return (texts steering, texts followUp)
+    | _ => return (#[], #[])
+  let state ← queues.read
+  return (texts state.steering, texts state.followUp)
 
 def Queues.abort (queues : Queues) : BaseIO Unit :=
-  queues.state.atomically (modify fun state => { state with cancelled := true })
+  discard (queues.apply .abort)
 
-def Queues.drain (queues : Queues) (mode : QueueMode) (steering : Bool) : BaseIO (Array Message) :=
-  queues.state.atomically do
-    let state ← get
-    let pending := if steering then state.steering else state.followUp
-    let count := if mode == .all then pending.size else min 1 pending.size
-    let rest := pending.extract count pending.size
-    set (if steering then { state with steering := rest } else { state with followUp := rest })
-    return (pending.extract 0 count).map Message.user
+def Queues.drain (queues : Queues) (mode : QueueMode) (steering : Bool) : BaseIO (Array Message) := do
+  match ← queues.apply (.drain mode steering) with
+  | .delivered messages => return messages.toArray.map Message.user
+  | _ => return #[]
 
 def Queues.nextPrompt (queues : Queues) : BaseIO (Option String) := do
   let steering ← queues.drain .oneAtATime true
@@ -74,6 +89,9 @@ structure Config where
   prepareMessages : Array Message → IO (Array Message) := pure
   queueModes : BaseIO (Option (QueueMode × QueueMode)) := pure none
   onDequeue : IO Unit := pure ()
+  /-- Deliver queued steering messages before the first turn. False when the initial messages
+  already are the steering messages for that turn. -/
+  drainSteeringFirst : Bool := true
 
 private def toolCalls (message : AssistantMessage) : Array ToolCall :=
   message.content.filterMap fun
@@ -186,15 +204,13 @@ def runMessages (config : Config) (queues : Queues) (initial : Array Message)
   let finish (messages : Array Message) : IO Unit := do
     Extension.endAgent config.extensions messages
     emit (.agentEnd messages)
-  let alreadyRunning ← queues.state.atomically do
-    let state ← get
-    if state.running then return true
-    set { state with running := true, cancelled := false }
-    return false
+  let alreadyRunning ← match ← queues.apply .runBegin with
+    | .alreadyRunning => pure true
+    | _ => pure false
   if alreadyRunning then throw (IO.userError "Agent is already running. Use steer or followUp to queue a message.")
   try
     let cancelled : BaseIO Bool := do
-      return (← config.cancelled) || (← queues.state.atomically (return (← get).cancelled))
+      return (← config.cancelled) || (← queues.read).cancelled
     let mut added := #[]
     let drain (steering : Bool) : IO (Array Message) := do
       let (steeringMode, followUpMode) := (← config.queueModes).getD (config.steeringMode, config.followUpMode)
@@ -203,7 +219,7 @@ def runMessages (config : Config) (queues : Queues) (initial : Array Message)
       return pending
     let mut pending := initial
     emit .agentStart
-    pending := pending ++ (← drain true)
+    if config.drainSteeringFirst then pending := pending ++ (← drain true)
     repeat
       emit .turnStart
       for message in pending do
@@ -242,7 +258,7 @@ def runMessages (config : Config) (queues : Queues) (initial : Array Message)
           finish added
           return message
   finally
-    queues.state.atomically (modify fun state => { state with running := false })
+    discard (queues.apply .runEnd)
 
 /-- Run a prompt with optional conversation history in `request.messages`. -/
 def run (config : Config) (queues : Queues) (prompt : String)

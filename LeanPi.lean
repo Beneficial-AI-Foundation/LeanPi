@@ -20,6 +20,9 @@ import LeanPi.InteractiveModels
 import LeanPi.InteractiveProvider
 import LeanPi.JsonMode
 import LeanPi.JsonModeEvents
+import LeanPi.Lifecycle
+import LeanPi.LifecycleTheorems
+import LeanPi.LifecycleTraces
 import LeanPi.OAuth
 import LeanPi.PackageSource
 import LeanPi.Packages
@@ -95,6 +98,12 @@ module's source. The audit therefore works on elaborated terms:
    to, can produce a value of any type, a witness included, without the constructor.
 9. `Main` must be loaded, so that removing `import Main` cannot hide it.
 
+A kernel state, such as `Lifecycle.LifecycleState`, is a witness listed with its kernel module
+and the module of its theorems. Constants of the kernel module, and theorems and matchers of
+the theorem module, may refer to the constructor without being pinned. Everything else follows
+the rules above, so code outside the kernel can only call its minters (the initial state and the
+step function); the generated wrappers stay constructor-like.
+
 A Lean upgrade can rename generated constants. The build then fails and prints the
 observed set; review it and re-pin.
 -/
@@ -104,11 +113,15 @@ open Lean Meta
 namespace LeanPi.Audit
 
 /-- A witness type, the constants allowed to mint it, and the generated constants that
-also refer to its constructor. Names are compared as printed by `Name.toString`. -/
+also refer to its constructor. Names are compared as printed by `Name.toString`. For a kernel
+state, `kernel` is the module whose constants may all refer to it, and `proofs` the module
+whose theorems and matchers may. -/
 structure Witness where
   type : Name
   minters : List String
   generated : List String
+  kernel : Option Name := none
+  proofs : Option Name := none
 
 /-- Every witness type in the code base. -/
 def witnesses : List Witness := [
@@ -143,7 +156,12 @@ def witnesses : List Witness := [
       "_private.LeanPi.Auth.0.LeanPi.Auth.CheckedSplice.mk.inj",
       "_private.LeanPi.Auth.0.LeanPi.Auth.CheckedSplice.mk.injEq",
       "_private.LeanPi.Auth.0.LeanPi.Auth.CheckedSplice.mk.noConfusion",
-      "_private.LeanPi.Auth.0.LeanPi.Auth.CheckedSplice.mk.sizeOf_spec"] }
+      "_private.LeanPi.Auth.0.LeanPi.Auth.CheckedSplice.mk.sizeOf_spec"] },
+  { type := ``LeanPi.Lifecycle.LifecycleState
+    minters := ["LeanPi.Lifecycle.LifecycleState.init", "LeanPi.Lifecycle.lifecycleStep"]
+    generated := []
+    kernel := `LeanPi.Lifecycle
+    proofs := `LeanPi.LifecycleTheorems }
 ]
 
 /-- Every foreign declaration and its reachable constructors. Review a new or changed
@@ -225,6 +243,18 @@ private def mentions (env : Environment) (type : Name) (e : Expr) (fields := fal
           | _ => pure ()
   return true
 
+/-- Whether `name` is defined in `module`. -/
+private def definedIn (env : Environment) (module : Option Name) (name : Name) : Bool :=
+  match env.getModuleIdxFor? name, module with
+  | some idx, some module => env.header.moduleNames[idx.toNat]! == module
+  | _, _ => false
+
+/-- Whether `name` belongs to the kernel of witness `w`: any constant of its kernel module, or a
+theorem or matcher of its theorem module. -/
+private def inKernel (env : Environment) (w : Witness) (name : Name) (info : ConstantInfo) : Bool :=
+  definedIn env w.kernel name ||
+    (definedIn env w.proofs name && (info matches .thmInfo _ || Meta.isMatcherCore env name))
+
 private def returns (info : ConstantInfo) (type : Name) : Bool :=
   info.type.getForallBody.getAppFn.constName? == some type
 
@@ -281,9 +311,11 @@ def run : CoreM Unit := do
           if returns info w.type && refersTo info ctorLike then
             ctorLike := ctorLike.insert name
       if ctorLike.size == before then break
+    let inside := scanned.filterMap fun (name, info) =>
+      if inKernel env w name info then some name.toString else none
     let observed := sorted <| scanned.filterMap fun (name, info) =>
-      if refersTo info ctorLike then some name.toString else none
-    let expected := sorted (minters ++ w.generated)
+      if refersTo info ctorLike && !inside.contains name.toString then some name.toString else none
+    let expected := sorted ((minters ++ w.generated).filter (!inside.contains ·))
     if observed != expected then
       let extra := observed.filter (!expected.contains ·)
       let missing := expected.filter (!observed.contains ·)

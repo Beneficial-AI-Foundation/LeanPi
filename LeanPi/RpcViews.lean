@@ -38,11 +38,12 @@ def Runtime.stateJson (rt : Runtime) : IO Json := do
   let live ← rt.snapshot
   let messages ← IO.ofExcept (Session.messages live.saved)
   let (steering, followUp) ← rt.queues.pending
+  let kernel ← rt.queues.read
   let (steeringMode, followUpMode) ← rt.modes.get
   let name := nameOf live.saved
   return Json.mkObj (pathFields live.saved ++ [
     ("model", modelJson live.model), field "thinkingLevel" live.thinking,
-    field "isStreaming" (← rt.busy.get), field "isCompacting" (← rt.compacting.get),
+    field "isStreaming" kernel.busy, field "isCompacting" kernel.compacting,
     field "steeringMode" (modeName steeringMode), field "followUpMode" (modeName followUpMode),
     field "autoCompactionEnabled" (← rt.compactionEnabled live), field "messageCount" messages.size,
     field "pendingMessageCount" (steering.size + followUp.size)] ++

@@ -1,6 +1,8 @@
 import LeanPi.AuditCanary
 import LeanPi.Auth
 import LeanPi.Guard
+import LeanPi.LifecycleTheorems
+import LeanPi.Interactive
 import LeanPi.PackageSource
 import LeanPi.Settings
 
@@ -87,5 +89,81 @@ Hint: Type class instance resolution failures can be inspected with the `set_opt
 -/
 #guard_msgs in example (locked provider : String) (value : Option Lean.Json) :
     Nonempty (Auth.CheckedSplice locked provider value) := inferInstance
+
+-- The run lifecycle kernel. Each row of `FV-LEDGER.md` that a theorem settles names it here.
+
+-- ledger: L1 verdict
+/-- info: 'LeanPi.Lifecycle.real_runBegin_single' depends on axioms: [propext] -/
+#guard_msgs in #print axioms Lifecycle.real_runBegin_single
+
+-- ledger: L1 verdict
+/-- info: 'LeanPi.Lifecycle.real_start_single' depends on axioms: [propext] -/
+#guard_msgs in #print axioms Lifecycle.real_start_single
+
+-- ledger: L2 verdict
+/-- info: 'LeanPi.Lifecycle.real_exclusion' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lifecycle.real_exclusion
+
+-- ledger: L3 verdict
+/-- info: 'LeanPi.Lifecycle.real_abort_stops_run' depends on axioms: [propext] -/
+#guard_msgs in #print axioms Lifecycle.real_abort_stops_run
+
+-- ledger: L7 verdict
+/-- info: 'LeanPi.Lifecycle.real_settled_once' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in #print axioms Lifecycle.real_settled_once
+
+-- ledger: L8 verdict
+/-- info: 'LeanPi.Lifecycle.real_settled_after_flush' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in #print axioms Lifecycle.real_settled_after_flush
+
+-- ledger: R7 verdict
+/-- info: 'LeanPi.Lifecycle.real_continue_delivers' depends on axioms: [propext] -/
+#guard_msgs in #print axioms Lifecycle.real_continue_delivers
+
+-- ledger: R8 verdict
+/-- info: 'LeanPi.Lifecycle.real_compactEnd_own' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in #print axioms Lifecycle.real_compactEnd_own
+
+-- ledger: L4 verdict
+/-- info: 'LeanPi.Lifecycle.real_interrupt_clears' depends on axioms: [propext] -/
+#guard_msgs in #print axioms Lifecycle.real_interrupt_clears
+
+-- ledger: L5 verdict
+/-- info: 'LeanPi.Lifecycle.real_conservation' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lifecycle.real_conservation
+
+-- ledger: L8 verdict
+/-- info: 'LeanPi.Lifecycle.real_record_held' depends on axioms: [propext] -/
+#guard_msgs in #print axioms Lifecycle.real_record_held
+
+-- ledger: L6 passing
+/-- info: 'LeanPi.Lifecycle.reportsQueued_continuations' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lifecycle.reportsQueued_continuations
+
+-- Interactive compaction (row R6). Each command whose handler changes the session (directly, or
+-- through the menu it opens) is refused while the worker runs a request or a compaction, so the
+-- worker is then the only writer of the session reference.
+
+/-- The commands whose handlers change the interactive session. -/
+private def sessionCommands : List String :=
+  ["/new", "/resume", "/tree", "/model", "/name", "/fork", "/thinking", "/compact", "/reload", "/trust"]
+
+-- ledger: R6 verdict
+#guard sessionCommands.all (Interactive.refusedWhileRunning true ·) &&
+  sessionCommands.all (!Interactive.refusedWhileRunning false ·)
+
+-- ledger: R6 canary
+#guard Interactive.refusedWhileRunning true "/compact" && !Interactive.refusedWhileRunning true "/help"
+
+-- ledger: R6 mutant
+#guard !sessionCommands.all (Interactive.refusedWhileRunning true · (Interactive.busyCommands.erase "/name"))
+
+/-- error: Invalid `⟨...⟩` notation: Constructor for `LeanPi.Lifecycle.LifecycleState` is marked as private -/
+#guard_msgs in example : Lifecycle.LifecycleState Nat Nat :=
+  ⟨false, false, [], [], true, [], false, false, 0, false, 0⟩
+
+/-- error: invalid {...} notation, constructor for `Lifecycle.LifecycleState` is marked as private -/
+#guard_msgs in example (s : Lifecycle.LifecycleState Nat Nat) : Lifecycle.LifecycleState Nat Nat :=
+  { s with busy := true }
 
 end LeanPi.Verified

@@ -42,7 +42,7 @@ def run (opts : AgentPrint.Args) (extensions : Array Extension := #[]) : IO UInt
         | some (command, args) => Extension.runCommand command args rt.showExtensionMessage
       let some prompt := prompt | continue
       rt.preflight
-      rt.busy.set true
+      discard (rt.queues.apply .start)
       rt.submit (← rt.userMessage prompt images)
     Terminal.exitCode
 
