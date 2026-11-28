@@ -85,12 +85,11 @@ These flags stay outside the kernels (D11). Each write to one of them is its own
 
 ### Wall times (sandbox, Linux aarch64, 8 cores)
 
-Measured in the working tree while the work was done, each check on its own: `lake build LeanPi`
-from a clean build of the dependencies about 10 min; `sh scripts/fv-check.sh` about 1 min once
-`LeanPi` is built; `lake build LeanPiSpec` about 11 min (`AuthLock` 5 min 45 s, `Lifecycle`
-4 min, `ConfigLock` 45 s, `Smoke` seconds); `lake build LeanPiSpecSlow` 138 min
-(`AuthLockThreshold`). The clean-clone timings of the final head are in the stage C pull
-request.
+From a clean clone of the stage C branch at `1e455b6`, with the Veil packages already built,
+each check run on its own: `lake build LeanPi` 59 s; `sh scripts/fv-check.sh` 2 s (with `LeanPi`
+built); `lake build LeanPiSpec` 969 s; `lake build LeanPiSpecSlow` 6,323 s, of which the
+`AuthLockThreshold` module took 4,195 s. In the working tree, the spec files alone took about
+5 min 45 s (`AuthLock`), 4 min (`Lifecycle`) and 45 s (`ConfigLock`).
 
 ### What stays trusted
 
