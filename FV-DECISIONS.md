@@ -325,7 +325,11 @@ package root, and the quoted lines are from those files.
   (`skipOwnershipCheck`, `noRenewBeforeCommit`, `noTouch`). The state counts fall a little
   (100,708 to 100,096, 778,889 to 774,782, 881,748 to 877,641): the earlier model took a second
   stat after every first stat, while `acquire` takes it only when the first stat found a stale
-  lock. The stall thresholds are recorded in `LeanPiSpecSlow/AuthLockThreshold.lean`.
+  lock. The stall thresholds do not move: with one process late by 8 ticks in total, every
+  invariant holds (5,495,363 states before, 5,487,352 now); at 9, LeanPi's lock and data
+  invariants fail and freshness holds (7,190,531 before, 7,181,163 now); at 10, freshness fails.
+  The slow file takes about 140 minutes, against 36 before: each LeanPi step now evaluates the
+  kernel.
 - **Flip.** Not applicable.
 
 ## D25. Attempts in the settings and trust lock model
