@@ -23,6 +23,8 @@ about the function production calls; **model** means a hand-written model of cod
 repository or of a thread's control flow, citing the lines it follows (pinned by their checksums
 in `CITED_SPANS`).
 
+The kernel-state pattern check is syntactic. It does not expand type aliases.
+
 ## Rows
 
 | Row | Stage | Property | Verdict | Evidence | Canary | Mutant | Binding | Trusted |
