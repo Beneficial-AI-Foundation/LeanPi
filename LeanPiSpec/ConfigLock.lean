@@ -1,0 +1,644 @@
+import Veil
+import LeanPiSpec.LockModel
+
+/-!
+# The settings.json and trust.json locks shared by Pi and LeanPi
+
+Pi and LeanPi guard `settings.json` and `trust.json` with the same lock: the directory
+`<file>.lock`, taken with `mkdir` and judged stale after 10 s. Neither renews it. This module
+checks that two writers' updates of different entries both survive.
+
+## Code modelled
+
+- LeanPi: the lock kernel `LeanPi/Lock.lean` (`lockStep` with `LockConfig.config`). Every LeanPi
+  action passes what it observes to `lockStep` and takes LeanPi's next step from the effect. The
+  shell is `Settings.withConfigLock`, and the locked action reads the file, updates its entry and
+  writes the file in place (`updateSettings`, `setProjectTrust`); `scripts/fv-check.sh` pins
+  those spans by checksum.
+- Pi 1.5.2's settings writer, `dist/core/settings-manager.js:150-176` (`withLock`): if the file
+  exists, it locks, reads, computes and writes; if it does not, it computes the new content
+  from nothing first, then locks and writes it. Pi's trust writer,
+  `dist/core/trust-manager.js:116-121, 197-209` (`withTrustFileLock`, `setMany`), always locks,
+  then reads, computes and writes. Both take `proper-lockfile` 4.1.2's `lockSync`
+  (`lib/lockfile.js:25-98, 205-220`): `mkdir`; on `EEXIST`, a stat, and a lock older than 10 s
+  is removed without a second stat, then `mkdir` once more; the mtime probe after `mkdir`; up to
+  ten attempts with a 20 ms busy wait (`acquireLockSyncWithRetry`, `acquireTrustLockSync`).
+  `lockSync`'s update timer cannot fire while Pi's synchronous section runs, so Pi never renews.
+  Release removes the lock without a check.
+
+## Model
+
+- **Processes.** LeanPi and Pi each write one entry once: LeanPi entry `lean`, Pi entry `pi`.
+  With `startExists`, the file starts with a third entry, `init`, that both must keep.
+- **Time.** One tick is one second; a lock is stale when its age exceeds 10 ticks. A process
+  must take its next step before the clock moves, except while idle or done. One process may
+  stall for at most `MaxPause` ticks in total.
+- **Attempts.** Each client tries `mkdir` at most `attempts` times (production: ten). Retries
+  take no time.
+- **Pi-side switch.** `piLockFirst` makes Pi's settings writer lock before it reads, as the trust
+  writer does. It is not LeanPi code; it shows that the failure needs Pi's order.
+
+## Properties
+
+- `data_kept`: once both writers have committed, both entries are in the file, and every
+  commit keeps `init`.
+- `lean_commit_owned`, `lean_release_own`: LeanPi commits only while the lock is its own, and
+  releases only its own lock.
+-/
+
+veil module ConfigLock
+
+set_option maxRecDepth 4000
+-- Model checking needs no verification conditions.
+set_option veil.deferVCGeneration true
+
+enum proc = {lean, pi}
+
+enum PC = {Idle, Check, Compute, Want, Stat1, Stat2, RmStale, Mkdir0, Probe, Record, Read, Write,
+  Release, RelStat, RelRm, Done, Failed}
+
+-- Run selection.
+immutable individual trustFile : Bool
+immutable individual startExists : Bool
+immutable individual piLockFirst : Bool
+immutable individual MaxPause : Nat
+immutable individual attempts : Nat
+immutable individual lockVariant : LeanPi.Lock.LockVariant
+-- Properties and canaries.
+immutable individual checkData : Bool
+immutable individual checkLock : Bool
+immutable individual canary : Nat
+
+function pc : proc → PC
+-- LeanPi's lock client; Pi's attempts.
+individual lk : LeanPi.Lock.LockClient
+individual piTries : Nat
+
+-- The lock directory.
+individual lockOn : Bool
+individual lockAge : Nat
+individual gen : Nat
+individual lockGen : Nat
+function myGen : proc → Nat
+-- The lock seen at a first stat is still there.
+relation obs : proc → Bool
+-- LeanPi's recorded lock time still matches the lock.
+individual leanRec : Bool
+
+-- The file and each writer's snapshot of it.
+individual fileExists : Bool
+individual hasInit : Bool
+individual hasLean : Bool
+individual hasPi : Bool
+relation snapInit : proc → Bool
+relation snapLean : proc → Bool
+relation snapPi : proc → Bool
+relation read : proc → Bool
+
+-- Stalls.
+individual stalled : Bool
+individual staller : proc
+individual stallUsed : Nat
+
+-- Ghost observations.
+relation committed : proc → Bool
+individual dataLost : Bool
+individual leanNotOwned : Bool
+individual leanReleasedOther : Bool
+individual tookOver : Bool
+individual piOverwrote : Bool
+
+#gen_state
+
+ghost relation instant (p : proc) := pc p ≠ Idle ∧ pc p ≠ Done ∧ pc p ≠ Failed
+
+after_init {
+  pc P := Idle
+  lk := LeanPi.Lock.LockClient.init
+  piTries := 0
+  lockOn := false
+  lockAge := 0
+  gen := 0
+  lockGen := 0
+  myGen P := 0
+  obs P := false
+  leanRec := false
+  fileExists := startExists
+  hasInit := startExists
+  hasLean := false
+  hasPi := false
+  snapInit P := false
+  snapLean P := false
+  snapPi P := false
+  read P := false
+  stalled := false
+  staller := lean
+  stallUsed := 0
+  committed P := false
+  dataLost := false
+  leanNotOwned := false
+  leanReleasedOther := false
+  tookOver := false
+  piOverwrote := false
+}
+
+procedure CreateLock (p : proc) {
+  gen := gen + 1
+  lockOn := true
+  lockGen := gen
+  lockAge := 0
+  myGen p := gen
+  obs P := false
+  leanRec := false
+}
+
+procedure RemoveLock {
+  lockOn := false
+  lockAge := 0
+  obs P := false
+  leanRec := false
+}
+
+procedure Snapshot (p : proc) {
+  snapInit p := hasInit
+  snapLean p := hasLean
+  snapPi p := hasPi
+  read p := true
+}
+
+/- Write the snapshot plus the writer's own entry, in place. -/
+procedure Commit (p : proc) {
+  if snapInit p = false ∧ hasInit then
+    dataLost := true
+  if p = lean then
+    if hasPi ∧ ¬ snapPi p then
+      dataLost := true
+    if ¬ (lockOn ∧ lockGen = myGen p) then
+      leanNotOwned := true
+  else
+    if hasLean ∧ ¬ snapLean p then
+      dataLost := true
+      piOverwrote := true
+  fileExists := true
+  hasInit := snapInit p
+  hasLean := snapLean p || decide (p = lean)
+  hasPi := snapPi p || decide (p = pi)
+  committed p := true
+}
+
+procedure Advance {
+  lockAge := if lockOn then min (lockAge + 1) 11 else 0
+}
+
+-- The clock moves while no process is in the middle of a step.
+action Tick {
+  require ∀ p, ¬ instant p
+  Advance
+}
+
+-- The clock moves while `p`, the run's only staller, is in the middle of a step.
+action StallTick (p : proc) {
+  require instant p
+  require ∀ q, q ≠ p → ¬ instant q
+  require ¬ stalled ∨ staller = p
+  require stallUsed < MaxPause
+  stalled := true
+  staller := p
+  stallUsed := stallUsed + 1
+  Advance
+}
+
+action Start (p : proc) {
+  require pc p = Idle
+  if p = lean then
+    let r := LockModel.configStep attempts lockVariant lk .begin
+    lk := r.1
+    if r.2 = LeanPi.Lock.LockEffect.mkdir then
+      pc p := Want
+  else
+    pc p := Check
+}
+
+/- Pi's settings writer locks first only if the file exists (`settings-manager.js:156-158`);
+its trust writer always locks first. -/
+action CheckFile (p : proc) {
+  require pc p = Check
+  if trustFile ∨ piLockFirst ∨ fileExists then
+    pc p := Want
+  else
+    pc p := Compute
+}
+
+/- Pi's settings writer computes its update from no file, before it locks
+(`settings-manager.js:159-160`). -/
+action ComputeAbsent (p : proc) {
+  require pc p = Compute
+  snapInit p := false
+  snapLean p := false
+  snapPi p := false
+  read p := true
+  pc p := Want
+}
+
+/- `mkdir` the lock directory. For Pi, `Mkdir0` is the retry with `stale: 0` after a removal. -/
+action Mkdir (p : proc) {
+  require pc p = Want ∨ pc p = Mkdir0
+  if p = lean then
+    let r := LockModel.configStep attempts lockVariant lk (.mkdirResult (!lockOn))
+    lk := r.1
+    if ¬ lockOn then
+      CreateLock p
+    if r.2 = LeanPi.Lock.LockEffect.record then
+      pc p := Record
+    else
+      pc p := Stat1
+  else
+    if lockOn then
+      if pc p = Mkdir0 then
+        piTries := piTries + 1
+        if piTries ≥ attempts then
+          pc p := Failed
+        else
+          pc p := Want
+      else
+        pc p := Stat1
+    else
+      CreateLock p
+      pc p := Probe
+}
+
+action Stat1 (p : proc) {
+  require pc p = Stat1
+  if lockOn then
+    obs p := true
+  if p = lean then
+    let r1 := LockModel.configStep attempts lockVariant lk (.statResult lockOn (lockAge * 1000))
+    let r2 := if r1.2 = LeanPi.Lock.LockEffect.wait then
+      LockModel.configStep attempts lockVariant r1.1 (.waited false) else r1
+    lk := r2.1
+    if r2.2 = LeanPi.Lock.LockEffect.stat2 then
+      pc p := Stat2
+    else
+      if r2.2 = LeanPi.Lock.LockEffect.gaveUp then
+        pc p := Failed
+      else
+        pc p := Want
+  else
+    if lockOn then
+      if lockAge > 10 then
+        pc p := RmStale
+      else
+        piTries := piTries + 1
+        if piTries ≥ attempts then
+          pc p := Failed
+        else
+          pc p := Want
+    else
+      pc p := Mkdir0
+}
+
+/- LeanPi's second stat of a stale lock. -/
+action Stat2 (p : proc) {
+  require pc p = Stat2
+  let r1 := LockModel.configStep attempts lockVariant lk (.stat2Result (lockOn && obs p))
+  let r2 := if r1.2 = LeanPi.Lock.LockEffect.wait then
+    LockModel.configStep attempts lockVariant r1.1 (.waited false) else r1
+  lk := r2.1
+  if r2.2 = LeanPi.Lock.LockEffect.removeStale then
+    pc p := RmStale
+  else
+    if r2.2 = LeanPi.Lock.LockEffect.gaveUp then
+      pc p := Failed
+    else
+      pc p := Want
+}
+
+action RmStale (p : proc) {
+  require pc p = RmStale
+  if lockOn then
+    tookOver := true
+    RemoveLock
+  if p = lean then
+    let r := LockModel.configStep attempts lockVariant lk .removed
+    lk := r.1
+    if r.2 = LeanPi.Lock.LockEffect.mkdir then
+      pc p := Want
+    else
+      pc p := Failed
+  else
+    pc p := Mkdir0
+}
+
+/- Pi's mtime probe after `mkdir`; a lock that vanished fails the attempt. -/
+action Probe (p : proc) {
+  require pc p = Probe
+  if lockOn then
+    lockAge := 0
+    if read p then
+      pc p := Write
+    else
+      pc p := Read
+  else
+    pc p := Failed
+}
+
+/- LeanPi records the lock's time (`withConfigLock`). -/
+action Record (p : proc) {
+  require pc p = Record
+  leanRec := lockOn
+  let r := LockModel.configStep attempts lockVariant lk .recorded
+  lk := r.1
+  if r.2 = LeanPi.Lock.LockEffect.runAction then
+    pc p := Read
+}
+
+action Read (p : proc) {
+  require pc p = Read
+  Snapshot p
+  pc p := Write
+}
+
+/- The in-place write; for LeanPi the locked action then ends and the release starts. -/
+action Write (p : proc) {
+  require pc p = Write
+  Commit p
+  if p = lean then
+    let r := LockModel.configStep attempts lockVariant lk .finish
+    lk := r.1
+    if r.2 = LeanPi.Lock.LockEffect.releaseStat then
+      pc p := RelStat
+  else
+    pc p := Release
+}
+
+/- Pi's release removes the lock without a check. -/
+action Release (p : proc) {
+  require pc p = Release
+  if lockOn then
+    RemoveLock
+  pc p := Done
+}
+
+/- LeanPi's release compares the lock's time first. -/
+action RelStat (p : proc) {
+  require pc p = RelStat
+  let r := LockModel.configStep attempts lockVariant lk (.releaseResult (lockOn && leanRec))
+  lk := r.1
+  if r.2 = LeanPi.Lock.LockEffect.releaseRemove then
+    pc p := RelRm
+  else
+    pc p := Done
+}
+
+action RelRm (p : proc) {
+  require pc p = RelRm
+  if lockOn then
+    if lockGen ≠ myGen p then
+      leanReleasedOther := true
+    RemoveLock
+  let r := LockModel.configStep attempts lockVariant lk .releaseRemoved
+  lk := r.1
+  if r.2 = LeanPi.Lock.LockEffect.done then
+    pc p := Done
+}
+
+safety [data_kept] checkData → ¬ dataLost
+safety [lean_commit_owned] checkLock → ¬ leanNotOwned
+safety [lean_release_own] checkLock → ¬ leanReleasedOther
+
+-- Reachability canaries: a run with `canary := n` must report a violation of canary n.
+invariant [canary_both_commit] canary = 1 → ¬ (committed lean ∧ committed pi)
+invariant [canary_takeover] canary = 2 → ¬ tookOver
+invariant [canary_pi_overwrites] canary = 3 → ¬ piOverwrote
+
+termination [quiet] (pc lean = Done ∨ pc lean = Failed ∨ pc lean = Idle) ∧
+  (pc pi = Done ∨ pc pi = Failed ∨ pc pi = Idle)
+
+#gen_spec
+
+-- Runs.
+
+-- K2: settings.json present, no stall: both updates survive.
+-- ledger: K2 verdict
+/-- info: ✅ No violation (explored 102 states) -/
+#guard_msgs in
+#model_check interpreted {}
+  { trustFile := false, startExists := true, piLockFirst := false,
+    MaxPause := 0, attempts := 2, lockVariant := LeanPi.Lock.LockVariant.real,
+    checkData := true, checkLock := true, canary := 0 }
+
+-- K2 canary: both writers commit.
+-- ledger: K2 canary
+/-- error: ❌ Violation: safety_failure (violates: canary_both_commit) -/
+#guard_msgs (substring := true) in
+#model_check interpreted {}
+  { trustFile := false, startExists := true, piLockFirst := false,
+    MaxPause := 0, attempts := 2, lockVariant := LeanPi.Lock.LockVariant.real,
+    checkData := false, checkLock := false, canary := 1 }
+
+-- K2 mutant: LeanPi goes ahead past a held lock.
+-- ledger: K2 mutant
+/-- error: ❌ Violation: safety_failure (violates: data_kept) -/
+#guard_msgs (substring := true) in
+#model_check interpreted {}
+  { trustFile := false, startExists := true, piLockFirst := false,
+    MaxPause := 0, attempts := 2, lockVariant := { ignoreHeldLock := true },
+    checkData := true, checkLock := false, canary := 0 }
+
+-- K3: settings.json absent, no stall: Pi computes its first write before it locks, and loses LeanPi's update.
+-- ledger: K3 failing
+-- ledger: K6 failing
+/-- error: ❌ Violation: safety_failure (violates: data_kept) -/
+#guard_msgs (substring := true) in
+#model_check interpreted {}
+  { trustFile := false, startExists := false, piLockFirst := false,
+    MaxPause := 0, attempts := 2, lockVariant := LeanPi.Lock.LockVariant.real,
+    checkData := true, checkLock := false, canary := 0 }
+
+-- K3 with Pi locking first: both updates survive.
+-- ledger: K3 passing
+-- ledger: K6 passing
+/-- info: ✅ No violation (explored 102 states) -/
+#guard_msgs in
+#model_check interpreted {}
+  { trustFile := false, startExists := false, piLockFirst := true,
+    MaxPause := 0, attempts := 2, lockVariant := LeanPi.Lock.LockVariant.real,
+    checkData := true, checkLock := true, canary := 0 }
+
+-- K3 canary: both writers commit.
+-- ledger: K3 canary
+/-- error: ❌ Violation: safety_failure (violates: canary_both_commit) -/
+#guard_msgs (substring := true) in
+#model_check interpreted {}
+  { trustFile := false, startExists := false, piLockFirst := false,
+    MaxPause := 0, attempts := 2, lockVariant := LeanPi.Lock.LockVariant.real,
+    checkData := false, checkLock := false, canary := 1 }
+
+-- K3 mutant: with Pi locking first, LeanPi goes ahead past a held lock.
+-- ledger: K3 mutant
+-- ledger: K6 mutant
+/-- error: ❌ Violation: safety_failure (violates: data_kept) -/
+#guard_msgs (substring := true) in
+#model_check interpreted {}
+  { trustFile := false, startExists := false, piLockFirst := true,
+    MaxPause := 0, attempts := 2, lockVariant := { ignoreHeldLock := true },
+    checkData := true, checkLock := false, canary := 0 }
+
+-- K6 canary: Pi writes over an entry that LeanPi committed after Pi computed.
+-- ledger: K6 canary
+/-- error: ❌ Violation: safety_failure (violates: canary_pi_overwrites) -/
+#guard_msgs (substring := true) in
+#model_check interpreted {}
+  { trustFile := false, startExists := false, piLockFirst := false,
+    MaxPause := 0, attempts := 2, lockVariant := LeanPi.Lock.LockVariant.real,
+    checkData := false, checkLock := false, canary := 3 }
+
+-- K4: trust.json present, no stall: both decisions survive.
+-- ledger: K4 verdict
+/-- info: ✅ No violation (explored 102 states) -/
+#guard_msgs in
+#model_check interpreted {}
+  { trustFile := true, startExists := true, piLockFirst := false,
+    MaxPause := 0, attempts := 2, lockVariant := LeanPi.Lock.LockVariant.real,
+    checkData := true, checkLock := true, canary := 0 }
+
+-- K4 canary: both writers commit.
+-- ledger: K4 canary
+/-- error: ❌ Violation: safety_failure (violates: canary_both_commit) -/
+#guard_msgs (substring := true) in
+#model_check interpreted {}
+  { trustFile := true, startExists := true, piLockFirst := false,
+    MaxPause := 0, attempts := 2, lockVariant := LeanPi.Lock.LockVariant.real,
+    checkData := false, checkLock := false, canary := 1 }
+
+-- K4 mutant: LeanPi goes ahead past a held lock.
+-- ledger: K4 mutant
+/-- error: ❌ Violation: safety_failure (violates: data_kept) -/
+#guard_msgs (substring := true) in
+#model_check interpreted {}
+  { trustFile := true, startExists := true, piLockFirst := false,
+    MaxPause := 0, attempts := 2, lockVariant := { ignoreHeldLock := true },
+    checkData := true, checkLock := false, canary := 0 }
+
+-- K5: trust.json absent, no stall: both decisions survive.
+-- ledger: K5 verdict
+/-- info: ✅ No violation (explored 102 states) -/
+#guard_msgs in
+#model_check interpreted {}
+  { trustFile := true, startExists := false, piLockFirst := false,
+    MaxPause := 0, attempts := 2, lockVariant := LeanPi.Lock.LockVariant.real,
+    checkData := true, checkLock := true, canary := 0 }
+
+-- K5 canary: both writers commit.
+-- ledger: K5 canary
+/-- error: ❌ Violation: safety_failure (violates: canary_both_commit) -/
+#guard_msgs (substring := true) in
+#model_check interpreted {}
+  { trustFile := true, startExists := false, piLockFirst := false,
+    MaxPause := 0, attempts := 2, lockVariant := LeanPi.Lock.LockVariant.real,
+    checkData := false, checkLock := false, canary := 1 }
+
+-- K5 mutant: LeanPi goes ahead past a held lock.
+-- ledger: K5 mutant
+/-- error: ❌ Violation: safety_failure (violates: data_kept) -/
+#guard_msgs (substring := true) in
+#model_check interpreted {}
+  { trustFile := true, startExists := false, piLockFirst := false,
+    MaxPause := 0, attempts := 2, lockVariant := { ignoreHeldLock := true },
+    checkData := true, checkLock := false, canary := 0 }
+
+-- K7, settings present: one process late by 10 s in total: every property holds.
+-- ledger: K7 verdict
+/-- info: ✅ No violation (explored 6217 states) -/
+#guard_msgs in
+#model_check interpreted {}
+  { trustFile := false, startExists := true, piLockFirst := false,
+    MaxPause := 10, attempts := 2, lockVariant := LeanPi.Lock.LockVariant.real,
+    checkData := true, checkLock := true, canary := 0 }
+
+-- K7, settings present: late by 11 s: LeanPi's lock properties fail.
+/-- error: ❌ Violation: safety_failure (violates: lean_commit_owned) -/
+#guard_msgs (substring := true) in
+#model_check interpreted {}
+  { trustFile := false, startExists := true, piLockFirst := false,
+    MaxPause := 11, attempts := 2, lockVariant := LeanPi.Lock.LockVariant.real,
+    checkData := false, checkLock := true, canary := 0 }
+
+-- K7, settings present: late by 11 s: the data property fails.
+/-- error: ❌ Violation: safety_failure (violates: data_kept) -/
+#guard_msgs (substring := true) in
+#model_check interpreted {}
+  { trustFile := false, startExists := true, piLockFirst := false,
+    MaxPause := 11, attempts := 2, lockVariant := LeanPi.Lock.LockVariant.real,
+    checkData := true, checkLock := false, canary := 0 }
+
+-- K7, trust present: one process late by 10 s in total: every property holds.
+-- ledger: K7 verdict
+/-- info: ✅ No violation (explored 6217 states) -/
+#guard_msgs in
+#model_check interpreted {}
+  { trustFile := true, startExists := true, piLockFirst := false,
+    MaxPause := 10, attempts := 2, lockVariant := LeanPi.Lock.LockVariant.real,
+    checkData := true, checkLock := true, canary := 0 }
+
+-- K7, trust present: late by 11 s: LeanPi's lock properties fail.
+/-- error: ❌ Violation: safety_failure (violates: lean_commit_owned) -/
+#guard_msgs (substring := true) in
+#model_check interpreted {}
+  { trustFile := true, startExists := true, piLockFirst := false,
+    MaxPause := 11, attempts := 2, lockVariant := LeanPi.Lock.LockVariant.real,
+    checkData := false, checkLock := true, canary := 0 }
+
+-- K7, trust present: late by 11 s: the data property fails.
+/-- error: ❌ Violation: safety_failure (violates: data_kept) -/
+#guard_msgs (substring := true) in
+#model_check interpreted {}
+  { trustFile := true, startExists := true, piLockFirst := false,
+    MaxPause := 11, attempts := 2, lockVariant := LeanPi.Lock.LockVariant.real,
+    checkData := true, checkLock := false, canary := 0 }
+
+-- K7, trust absent: one process late by 10 s in total: every property holds.
+-- ledger: K7 verdict
+/-- info: ✅ No violation (explored 6217 states) -/
+#guard_msgs in
+#model_check interpreted {}
+  { trustFile := true, startExists := false, piLockFirst := false,
+    MaxPause := 10, attempts := 2, lockVariant := LeanPi.Lock.LockVariant.real,
+    checkData := true, checkLock := true, canary := 0 }
+
+-- K7, trust absent: late by 11 s: LeanPi's lock properties fail.
+/-- error: ❌ Violation: safety_failure (violates: lean_commit_owned) -/
+#guard_msgs (substring := true) in
+#model_check interpreted {}
+  { trustFile := true, startExists := false, piLockFirst := false,
+    MaxPause := 11, attempts := 2, lockVariant := LeanPi.Lock.LockVariant.real,
+    checkData := false, checkLock := true, canary := 0 }
+
+-- K7, trust absent: late by 11 s: the data property fails.
+/-- error: ❌ Violation: safety_failure (violates: data_kept) -/
+#guard_msgs (substring := true) in
+#model_check interpreted {}
+  { trustFile := true, startExists := false, piLockFirst := false,
+    MaxPause := 11, attempts := 2, lockVariant := LeanPi.Lock.LockVariant.real,
+    checkData := true, checkLock := false, canary := 0 }
+
+-- K7 canary: a stall of 11 s lets the other process take over a stale lock.
+-- ledger: K7 canary
+/-- error: ❌ Violation: safety_failure (violates: canary_takeover) -/
+#guard_msgs (substring := true) in
+#model_check interpreted {}
+  { trustFile := false, startExists := true, piLockFirst := false,
+    MaxPause := 11, attempts := 2, lockVariant := LeanPi.Lock.LockVariant.real,
+    checkData := false, checkLock := false, canary := 2 }
+
+-- K7 mutant: LeanPi goes ahead past a held lock, at 10 s.
+-- ledger: K7 mutant
+/-- error: ❌ Violation: safety_failure (violates: data_kept) -/
+#guard_msgs (substring := true) in
+#model_check interpreted {}
+  { trustFile := false, startExists := true, piLockFirst := false,
+    MaxPause := 10, attempts := 2, lockVariant := { ignoreHeldLock := true },
+    checkData := true, checkLock := false, canary := 0 }
+
+
+end ConfigLock

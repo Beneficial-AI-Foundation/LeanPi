@@ -1,6 +1,5 @@
-module
-
-public import Veil
+import Veil
+import LeanPiSpec.LockModel
 
 /-!
 # Stall thresholds for the auth.json lock model
@@ -45,10 +44,8 @@ immutable individual withWriter : Bool
 immutable individual withRefresher : Bool
 immutable individual withLean : Bool
 immutable individual MaxPause : Nat
--- LeanPi mutations, for the teeth runs.
-immutable individual leanVerify : Bool
-immutable individual leanPreRenew : Bool
-immutable individual leanTouch : Bool
+-- The variant of LeanPi's lock client: production, or a mutant for the teeth runs.
+immutable individual lockVariant : LeanPi.Lock.LockVariant
 -- Invariant groups and reachability canaries.
 immutable individual checkPi : Bool
 immutable individual checkLeanLock : Bool
@@ -58,6 +55,8 @@ immutable individual canary : Nat
 
 function pc : proc → PC
 function tpc : proc → TPC
+-- LeanPi's lock client (`LeanPi.Lock`); `lockStep` decides LeanPi's next `pc`.
+individual lk : LeanPi.Lock.LockClient
 
 -- The lock directory.
 individual lockOn : Bool
@@ -120,6 +119,7 @@ ghost relation overdue (p : proc) :=
 after_init {
   pc P := Idle
   tpc P := TOff
+  lk := LeanPi.Lock.LockClient.init
   lockOn := false
   lockAge := 0
   lockProbe := false
@@ -217,61 +217,87 @@ action StallTick (p : proc) {
 action Start (p : proc) {
   require pc p = Idle
   require active p
-  pc p := Want
+  if p = leanPi then
+    let r := LockModel.authStep lockVariant lk .begin
+    lk := r.1
+    if r.2 = LeanPi.Lock.LockEffect.mkdir then
+      pc p := Want
+  else
+    pc p := Want
 }
 
-/- mkdir the lock directory (`lockfile.js:29`, `Auth.lean:430`). `Mkdir0` is Pi's retry with
+/- mkdir the lock directory (`lockfile.js:29`; LeanPi: `acquire`, kernel phase `mkdir`). `Mkdir0` is Pi's retry with
 `stale: 0` after it removed a stale lock or found it gone (`lockfile.js:61,78`). -/
 action Mkdir (p : proc) {
   require pc p = Want ∨ pc p = Mkdir0
-  if lockOn then
-    if pc p = Mkdir0 then
-      pc p := Want
+  if p = leanPi then
+    let r := LockModel.authStep lockVariant lk (.mkdirResult (!lockOn))
+    lk := r.1
+    if ¬ lockOn then
+      gen := gen + 1
+      lockOn := true
+      lockGen := gen
+      myGen p := gen
+      NewMtime
+    if r.2 = LeanPi.Lock.LockEffect.record then
+      pc p := Record
     else
       pc p := Stat1
   else
-    gen := gen + 1
-    lockOn := true
-    lockGen := gen
-    myGen p := gen
-    NewMtime
-    if p = leanPi then
-      pc p := Record
+    if lockOn then
+      if pc p = Mkdir0 then
+        pc p := Want
+      else
+        pc p := Stat1
     else
+      gen := gen + 1
+      lockOn := true
+      lockGen := gen
+      myGen p := gen
+      NewMtime
       pc p := Probe
 }
 
-/- The stat after EEXIST (`lockfile.js:56-69`, `Auth.lean:435-437`). -/
+/- The stat after EEXIST (`lockfile.js:56-69`; LeanPi: `acquire`, kernel phase `stat`, which
+retries at once unless the lock is stale). -/
 action Stat1 (p : proc) {
   require pc p = Stat1
   if lockOn then
     obs p := true
     obsGen p := lockGen
     obsStale p := decide (lockAge > (if p = piSync then 10 else 30))
-    if p = leanPi then
+  if p = leanPi then
+    let r1 := LockModel.authStep lockVariant lk (.statResult lockOn (lockAge * 1000))
+    let r2 := if r1.2 = LeanPi.Lock.LockEffect.wait then LockModel.authStep lockVariant r1.1 (.waited false) else r1
+    lk := r2.1
+    if r2.2 = LeanPi.Lock.LockEffect.stat2 then
       pc p := Stat2
     else
+      pc p := Want
+  else
+    if lockOn then
       if obsStale p then
         pc p := RmStale
       else
         pc p := Want
-  else
-    if p = leanPi then
-      pc p := Want
     else
       pc p := Mkdir0
 }
 
-/- LeanPi's second stat: the mtime must still equal the first stat's (`Auth.lean:437`). -/
+/- LeanPi's second stat of a stale lock: the mtime must still equal the first stat's (kernel phase
+`stat2`). -/
 action Stat2 (p : proc) {
   require pc p = Stat2
-  if obsStale p ∧ lockOn ∧ obs p then
+  let r1 := LockModel.authStep lockVariant lk (.stat2Result (lockOn && obs p))
+  let r2 := if r1.2 = LeanPi.Lock.LockEffect.wait then LockModel.authStep lockVariant r1.1 (.waited false) else r1
+  lk := r2.1
+  if r2.2 = LeanPi.Lock.LockEffect.removeStale then
     pc p := RmStale
   else
     pc p := Want
 }
 
-/- Remove a lock judged stale (`lockfile.js:73,90`, `Auth.lean:438`). -/
+/- Remove a lock judged stale (`lockfile.js:73,90`; LeanPi: kernel phase `removeStale`). -/
 action RmStale (p : proc) {
   require pc p = RmStale
   if lockOn then
@@ -281,7 +307,10 @@ action RmStale (p : proc) {
       syncTookOver := true
     RemoveLock
   if p = leanPi then
-    pc p := Want
+    let r := LockModel.authStep lockVariant lk .removed
+    lk := r.1
+    if r.2 = LeanPi.Lock.LockEffect.mkdir then
+      pc p := Want
   else
     pc p := Mkdir0
 }
@@ -317,27 +346,36 @@ action ProbeFail (p : proc) {
   pc p := Done
 }
 
-/- LeanPi records the lock's mtime, then samples the clock in StartClock (`Auth.lean:452-453`). -/
+/- LeanPi records the lock's mtime, then samples the clock in StartClock (`withLock`; kernel
+phases `record` and `startClock`). -/
 action Record (p : proc) {
   require pc p = Record
   recMatch p := lockOn
   recTick p := lockOn && lockProbe
-  pc p := StartClock
+  let r := LockModel.authStep lockVariant lk .recorded
+  lk := r.1
+  if r.2 = LeanPi.Lock.LockEffect.startClock then
+    pc p := StartClock
 }
 
 action StartClock (p : proc) {
   require pc p = StartClock
   sinceSample p := 0
-  pc p := Verify0
+  let r := LockModel.authStep lockVariant lk .clockStarted
+  lk := r.1
+  if r.2 = LeanPi.Lock.LockEffect.verify then
+    pc p := Verify0
 }
 
-/- LeanPi's first `renew`, before the action (`Auth.lean:467`). -/
+/- LeanPi's first renew, before the action (`withLock`; kernel phase `verify`). -/
 action Verify0 (p : proc) {
   require pc p = Verify0
-  if leanVerify ∧ ¬ (lockOn ∧ recMatch p) then
-    pc p := RelStat
-  else
+  let r := LockModel.authStep lockVariant lk (.verifyResult (lockOn && recMatch p))
+  lk := r.1
+  if r.2 = LeanPi.Lock.LockEffect.sample then
     pc p := Sample0
+  else
+    pc p := RelStat
 }
 
 /- Pi's compromised check before the read (`auth-storage.js:141`). -/
@@ -364,7 +402,10 @@ action Read (p : proc) {
         pc p := Send
       else
         if p = leanPi then
-          pc p := RelStat
+          let r := LockModel.authStep lockVariant lk .finish
+          lk := r.1
+          if r.2 = LeanPi.Lock.LockEffect.releaseStat then
+            pc p := RelStat
         else
           pc p := Release
 }
@@ -396,79 +437,107 @@ action Respond (p : proc) {
 action Abort (p : proc) {
   require pc p = Http
   if p = leanPi then
-    pc p := RelStat
+    let r := LockModel.authStep lockVariant lk .finish
+    lk := r.1
+    if r.2 = LeanPi.Lock.LockEffect.releaseStat then
+      pc p := RelStat
   else
     pc p := Release
 }
 
-/- LeanPi's `renew` on an HTTP poll (`OAuth.lean:135`): verify, then touch if 2 s have passed. -/
+/- LeanPi's `renew` on an HTTP poll (`requestTokens` in `OAuth.lean`): verify, then touch if 2 s
+have passed. -/
 action Poll (p : proc) {
   require pc p = Http
   require p = leanPi
-  if leanVerify ∧ ¬ (lockOn ∧ recMatch p) then
-    pc p := RelStat
-  else
+  let r1 := LockModel.authStep lockVariant lk .renew
+  let r2 := if r1.2 = LeanPi.Lock.LockEffect.verify then LockModel.authStep lockVariant r1.1 (.verifyResult (lockOn && recMatch p)) else r1
+  lk := r2.1
+  if r2.2 = LeanPi.Lock.LockEffect.sample then
     pc p := HSample
+  else
+    pc p := RelStat
 }
 
 /- All three renewals sample `now` after verifying. On the touch branch, no renewal can read
 `lastRenewed` again before this one returns, so count from the sample immediately. Ticks during
-Touch and RecordTouch count towards the next renewal (`Auth.lean:460-464`). -/
+Touch and RecordTouch count towards the next renewal (kernel phase `sample`). -/
 action Sample (p : proc) {
   require pc p = Sample0 ∨ pc p = HSample ∨ pc p = PSample
-  if leanTouch ∧ sinceSample p ≥ 2 then
+  let r := LockModel.authStep lockVariant lk (.sampleResult (sinceSample p * 1000))
+  lk := r.1
+  if r.2 = LeanPi.Lock.LockEffect.touch then
     sinceSample p := 0
     pc p := if pc p = Sample0 then Touch0 else if pc p = HSample then HTouch else PTouch
   else
-    if pc p = HSample then
-      polled p := true
-      pc p := Http
+    if r.2 = LeanPi.Lock.LockEffect.commit then
+      pc p := Rename
     else
-      pc p := if pc p = Sample0 then PC_EnumClass.Read else Rename
+      if pc p = HSample then
+        polled p := true
+        pc p := Http
+      else
+        pc p := PC_EnumClass.Read
 }
 
-/- `touch -cm` changes whatever directory is at the lock path (`Auth.lean:462`). -/
+/- `touch -cm` changes whatever directory is at the lock path (kernel phase `touch`). -/
 action Touch (p : proc) {
   require pc p = Touch0 ∨ pc p = HTouch ∨ pc p = PTouch
   if lockOn then
     NewMtime
-  pc p := if pc p = Touch0 then Rec0 else if pc p = HTouch then HRec else PRec
+  let r := LockModel.authStep lockVariant lk .touched
+  lk := r.1
+  if r.2 = LeanPi.Lock.LockEffect.recordTouch then
+    pc p := if pc p = Touch0 then Rec0 else if pc p = HTouch then HRec else PRec
 }
 
-/- LeanPi records the mtime after `touch`, with no compare (`Auth.lean:463`). -/
+/- LeanPi records the mtime after `touch`, with no compare (kernel phase `recordTouch`). -/
 action RecordTouch (p : proc) {
   require pc p = Rec0 ∨ pc p = HRec ∨ pc p = PRec
   recMatch p := lockOn
   recTick p := lockOn && lockProbe
-  if pc p = HRec then
-    polled p := true
-    pc p := Http
+  let r := LockModel.authStep lockVariant lk .touchRecorded
+  lk := r.1
+  if r.2 = LeanPi.Lock.LockEffect.commit then
+    pc p := Rename
   else
-    pc p := if pc p = Rec0 then PC_EnumClass.Read else Rename
+    if pc p = HRec then
+      polled p := true
+      pc p := Http
+    else
+      pc p := PC_EnumClass.Read
 }
 
-/- LeanPi stages the new file (`Auth.lean:571-588`); the model takes its byte check to pass. -/
+/- LeanPi stages the new file and asks to commit (`writeEntries`); the model takes its byte check
+to pass. -/
 action Stage (p : proc) {
   require pc p = Stage
-  if leanPreRenew then
+  let r := LockModel.authStep lockVariant lk .commitRequested
+  lk := r.1
+  if r.2 = LeanPi.Lock.LockEffect.verify then
     pc p := PreVerify
   else
     pc p := Rename
 }
 
-/- LeanPi's `renew` before `rename` (`Auth.lean:590`). -/
+/- LeanPi's renew before `rename` (the `commit` gate; kernel phase `verify` before `commit`). -/
 action PreVerify (p : proc) {
   require pc p = PreVerify
-  if leanVerify ∧ ¬ (lockOn ∧ recMatch p) then
-    pc p := RelStat
-  else
+  let r := LockModel.authStep lockVariant lk (.verifyResult (lockOn && recMatch p))
+  lk := r.1
+  if r.2 = LeanPi.Lock.LockEffect.sample then
     pc p := PSample
+  else
+    pc p := RelStat
 }
 
 action Rename (p : proc) {
   require pc p = Rename
   Commit p
-  pc p := RelStat
+  let r := LockModel.authStep lockVariant lk .finish
+  lk := r.1
+  if r.2 = LeanPi.Lock.LockEffect.releaseStat then
+    pc p := RelStat
 }
 
 /- Pi's compromised check after the refresh (`auth-storage.js:145`). -/
@@ -501,10 +570,12 @@ action Release (p : proc) {
   pc p := Done
 }
 
-/- LeanPi's release compares the mtime first (`Auth.lean:471`). -/
+/- LeanPi's release compares the mtime first (`withLock`; kernel phase `releaseStat`). -/
 action RelStat (p : proc) {
   require pc p = RelStat
-  if lockOn ∧ recMatch p then
+  let r := LockModel.authStep lockVariant lk (.releaseResult (lockOn && recMatch p))
+  lk := r.1
+  if r.2 = LeanPi.Lock.LockEffect.releaseRemove then
     pc p := RelRm
   else
     pc p := Done
@@ -516,7 +587,10 @@ action RelRm (p : proc) {
     if lockGen ≠ myGen p then
       bad p ReleaseOwn := true
     RemoveLock
-  pc p := Done
+  let r := LockModel.authStep lockVariant lk .releaseRemoved
+  lk := r.1
+  if r.2 = LeanPi.Lock.LockEffect.done then
+    pc p := Done
 }
 
 /- Pi's update timer: stat, then compare with the recorded mtime (`lockfile.js:114-138`). -/
@@ -582,8 +656,7 @@ termination false
 #guard_msgs in
 #model_check interpreted {}
   { withWriter := true, withRefresher := false, withLean := true,
-    MaxPause := 8, leanVerify := true, leanPreRenew := true,
-    leanTouch := true, checkPi := true, checkLeanLock := true,
+    MaxPause := 8, lockVariant := LeanPi.Lock.LockVariant.real, checkPi := true, checkLeanLock := true,
     checkLeanFresh := true, checkLeanData := true, canary := 0 }
 
 -- 9 s: LeanPi's lock invariants fail.
@@ -591,8 +664,7 @@ termination false
 #guard_msgs (substring := true) in
 #model_check interpreted {}
   { withWriter := true, withRefresher := false, withLean := true,
-    MaxPause := 9, leanVerify := true, leanPreRenew := true,
-    leanTouch := true, checkPi := false, checkLeanLock := true,
+    MaxPause := 9, lockVariant := LeanPi.Lock.LockVariant.real, checkPi := false, checkLeanLock := true,
     checkLeanFresh := false, checkLeanData := false, canary := 0 }
 
 -- 9 s: LeanPi's data invariants fail.
@@ -600,8 +672,7 @@ termination false
 #guard_msgs (substring := true) in
 #model_check interpreted {}
   { withWriter := true, withRefresher := false, withLean := true,
-    MaxPause := 9, leanVerify := true, leanPreRenew := true,
-    leanTouch := true, checkPi := false, checkLeanLock := false,
+    MaxPause := 9, lockVariant := LeanPi.Lock.LockVariant.real, checkPi := false, checkLeanLock := false,
     checkLeanFresh := false, checkLeanData := true, canary := 0 }
 
 -- 9 s: freshness still holds; LeanPi loses the lock in the tick it commits.
@@ -609,8 +680,7 @@ termination false
 #guard_msgs in
 #model_check interpreted {}
   { withWriter := true, withRefresher := false, withLean := true,
-    MaxPause := 9, leanVerify := true, leanPreRenew := true,
-    leanTouch := true, checkPi := false, checkLeanLock := false,
+    MaxPause := 9, lockVariant := LeanPi.Lock.LockVariant.real, checkPi := false, checkLeanLock := false,
     checkLeanFresh := true, checkLeanData := false, canary := 0 }
 
 -- 10 s: freshness fails.
@@ -618,8 +688,7 @@ termination false
 #guard_msgs (substring := true) in
 #model_check interpreted {}
   { withWriter := true, withRefresher := false, withLean := true,
-    MaxPause := 10, leanVerify := true, leanPreRenew := true,
-    leanTouch := true, checkPi := false, checkLeanLock := false,
+    MaxPause := 10, lockVariant := LeanPi.Lock.LockVariant.real, checkPi := false, checkLeanLock := false,
     checkLeanFresh := true, checkLeanData := false, canary := 0 }
 
 end AuthLockThreshold

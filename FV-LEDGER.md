@@ -50,13 +50,13 @@ The kernel-state pattern check is syntactic. It does not expand type aliases.
 | T2 | B | Pairing: in provider-visible history, every result answers an open call of the latest assistant message, and every call of a finished assistant message has exactly one result before the next other message; held system messages follow the results, and nothing but results and unfinished assistant messages is dropped | theorem: `Transcript.closePending_paired`, `Transcript.closePending_kept` | Over any history whose finished assistant messages have distinct call ids (D21). A result that answers no open call is dropped, unlike Pi (D20) | trace: a system message between a call and its result, a missing result, an unmatched result and an aborted reply | `keepUnmatched` | production function | D21 |
 | T3 | B | A successful `Session.insert` keeps entry ids unique and non-empty, every parent before its children, and each id mapped to its entry, from a well-formed state | theorem: `Session.insert_wellFormed`, `Session.activeEntries_fuel` | Every session is built by `insert` from an empty one (`parse`, `load`, `fork`, `append`). Exact lookups and earlier parents bound the traversal: extra fuel gives the same branch; it agrees with the earlier `while` loop on the session fixture from every leaf (D22) | trace: a child of a present parent is accepted; an unknown parent and a repeated id are refused | `checkParent` | production function | `Json` parsing of the `id`, `parentId`, `type` and `timestamp` fields |
 | T4 | B | Projection keeps the eligible active-branch suffix from `firstKeptEntryId`, in order, subject to context edits | theorem: `Session.projectEntries_split`, `Session.visibleEntries_split`, `Session.projectEntries_noAnchor` | When the anchor names an earlier entry on the active branch: the compaction, then the eligible entries from `firstKeptEntryId` up to it, then every later entry; `visibleEntries` drops the entries that a context edit among them removes. A self, missing or off-branch anchor keeps only the compaction and later entries before edits | trace: a self anchor and a kept range with an earlier compaction, a system message, a record appended during summarization, and a context edit | `keepIneligible` | production function | the conversion of each visible entry to a message (`projected`'s loop) |
-| K1 | C | One lock client (acquire, renew, release) for auth.json, settings.json and trust.json; the auth.json lock runs hold with LeanPi's actions calling it | checker | planned | planned | `skipOwnershipCheck` | kernel and model | planned |
-| K2 | C | Disjoint successful updates of settings.json by Pi and LeanPi both survive, file present at the start | checker | planned | planned | `skipOwnershipCheck` | kernel and model | planned |
-| K3 | C | Disjoint successful updates of settings.json by Pi and LeanPi both survive, file absent at the start | checker | planned | planned | `skipOwnershipCheck` | kernel and model | planned |
-| K4 | C | An unrelated trust.json write keeps a recorded distrust, file present at the start | checker | planned | planned | `skipOwnershipCheck` | kernel and model | planned |
-| K5 | C | An unrelated trust.json write keeps a recorded distrust, file absent at the start | checker | planned | planned | `skipOwnershipCheck` | kernel and model | planned |
-| K6 | C | Pi's first settings write, computed before it takes the lock, at zero stall | checker | planned | planned | `skipOwnershipCheck` | kernel and model | planned |
-| K7 | C | Stall thresholds of the settings and trust locks | checker | planned | planned | `skipOwnershipCheck` | kernel and model | planned |
+| K1 | C | One lock client for auth.json, settings.json and trust.json (`Lock.lockStep`, configured by `LockConfig.auth` and `LockConfig.config`); with LeanPi's process calling it, the auth.json lock runs keep their verdicts | checker: `LeanPiSpec/AuthLock.lean` runs 2 and 3 | Instance: one locked operation per process; run 2 has LeanPi, Pi's startup reader and Pi's writer (100096 states), run 3 LeanPi and Pi's refresher (774782 states); no state constraints, no stall. 63-bit state fingerprints, collision bound in D13. Every other run keeps its verdict; the counts changed because LeanPi no longer takes a second stat of a lock that was not stale (D24). Thresholds in `LeanPiSpecSlow/AuthLockThreshold.lean` (D24) | model: LeanPi commits | `skipOwnershipCheck` | kernel and model | Pi's lock code (`auth-storage.js`, `proper-lockfile`), cited by line; the shell spans of `Auth.lean` and `OAuth.lean`, pinned by checksum |
+| K2 | C | Disjoint successful updates of settings.json by Pi and LeanPi both survive, file present at the start | checker: `LeanPiSpec/ConfigLock.lean` | Instance: one write each by LeanPi and Pi, two `mkdir` attempts each (D25), no stall; no state constraints; 102 states. 63-bit state fingerprints, collision bound in D13 | model: both writers commit | `ignoreHeldLock` | kernel and model | Pi's settings writer and `lockSync` (D26), cited by line; `Settings.lean`'s shell spans |
+| K3 | C | Disjoint successful updates of settings.json by Pi and LeanPi both survive, file absent at the start | failing: Pi computes its first write before it locks, and loses LeanPi's update with no stall | D23. Passing variant: Pi locking first (`piLockFirst`, a switch of the Pi model, not LeanPi code): 102 states | model: both writers commit | `ignoreHeldLock` | kernel and model | as K2 |
+| K4 | C | An unrelated trust.json write keeps a recorded decision: Pi's and LeanPi's decisions and the one already in the file all survive, file present at the start | checker: `LeanPiSpec/ConfigLock.lean` | Instance: one write each, two `mkdir` attempts each (D25), no stall; no state constraints; 102 states. 63-bit state fingerprints, collision bound in D13 | model: both writers commit | `ignoreHeldLock` | kernel and model | Pi's trust writer and `lockSync` (D26), cited by line; `Settings.lean`'s shell spans |
+| K5 | C | An unrelated trust.json write keeps a recorded decision, file absent at the start | checker: `LeanPiSpec/ConfigLock.lean` | Instance: as K4, with no file at the start; no state constraints; 102 states. 63-bit state fingerprints, collision bound in D13 | model: both writers commit | `ignoreHeldLock` | kernel and model | as K4 |
+| K6 | C | Pi's first settings write, computed before it takes the lock, at zero stall | failing: confirmed; LeanPi's entry is lost | D23. Model trace: LeanPi locks; Pi finds no file; LeanPi reads, writes and releases; Pi computes from no file, locks and writes. Passing variant: `piLockFirst` | model: Pi writes over an entry LeanPi committed after Pi computed | `ignoreHeldLock` | kernel and model | as K2 |
+| K7 | C | Stall thresholds of the settings.json and trust.json locks | checker: `LeanPiSpec/ConfigLock.lean` | Instance: settings present, trust present and trust absent, one process late by at most 10 or 11 s in total; no state constraints. At 10 s every property holds (6217 states each); at 11 s the other process takes over the stale lock, and LeanPi's ownership and the data property fail. 63-bit state fingerprints, collision bound in D13 | model: a stall of 11 s lets the other process take over | `ignoreHeldLock` | kernel and model | as K2; the 1 s tick |
 
 ## Lock-free flags
 
@@ -68,3 +68,41 @@ These flags stay outside the kernels (D11). Each write to one of them is its own
 | `Runtime.cancelled` | reader: abort and `compact` set it, a prompt's start and `compact` clear it; prompt task: clears it when the end of a run continues |
 | `Runtime.retrying` | prompt task: sets it for a retry wait and clears it after |
 | `Runtime.retryAborted` | reader: abort and `abort_retry` set it; prompt task: clears it before a retry wait |
+
+## Final audit
+
+### Results by stage
+
+- **A (run lifecycle).** Eight properties hold as theorems on production (L1–L5, L7, L8) or as a
+  checker result (L9). L6, "continuations belong to their run", stays failing, as Pi has it.
+  Five races were confirmed and fixed (R1, R2, R4, R7, R8), one is kept (R3) and one refuted (R6).
+- **B (transcript and session tree).** Four properties hold as theorems (T2–T4) or as a fix with
+  a theorem behind it (T1). The race about appends during `compact` is refuted (R5).
+- **C (locks).** One lock client serves auth.json, settings.json and trust.json. The auth.json
+  verdicts hold with LeanPi bound to it (K1). Disjoint updates and recorded trust decisions
+  survive (K2, K4, K5), except after Pi's first settings write (K3, K6), which is Pi's code.
+  Stall thresholds are 10 s held and 11 s broken (K7).
+
+### Wall times (sandbox, Linux aarch64, 8 cores)
+
+WALLTIMES
+
+### What stays trusted
+
+- **Theorems.** Lean's kernel and the three standard axioms (`propext`, `Classical.choice`,
+  `Quot.sound`), pinned per theorem in `LeanPi/Verified.lean`.
+- **Checker results.** Veil's explicit-state checker, run interpreted, and its temporal checker,
+  whose verdicts Veil proves correct in Lean. The 63-bit fingerprints have the collision bounds
+  of D13. A checker result covers the stated instance only.
+- **Binding.** Production changes kernel state only through `lifecycleStep .real` and
+  `lockStep .real`, enforced by the constructor audit and `fv-check.sh`. The code between kernel
+  calls (thread control flow, file system calls) is modelled by hand. `CITED_SPANS` pins it by
+  checksum, so an edit fails the check until the model is re-read.
+- **Pi.** Pi 1.5.2's code and `proper-lockfile` 4.1.2 are read and cited by line, and modelled by
+  hand.
+- **Environment.** `mkdir` is atomic. Modification times are kept to the millisecond. A tick is
+  one second, and stalls are limited by the stated budgets. Provider call ids are distinct
+  within one reply (D21), and the terminal UI's key handling refuses session changes while a
+  request runs (R6).
+- **Not checked here.** The macOS link and `tests/run.sh`, which the coordinator runs on each
+  PR head.

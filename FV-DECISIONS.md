@@ -172,8 +172,8 @@ package root, and the quoted lines are from those files.
 - **Question.** Injective state fingerprints, or Veil's 63-bit hash?
 - **Default.** The 63-bit hash, with a collision bound: if the hash behaves like a uniform
   function, a run that stores `n` states has a fingerprint collision with probability at most
-  `n(n-1)/2^64`: below `4.2 * 10^-6` for the largest lifecycle run (8,721,732 states) and below
-  `10^-9` for the others. A collision could hide a state, so a passing run is a test with that
+  `n(n-1)/2^64`: below `4.2 * 10^-6` for the largest lifecycle run (8,721,732 states), below
+  `3 * 10^-6` for the largest lock threshold run, and below `10^-7` for the others. A collision could hide a state, so a passing run is a test with that
   error bound, not a proof.
 - **Flip.** Pass `(fingerprintType := ...)` with an injective `StateFingerprint` instance.
 
@@ -300,3 +300,52 @@ package root, and the quoted lines are from those files.
   `Session.activeEntries_fuel` proves that extra fuel gives the same branch. A build-time check
   compares both versions on `tests/fixtures/session-v3.jsonl` from every entry as the leaf.
 - **Flip.** Restore the `while` loop (kept as `activeEntriesLoop` for that check).
+
+## D23. Pi's first settings write
+
+- **Question.** When `settings.json` does not exist, Pi computes its new content before it takes
+  the lock. Can that lose a LeanPi update?
+- **Default.** Yes, and it stays: the fault is in Pi's code, not LeanPi's (rows K3, K6). With no
+  stall, LeanPi can take the lock, write the file and release while Pi holds content computed
+  from no file; Pi then writes it, and LeanPi's entry is gone.
+- **Evidence.** `dist/core/settings-manager.js:156-170`:
+  `const fileExists = existsSync(path); if (fileExists) { release = this.acquireLockSyncWithRetry(path); }
+  const current = fileExists ? readFileSync(path, "utf-8") : undefined; const next = fn(current);`
+  and only then `if (!release) { release = this.acquireLockSyncWithRetry(path); }
+  writeFileSync(path, next, "utf-8");`. Pi's trust writer takes the lock before it reads
+  (`dist/core/trust-manager.js:197-209`), so trust.json has no such window (rows K4, K5).
+- **Flip.** Not a LeanPi change. The model's `piLockFirst` switch shows the property holds once
+  Pi locks before it reads, as its trust writer does.
+
+## D24. The auth.json lock model, bound to the kernel
+
+- **Question.** With LeanPi's process stepped by `Lock.lockStep`, do the auth.json lock results
+  change?
+- **Default.** Every verdict stays, and the three teeth runs are now variants of the kernel
+  (`skipOwnershipCheck`, `noRenewBeforeCommit`, `noTouch`). The state counts fall a little
+  (100,708 to 100,096, 778,889 to 774,782, 881,748 to 877,641): the earlier model took a second
+  stat after every first stat, while `acquire` takes it only when the first stat found a stale
+  lock. The stall thresholds are recorded in `LeanPiSpecSlow/AuthLockThreshold.lean`.
+- **Flip.** Not applicable.
+
+## D25. Attempts in the settings and trust lock model
+
+- **Question.** Production tries `mkdir` up to ten times for a settings or trust lock, and Pi too.
+  How many attempts does the model allow?
+- **Default.** Two each, as an instance size. Retries take no model time (each waits 20 ms), so a
+  process that finds the lock held either gives up or gets it before the clock moves, and more
+  attempts add only retries within the same tick.
+- **Flip.** Set `attempts := 10` in the `ConfigLock` runs.
+
+## D26. Pi's synchronous lock
+
+- **Question.** Where do the Pi steps of the settings and trust lock model come from?
+- **Default.** Pi 1.5.2 pins `proper-lockfile` 4.1.2 (`package.json:60`); its source, bundled
+  with the installed Pi, gives `lockSync`: the async `lock` with a synchronous file system
+  (`lib/adapter.js:63-79`), defaults `stale: 10000` and `update: stale / 2`
+  (`lib/lockfile.js:205-220`), `mkdir`, then on `EEXIST` a stat and, for a stale lock, removal
+  without a second stat and one more `mkdir` (`lib/lockfile.js:25-98`). The update timer cannot
+  fire while Pi's synchronous section runs, so Pi never renews these locks. Pi retries
+  `ELOCKED` up to ten times with a 20 ms busy wait (`settings-manager.js:126-148`,
+  `trust-manager.js:116-135`) and releases without a check.
+- **Flip.** Not applicable.

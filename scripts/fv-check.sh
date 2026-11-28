@@ -96,7 +96,7 @@ SPEC_FORBIDDEN='sorry admit maxDepth trusted'
 # the parts of a row are enforced once its stage is in LEDGER_STAGES.
 LEDGER=FV-LEDGER.md
 DECISIONS=FV-DECISIONS.md
-LEDGER_STAGES='A B'
+LEDGER_STAGES='A B C'
 # The rows the ledger must have, so that no row is dropped or added unnoticed.
 STAGE_A_ROWS='L1 L2 L3 L4 L5 L6 L7 L8 L9 R1 R2 R3 R4 R6 R7 R8'
 STAGE_B_ROWS='R5 T1 T2 T3 T4'
@@ -121,6 +121,13 @@ LeanPi/RpcSession.lean 174 186 4161302763 451
 LeanPi/RpcSession.lean 212 253 1398650540 2520
 LeanPi/RpcSession.lean 265 356 2972399964 5343
 LeanPi/InteractiveCompaction.lean 163 163 3562035476 75
+LeanPi/Auth.lean 426 471 258983156 2092
+LeanPi/Auth.lean 476 521 420968351 1948
+LeanPi/Auth.lean 633 643 2249391993 584
+LeanPi/OAuth.lean 125 158 773484173 1814
+LeanPi/Settings.lean 42 85 2600692161 1884
+LeanPi/Settings.lean 118 123 3895260308 328
+LeanPi/Settings.lean 128 136 78629451 504
 LeanPi/Interactive.lean 295 301 3259942911 393
 LeanPi/Interactive.lean 303 307 521786498 410
 LeanPi/Interactive.lean 471 480 1531324133 621
