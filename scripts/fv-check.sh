@@ -459,8 +459,7 @@ ledger_tag() {
 }
 
 # Read one tagged command. A message pin has an expected diagnostic followed by
-# #guard_msgs ... in and its command (on the same line or the next). Keep only
-# the body of this command, including its indented arguments, for the mutant check.
+# #guard_msgs ... in and its command (on the same line or the next).
 tagged_command() {
   awk -v tag="$2" '
     # Remove Lean comments and string literals before checking identifiers.
@@ -479,9 +478,7 @@ tagged_command() {
     NR < tag { code($0); next }
     NR == tag { if (depth) exit; next }
     /^-- ledger:/ { exit }
-    command && /^[[:space:]]+(private |protected |noncomputable )*(def|theorem|example|abbrev)[[:space:]]/ { exit }
-    command && !/^[[:space:]]+[^[:space:]#]/ { exit }
-    !command {
+    {
       if (NR == tag + 1 && /^\/--[[:space:]]+(info|warning|error):/) doc = 1
       if (doc) {
         if (NR == tag + 1 && split($0, quote, "\047") >= 3) declaration = quote[2]
@@ -501,12 +498,9 @@ tagged_command() {
         if (/^#print axioms / && declaration != $3 &&
             substr(declaration, length(declaration) - length($3)) != "." $3) exit
       } else if ($0 !~ /^#guard[[:space:]]+[^[:space:]]/) exit
-      command = 1
       print
-      if (/^#print axioms /) exit
-      next
+      exit
     }
-    { print code($0) }
   ' "$1"
 }
 
@@ -536,8 +530,9 @@ ${ct_command#\#print axioms }" ;;
       "checker:#model_check"[[:space:]]*|"checker:#temporal_check"[[:space:]]*|guard:?*) ;;
       *) fail "$ct_file:$ct_line: '$1 $2' must bind its own command ($3)"; continue ;;
     esac
-    if [ "$2" = mutant ] && ! printf '%s\n' "$ct_command" | grep -qwF -e "$4"; then
-      fail "$ct_file:$ct_line: the '$1 mutant' command does not use $4"
+    if [ "$2" = mutant ]; then
+      lg_mutant_tags="$lg_mutant_tags
+$ct_file $ct_line $1 $4"
     fi
   done <<HITS
 $ct_hits
@@ -555,6 +550,7 @@ HITS
 #     what stays trusted; failing, fixed and refuted rows also need a decisions entry.
 check_ledger() {
   begin_check ledger
+  lg_mutant_tags=
   if [ ! -f "$LEDGER" ]; then
     fail "$LEDGER is missing"
     end_check
@@ -649,6 +645,9 @@ check_ledger() {
   done <<ROWS
 $lg_rows
 ROWS
+  if ! FV_MUTANT_TAGS="$lg_mutant_tags" lake lean scripts/CheckMutants.lean; then
+    fail "mutant guard check failed"
+  fi
   end_check
 }
 

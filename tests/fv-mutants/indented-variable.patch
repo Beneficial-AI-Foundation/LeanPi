@@ -1,0 +1,7 @@
+--- a/LeanPi/Session.lean
++++ b/LeanPi/Session.lean
+@@ -582,2 +582,4 @@
+ -- ledger: T3 mutant
++#guard true
++  variable (checkParent : Bool)
+ #guard (inserts [entry "a" none, entry "b" (some "missing")] (checkParent := false)).isOk
