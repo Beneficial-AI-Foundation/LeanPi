@@ -235,6 +235,41 @@ $3
 EOF
 }
 
+LEAN_CODE='
+# Remove Lean comments and string literals before matching source tokens.
+function code(line, out, token, pos) {
+  while (length(line)) {
+    if (closing != "") {
+      pos = index(line, closing)
+      if (!pos) return out
+      line = substr(line, pos + length(closing))
+      closing = ""
+      continue
+    }
+    if (quoted) {
+      if (!match(line, /^([^"\\]|\\.)*"/)) return out
+      line = substr(line, RLENGTH + 1)
+      quoted = 0
+      continue
+    }
+    if (!(depth ? match(line, /\/-|-\//) : match(line, /--|\/-|\047([^\047\\]|\\.)\047|r#*"|"|«/))) break
+    token = substr(line, RSTART, RLENGTH)
+    if (!depth) out = out substr(line, 1, RSTART - 1) " "
+    line = substr(line, RSTART + RLENGTH)
+    if (token == "--") return out
+    if (token == "/-") depth++
+    else if (token == "-/") depth--
+    else {
+      out = out "\"\""
+      if (token == "\"") quoted = 1
+      else if (token == "«") closing = "»"
+      else if (token ~ /^r/) closing = "\"" substr(token, 2, length(token) - 2)
+    }
+  }
+  return depth ? out : out line
+}
+'
+
 # ---------------------------------------------------------------------------
 # Checks.
 # ---------------------------------------------------------------------------
@@ -387,16 +422,18 @@ check_spec_words() {
     sw_hits=$(search -nwH -F -e "$sw_word" $spec_files)
     fail_hits '' "forbidden word '$sw_word' in a specification" "$sw_hits"
   done
-  sw_hits=$(awk '
-    FNR == 1 { option = 0 }
-    /Trusting SMT solver|veil[.]smt[.]trust[[:space:]]+true([^[:alnum:]_]|$)/ ||
-      (option && /^[[:space:]]*true([^[:alnum:]_]|$)/) { print FILENAME ":" FNR ":" $0 }
-    /[^[:space:]]/ { option = /veil[.]smt[.]trust[[:space:]]*$/ }
-  ' $spec_files)
+  sw_hits=$(search -nHF -e 'Trusting SMT solver' $spec_files)
   fail_hits '' 'a specification may not trust the SMT solver' "$sw_hits"
   for sw_file in $spec_files; do
-    if grep -q -w -e '#check_invariants' "$sw_file" &&
-       ! grep -q -x -F -e 'set_option veil.smt.trust false' "$sw_file"; then
+    sw_code=$(awk "$LEAN_CODE"' { print code($0) }' "$sw_file")
+    sw_hits=$(printf '%s\n' "$sw_code" | awk -v file="$sw_file" '
+      /veil[.]smt[.]trust[[:space:]]+true([^[:alnum:]_]|$)/ ||
+        (option && /^[[:space:]]*true([^[:alnum:]_]|$)/) { print file ":" NR ":" $0 }
+      /[^[:space:]]/ { option = /veil[.]smt[.]trust[[:space:]]*$/ }
+    ')
+    fail_hits '' 'a specification may not trust the SMT solver' "$sw_hits"
+    if printf '%s\n' "$sw_code" | grep -q -w -e '#check_invariants' &&
+       ! printf '%s\n' "$sw_code" | grep -q -E -e '^set_option[[:space:]]+veil[.]smt[.]trust[[:space:]]+false[[:space:]]*$'; then
       fail "$sw_file runs #check_invariants without 'set_option veil.smt.trust false'"
     fi
   done
@@ -461,22 +498,9 @@ ledger_tag() {
 # Read one tagged command. A message pin has an expected diagnostic followed by
 # #guard_msgs ... in and its command (on the same line or the next).
 tagged_command() {
-  awk -v tag="$2" '
-    # Remove Lean comments and string literals before checking identifiers.
-    function code(line, out, token) {
-      while (depth ? match(line, /\/-|-\//) : match(line, /--|\/-|"([^"\\]|\\.)*"/)) {
-        token = substr(line, RSTART, RLENGTH)
-        if (!depth) out = out substr(line, 1, RSTART - 1) " "
-        line = substr(line, RSTART + RLENGTH)
-        if (token == "--") return out
-        if (token == "/-") depth++
-        else if (token == "-/") depth--
-        else out = out "\"\""
-      }
-      return depth ? out : out line
-    }
+  awk -v tag="$2" "$LEAN_CODE"'
     NR < tag { code($0); next }
-    NR == tag { if (depth) exit; next }
+    NR == tag { if (depth || quoted || closing != "") exit; next }
     /^-- ledger:/ { exit }
     {
       if (NR == tag + 1 && /^\/--[[:space:]]+(info|warning|error):/) doc = 1
