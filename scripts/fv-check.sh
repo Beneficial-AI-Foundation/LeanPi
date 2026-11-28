@@ -570,6 +570,17 @@ ${ct_command#\#print axioms }" ;;
       "checker:#model_check"[[:space:]]*|"checker:#temporal_check"[[:space:]]*|guard:?*) ;;
       *) fail "$ct_file:$ct_line: '$1 $2' must bind its own command ($3)"; continue ;;
     esac
+    if [ "$1" = K7 ] && [ "$3" = checker ]; then
+      case $2 in
+        *-lock-failure) ct_expected='/-- error: ❌ Violation: safety_failure (violates: lean_commit_owned)' ;;
+        *-data-failure) ct_expected='/-- error: ❌ Violation: safety_failure (violates: data_kept' ;;
+        *) ct_expected='/-- info: ✅ No violation (explored ' ;;
+      esac
+      case $(sed -n "$((ct_line + 1))p" "$ct_file") in
+        "$ct_expected"*) ;;
+        *) fail "$ct_file:$ct_line: 'K7 $2' must pin its boundary verdict" ;;
+      esac
+    fi
     if [ "$2" = mutant ]; then
       lg_mutant_tags="$lg_mutant_tags
 $ct_file $ct_line $1 $4"
@@ -666,6 +677,16 @@ check_ledger() {
       refuted) check_tag "$lg_id" verdict guard ;;
       *) fail "$LEDGER row $lg_id has verdict '$lg_kind'; use theorem, checker, failing, fixed or refuted" ;;
     esac
+    if [ "$lg_id" = K7 ]; then
+      # The settings pass is the verdict. Each other boundary run needs its own pin.
+      for lg_case in trust-present trust-absent; do
+        check_tag K7 "$lg_case-passing" checker
+      done
+      for lg_case in settings trust-present trust-absent; do
+        check_tag K7 "$lg_case-lock-failure" checker
+        check_tag K7 "$lg_case-data-failure" checker
+      done
+    fi
     case $lg_kind in
       failing|fixed|refuted)
         lg_decision=$(printf '%s' "$lg_evidence" | grep -o -E 'D[0-9]+' | head -n 1)

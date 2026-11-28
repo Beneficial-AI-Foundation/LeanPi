@@ -478,6 +478,13 @@ termination [quiet] (pc lean = Done ∨ pc lean = Failed ∨ pc lean = Idle) ∧
 
 -- K3: settings.json absent, no stall: Pi computes its first write before it locks, and loses LeanPi's update.
 -- ledger: K3 failing
+/-- error: ❌ Violation: safety_failure (violates: data_kept) -/
+#guard_msgs (substring := true) in
+#model_check interpreted {}
+  { trustFile := false, startExists := false, piLockFirst := false,
+    MaxPause := 0, attempts := 2, lockVariant := LeanPi.Lock.LockVariant.real,
+    checkData := true, checkLock := false, canary := 0 }
+
 -- ledger: K6 failing
 /-- error: ❌ Violation: safety_failure (violates: data_kept) -/
 #guard_msgs (substring := true) in
@@ -488,6 +495,13 @@ termination [quiet] (pc lean = Done ∨ pc lean = Failed ∨ pc lean = Idle) ∧
 
 -- K3 with Pi locking first: both updates survive.
 -- ledger: K3 passing
+/-- info: ✅ No violation (explored 122 states) -/
+#guard_msgs in
+#model_check interpreted {}
+  { trustFile := false, startExists := false, piLockFirst := true,
+    MaxPause := 0, attempts := 2, lockVariant := LeanPi.Lock.LockVariant.real,
+    checkData := true, checkLock := true, canary := 0 }
+
 -- ledger: K6 passing
 /-- info: ✅ No violation (explored 122 states) -/
 #guard_msgs in
@@ -507,6 +521,13 @@ termination [quiet] (pc lean = Done ∨ pc lean = Failed ∨ pc lean = Idle) ∧
 
 -- K3 mutant: with Pi locking first, LeanPi goes ahead past a held lock.
 -- ledger: K3 mutant
+/-- error: ❌ Violation: safety_failure (violates: data_kept) -/
+#guard_msgs (substring := true) in
+#model_check interpreted {}
+  { trustFile := false, startExists := false, piLockFirst := true,
+    MaxPause := 0, attempts := 2, lockVariant := { ignoreHeldLock := true },
+    checkData := true, checkLock := false, canary := 0 }
+
 -- ledger: K6 mutant
 /-- error: ❌ Violation: safety_failure (violates: data_kept) -/
 #guard_msgs (substring := true) in
@@ -588,6 +609,7 @@ termination [quiet] (pc lean = Done ∨ pc lean = Failed ∨ pc lean = Idle) ∧
     checkData := true, checkLock := true, canary := 0 }
 
 -- K7, settings present: late by 11 s: LeanPi's lock properties fail.
+-- ledger: K7 settings-lock-failure
 /-- error: ❌ Violation: safety_failure (violates: lean_commit_owned) -/
 #guard_msgs (substring := true) in
 #model_check interpreted {}
@@ -596,6 +618,7 @@ termination [quiet] (pc lean = Done ∨ pc lean = Failed ∨ pc lean = Idle) ∧
     checkData := false, checkLock := true, canary := 0 }
 
 -- K7, settings present: late by 11 s: the data property fails.
+-- ledger: K7 settings-data-failure
 /-- error: ❌ Violation: safety_failure (violates: data_kept) -/
 #guard_msgs (substring := true) in
 #model_check interpreted {}
@@ -604,7 +627,7 @@ termination [quiet] (pc lean = Done ∨ pc lean = Failed ∨ pc lean = Idle) ∧
     checkData := true, checkLock := false, canary := 0 }
 
 -- K7, trust present: one process late by 10 s in total: every property holds.
--- ledger: K7 verdict
+-- ledger: K7 trust-present-passing
 /-- info: ✅ No violation (explored 7287 states) -/
 #guard_msgs in
 #model_check interpreted {}
@@ -613,6 +636,7 @@ termination [quiet] (pc lean = Done ∨ pc lean = Failed ∨ pc lean = Idle) ∧
     checkData := true, checkLock := true, canary := 0 }
 
 -- K7, trust present: late by 11 s: LeanPi's lock properties fail.
+-- ledger: K7 trust-present-lock-failure
 /-- error: ❌ Violation: safety_failure (violates: lean_commit_owned) -/
 #guard_msgs (substring := true) in
 #model_check interpreted {}
@@ -621,6 +645,7 @@ termination [quiet] (pc lean = Done ∨ pc lean = Failed ∨ pc lean = Idle) ∧
     checkData := false, checkLock := true, canary := 0 }
 
 -- K7, trust present: late by 11 s: the data property fails.
+-- ledger: K7 trust-present-data-failure
 /-- error: ❌ Violation: safety_failure (violates: data_kept, distrust_kept) -/
 #guard_msgs (substring := true) in
 #model_check interpreted {}
@@ -629,7 +654,7 @@ termination [quiet] (pc lean = Done ∨ pc lean = Failed ∨ pc lean = Idle) ∧
     checkData := true, checkLock := false, canary := 0 }
 
 -- K7, trust absent: one process late by 10 s in total: every property holds.
--- ledger: K7 verdict
+-- ledger: K7 trust-absent-passing
 /-- info: ✅ No violation (explored 7287 states) -/
 #guard_msgs in
 #model_check interpreted {}
@@ -638,6 +663,7 @@ termination [quiet] (pc lean = Done ∨ pc lean = Failed ∨ pc lean = Idle) ∧
     checkData := true, checkLock := true, canary := 0 }
 
 -- K7, trust absent: late by 11 s: LeanPi's lock properties fail.
+-- ledger: K7 trust-absent-lock-failure
 /-- error: ❌ Violation: safety_failure (violates: lean_commit_owned) -/
 #guard_msgs (substring := true) in
 #model_check interpreted {}
@@ -646,6 +672,7 @@ termination [quiet] (pc lean = Done ∨ pc lean = Failed ∨ pc lean = Idle) ∧
     checkData := false, checkLock := true, canary := 0 }
 
 -- K7, trust absent: late by 11 s: the data property fails.
+-- ledger: K7 trust-absent-data-failure
 /-- error: ❌ Violation: safety_failure (violates: data_kept, distrust_kept) -/
 #guard_msgs (substring := true) in
 #model_check interpreted {}
