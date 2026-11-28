@@ -360,7 +360,7 @@ def fork (session : State) (cwd : FilePath) (dir : Option FilePath) : IO State :
 /-! ## Theorems
 
 A well-formed session has entries with distinct, non-empty ids, in which every parent comes
-before its children, and an id index that holds exactly those ids. `insert_wellFormed`: a
+before its children, and an id index that maps each id to its entry. `insert_wellFormed`: a
 successful `insert` keeps a session well-formed. `projectEntries_split`: after the last
 compaction, projection keeps the eligible entries of the active branch from its
 `firstKeptEntryId`, in order, then everything after it.
@@ -376,10 +376,16 @@ inductive Ordered : List Json → Prop
       idOf entry = some id → id ≠ "" → id ∉ entries.filterMap idOf →
       (∀ p, parentOf entry = some p → p ∈ entries.filterMap idOf) → Ordered (entries ++ [entry])
 
-/-- A session is well-formed when its entries are `Ordered` and its index holds their ids. -/
+/-- A session is well-formed when its entries are `Ordered` and each id looks up exactly its entry. -/
 structure WellFormed (session : State) : Prop where
   ordered : Ordered session.entries.toList
-  index : ∀ id, session.byId.contains id = true ↔ id ∈ session.entries.toList.filterMap idOf
+  index : ∀ id entry, session.byId[id]? = some entry ↔
+    entry ∈ session.entries.toList ∧ idOf entry = some id
+
+private theorem WellFormed.contains {session : State} (h : WellFormed session) (id : String) :
+    session.byId.contains id = true ↔ id ∈ session.entries.toList.filterMap idOf := by
+  simp only [Std.HashMap.contains_eq_isSome_getElem?, Option.isSome_iff_exists, List.mem_filterMap]
+  exact exists_congr (h.index id)
 
 theorem insert_wellFormed {session next : State} {entry : Json} (h : WellFormed session)
     (hi : insert session entry = .ok next) : WellFormed next := by
@@ -406,23 +412,71 @@ theorem insert_wellFormed {session next : State} {entry : Json} (h : WellFormed 
   have hidOf : idOf entry = some id := by unfold idOf; rw [hid]; rfl
   have hnotin : id ∉ session.entries.toList.filterMap idOf := by
     intro hm
-    have := (h.index id).mpr hm
+    have := (h.contains id).mpr hm
     simp_all
   constructor
   · simp only [Array.toList_push]
     refine .snoc h.ordered hidOf (by simp_all) hnotin ?_
     intro p hp
-    apply (h.index p).mp
+    apply (h.contains p).mp
     have : parent = some p := by
       unfold parentOf at hp
       rw [hparent] at hp
       exact hp
     subst this
     simpa using hpar
-  · intro x
-    simp only [Std.HashMap.contains_insert, Array.toList_push, List.filterMap_append, List.mem_append,
-      Bool.or_eq_true, beq_iff_eq, h.index x]
-    simp [hidOf, eq_comm, or_comm]
+  · intro key value
+    simp only [Std.HashMap.getElem?_insert, Array.toList_push, List.mem_append, List.mem_singleton]
+    by_cases heq : id = key
+    · subst key
+      have fresh : ∀ e ∈ session.entries.toList, idOf e ≠ some id := fun e he hid =>
+        hnotin (List.mem_filterMap.mpr ⟨e, he, hid⟩)
+      simp
+      grind
+    · simp [heq, h.index]
+      grind
+
+/-- With an exact lookup for every entry in an ordered prefix, both fuel budgets suffice to
+follow any parent chain in that prefix. Each parent lies in a strictly shorter prefix. -/
+private theorem Ordered.ancestors_eq {entries : List Json} (ordered : Ordered entries)
+    (byId : Std.HashMap String Json)
+    (lookup : ∀ e ∈ entries, ∀ id, idOf e = some id → byId[id]? = some e)
+    (id : String) (present : id ∈ entries.filterMap idOf) (acc : List Json)
+    (n m : Nat) (hn : entries.length < n) (hm : entries.length < m) :
+    ancestors byId n (some id) acc = ancestors byId m (some id) acc := by
+  induction ordered generalizing id acc n m with
+  | nil => simp at present
+  | @snoc prior entry key _ hid _ _ parents ih =>
+    have oldLookup : ∀ e ∈ prior, ∀ k, idOf e = some k → byId[k]? = some e :=
+      fun e he => lookup e (List.mem_append_left _ he)
+    simp only [List.length_append, List.length_singleton] at hn hm
+    by_cases last : key = id
+    · subst id
+      have hit := lookup entry (by simp) key hid
+      obtain ⟨n, rfl⟩ := Nat.exists_eq_succ_of_ne_zero (by omega : n ≠ 0)
+      obtain ⟨m, rfl⟩ := Nat.exists_eq_succ_of_ne_zero (by omega : m ≠ 0)
+      simp only [ancestors, hit]
+      cases hp : parentOf entry with
+      | none => cases n <;> cases m <;> rfl
+      | some p => exact ih oldLookup p (parents p hp) _ n m (by omega) (by omega)
+    · have old : id ∈ prior.filterMap idOf := by simpa [hid, last, Ne.symm last] using present
+      exact ih oldLookup id old acc n m (by omega) (by omega)
+
+/-- Extra fuel cannot extend the active branch of a well-formed session. -/
+theorem activeEntries_fuel {session : State} (h : WellFormed session) (extra : Nat) :
+    ancestors session.byId (session.entries.size + 1 + extra) session.leaf [] =
+      activeEntries session := by
+  unfold activeEntries
+  cases hl : session.leaf with
+  | none => simp [Nat.add_right_comm session.entries.size 1 extra, ancestors]
+  | some id =>
+    cases hit : session.byId[id]? with
+    | none => simp [Nat.add_right_comm session.entries.size 1 extra, ancestors, hit]
+    | some e =>
+      have he := (h.index id e).mp hit
+      apply h.ordered.ancestors_eq session.byId (fun e he k hk => (h.index k e).mpr ⟨he, hk⟩)
+        id (List.mem_filterMap.mpr ⟨e, he⟩)
+      all_goals simp +arith
 
 /-- The `type` and `id` fields that projection reads. -/
 theorem projectEntries_split (pre kept post : List Json) (first compaction : Json)

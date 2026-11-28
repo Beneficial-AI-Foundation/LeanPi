@@ -294,8 +294,7 @@ package root, and the quoted lines are from those files.
 - **Question.** `Session.activeEntries` followed parent links with a `while` loop, which the
   theorems cannot unfold. Rewrite it?
 - **Default.** Yes: it follows the links with fuel equal to the number of entries plus one.
-  Every session is built by `insert`, which adds an entry only after its parent (row T3), so a
-  chain from any entry has at most as many links as there are entries, and the result is the
-  same. A build-time check compares the two versions on `tests/fixtures/session-v3.jsonl` from
+  Each id looks up its own entry, whose parent lies in a strictly shorter prefix (row T3).
+  `Session.activeEntries_fuel` proves that extra fuel gives the same branch. A build-time check compares the two versions on `tests/fixtures/session-v3.jsonl` from
   every entry as the leaf.
 - **Flip.** Restore the `while` loop (kept as `activeEntriesLoop` for that check).

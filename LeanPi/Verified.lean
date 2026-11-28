@@ -140,6 +140,10 @@ Hint: Type class instance resolution failures can be inspected with the `set_opt
 /-- info: 'LeanPi.Session.insert_wellFormed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Session.insert_wellFormed
 
+-- ledger: T3 verdict
+/-- info: 'LeanPi.Session.activeEntries_fuel' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Session.activeEntries_fuel
+
 -- ledger: T4 verdict
 /-- info: 'LeanPi.Session.projectEntries_split' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Session.projectEntries_split
