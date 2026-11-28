@@ -340,7 +340,8 @@ action RmStale (p : proc) {
     pc p := Mkdir0
 }
 
-/- On a cold precision cache, Pi writes the directory mtime, invalidating saved comparisons.
+/- Pi’s sync adapter is fresh for this lock. The probe writes the directory mtime,
+invalidating saved comparisons.
 See Pi's dist/bundle/chunks/chunk-4KSTFUIK.js:3, proper-lockfile/lib/mtime-precision.js. -/
 action ProbeWrite (p : proc) {
   require pc p = Probe
@@ -353,9 +354,9 @@ action ProbeWrite (p : proc) {
     pc p := Failed
 }
 
-/- Pi stats after the write. With cached precision it goes directly from mkdir to this stat. -/
+/- Pi stats the directory after the probe writes its mtime. -/
 action ProbeStat (p : proc) {
-  require pc p = Probe ∨ pc p = ProbeStat
+  require pc p = ProbeStat
   if lockOn then
     if read p then
       pc p := Write
@@ -571,7 +572,7 @@ termination [quiet] (pc lean = Done ∨ pc lean = Failed ∨ pc lean = Idle) ∧
 
 -- K4 mutant: LeanPi goes ahead past a held lock.
 -- ledger: K4 mutant
-/-- error: ❌ Violation: safety_failure (violates: data_kept, distrust_kept) -/
+/-- error: ❌ Violation: safety_failure (violates: data_kept) -/
 #guard_msgs (substring := true) in
 #model_check interpreted {}
   { trustFile := true, startExists := true, piLockFirst := false,
@@ -598,7 +599,7 @@ termination [quiet] (pc lean = Done ∨ pc lean = Failed ∨ pc lean = Idle) ∧
 
 -- K5 mutant: LeanPi goes ahead past a held lock.
 -- ledger: K5 mutant
-/-- error: ❌ Violation: safety_failure (violates: data_kept, distrust_kept) -/
+/-- error: ❌ Violation: safety_failure (violates: data_kept) -/
 #guard_msgs (substring := true) in
 #model_check interpreted {}
   { trustFile := true, startExists := false, piLockFirst := false,

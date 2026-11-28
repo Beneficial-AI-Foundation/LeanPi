@@ -354,10 +354,11 @@ package root, and the quoted lines are from those files.
   fire while Pi's synchronous section runs, so Pi never renews these locks. Pi retries
   `ELOCKED` up to ten times with a 20 ms busy wait (`settings-manager.js:126-148`,
   `trust-manager.js:116-135`) and releases without a check.
-- **Probe.** On a cold precision cache Pi calls `fs.utimes(file,mtime,mtime,…)` and then
-  `fs.stat(file,…)`. A cached probe only stats. The model allows either cache state and a
-  competing stat between these calls (Pi bundle `dist/bundle/chunks/chunk-4KSTFUIK.js:3`,
-  `proper-lockfile/lib/mtime-precision.js:20–40`).
+- **Probe.** Each `lockSync` calls `toSyncOptions`, which creates a fresh filesystem wrapper.
+  The precision cache is private to that wrapper. The probe therefore calls
+  `fs.utimes(file,mtime,mtime,…)` and then `fs.stat(file,…)`. LeanPi can interleave between
+  them (Pi bundle `dist/bundle/chunks/chunk-4KSTFUIK.js:3`, modules `proper-lockfile/index.js`,
+  `lib/adapter.js` and `lib/mtime-precision.js:20–40`).
 - **Flip.** Not applicable.
 
 ## D27. What stays in the lock shells
