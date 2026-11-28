@@ -152,6 +152,10 @@ Hint: Type class instance resolution failures can be inspected with the `set_opt
 /-- info: 'LeanPi.Session.visibleEntries_split' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Session.visibleEntries_split
 
+-- ledger: T4 verdict
+/-- info: 'LeanPi.Session.projectEntries_noAnchor' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Session.projectEntries_noAnchor
+
 -- ledger: L4 verdict
 /-- info: 'LeanPi.Lifecycle.real_interrupt_clears' depends on axioms: [propext] -/
 #guard_msgs in #print axioms Lifecycle.real_interrupt_clears

@@ -478,7 +478,9 @@ theorem activeEntries_fuel {session : State} (h : WellFormed session) (extra : N
         id (List.mem_filterMap.mpr ⟨e, he⟩)
       all_goals simp +arith
 
-/-- The `type` and `id` fields that projection reads. -/
+/-- The anchor names an entry before the last compaction on the active branch. If the anchor
+is the compaction itself, missing, or off-branch, projection keeps only the compaction and
+the entries after it (see `projectEntries_noAnchor`). -/
 theorem projectEntries_split (pre kept post : List Json) (first compaction : Json)
     (hc : str compaction "type" = "compaction")
     (hpost : ∀ e ∈ post, str e "type" ≠ "compaction")
@@ -506,6 +508,21 @@ theorem projectEntries_split (pre kept post : List Json) (first compaction : Jso
   simp only [projectEntries, hfind, htake, hfirst, hdrop, Bool.false_or]
   simp [List.drop_append]
   omega
+
+/-- No earlier active-branch entry has the anchor id, including when the compaction names itself. -/
+theorem projectEntries_noAnchor (pre post : List Json) (c : Json) (hc : str c "type" = "compaction")
+    (last : ∀ e ∈ post, str e "type" ≠ "compaction")
+    (fresh : ∀ e ∈ pre, str e "id" ≠ str c "id")
+    (absent : ∀ e ∈ pre, str e "id" ≠ str c "firstKeptEntryId") :
+    projectEntries (pre ++ c :: post) = c :: post := by
+  have tail : post.reverse.find? (fun e => str e "type" == "compaction") = none := by
+    rw [List.find?_eq_none]; simpa using last
+  have drop := List.dropWhile_append_of_pos (l₂ := []) (p := fun e => str e "id" != str c "firstKeptEntryId")
+    (by simpa using absent : ∀ e ∈ pre, _)
+  have take := List.takeWhile_append_of_pos (l₂ := c :: post) (p := fun e => str e "id" != str c "id")
+    (by simpa using fresh : ∀ e ∈ pre, _)
+  simp at drop take
+  simp [projectEntries, List.find?_append, tail, hc, take, drop]
 
 /-- Projection after context edits: `visibleEntries` reads the entries of `projectEntries_split`,
 without those that a context edit among them removes. -/
@@ -571,11 +588,12 @@ private def compactionEntry (id parent firstKept : String) : Json :=
   Json.mkObj [("type", toJson "compaction"), ("id", toJson id), ("parentId", toJson parent),
     ("firstKeptEntryId", toJson firstKept), ("timestamp", toJson "2024-12-03T14:00:00.000Z")]
 
-/-- An active branch: two old messages, the first kept message, a system message, a bash record
+/-- An active branch: two old messages, the first kept message, an earlier compaction, a system message, a bash record
 appended while the compaction summarized, the compaction, and a later message. -/
 private def branchEntries : List Json :=
   [entry "u1" none (role "user"), entry "a1" (some "u1") (role "assistant"),
-    entry "u2" (some "a1") (role "user"), entry "s1" (some "u2") (role "system"),
+    entry "u2" (some "a1") (role "user"), compactionEntry "c0" "u2" "u2",
+    entry "s1" (some "c0") (role "system"),
     entry "b1" (some "s1") (role "bashExecution"), compactionEntry "c1" "b1" "u2",
     entry "u3" (some "c1") (role "user")]
 
@@ -586,8 +604,13 @@ private def ids (entries : List Json) : List String := entries.map (str · "id")
   ids (visibleEntries (branchEntries ++ [Json.mkObj [("type", toJson "context_edit"),
     ("id", toJson "e1"), ("targetId", toJson "u3"), ("replacement", Json.null)]])) == ["c1", "u2", "b1", "e1"]
 
+-- Pi writes the compaction's own id when no earlier entry is kept.
+-- ledger: T4 canary
+#guard ids (projectEntries [entry "old" none, compactionEntry "c" "old" "c",
+  entry "later" (some "c")]) == ["c", "later"]
+
 -- ledger: T4 mutant
-#guard ids (projectEntries branchEntries (keepIneligible := true)) == ["c1", "u2", "s1", "b1", "u3"]
+#guard ids (projectEntries branchEntries (keepIneligible := true)) == ["c1", "u2", "c0", "s1", "b1", "u3"]
 
 -- The RPC `compact` command commits its entry on the live session, after any record appended
 -- while it summarized; that record lies between `firstKeptEntryId` and the compaction, and stays.
