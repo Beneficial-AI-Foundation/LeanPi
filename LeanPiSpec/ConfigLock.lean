@@ -30,6 +30,9 @@ checks that two writers' updates of different entries both survive.
 
 - **Processes.** LeanPi and Pi each write one entry once: LeanPi entry `lean`, Pi entry `pi`.
   With `startExists`, the file starts with a third entry, `init`, that both must keep.
+  Settings keys are disjoint and in the current schema. Pi migrates older keys before merging
+  (e.g. it removes `queueMode`, settings-manager.js:281–305, 449–454).
+  For trust, the initial decision and LeanPi's decision are both explicit `false` values.
 - **Time.** One tick is one second; a lock is stale when its age exceeds 10 ticks. A process
   must take its next step before the clock moves, except while idle or done. One process may
   stall for at most `MaxPause` ticks in total.
@@ -94,11 +97,11 @@ individual leanRec : Bool
 
 -- The file and each writer's snapshot of it.
 individual fileExists : Bool
-individual hasInit : Bool
-individual hasLean : Bool
+individual fileInit : Option Bool
+individual fileLean : Option Bool
 individual hasPi : Bool
-relation snapInit : proc → Bool
-relation snapLean : proc → Bool
+function snapInit : proc → Option Bool
+function snapLean : proc → Option Bool
 relation snapPi : proc → Bool
 relation read : proc → Bool
 
@@ -131,11 +134,11 @@ after_init {
   obs P := false
   leanRec := false
   fileExists := startExists
-  hasInit := startExists
-  hasLean := false
+  fileInit := if startExists then some false else none
+  fileLean := none
   hasPi := false
-  snapInit P := false
-  snapLean P := false
+  snapInit P := none
+  snapLean P := none
   snapPi P := false
   read P := false
   stalled := false
@@ -167,15 +170,15 @@ procedure RemoveLock {
 }
 
 procedure Snapshot (p : proc) {
-  snapInit p := hasInit
-  snapLean p := hasLean
+  snapInit p := fileInit
+  snapLean p := fileLean
   snapPi p := hasPi
   read p := true
 }
 
 /- Write the snapshot plus the writer's own entry, in place. -/
 procedure Commit (p : proc) {
-  if snapInit p = false ∧ hasInit then
+  if fileInit.isSome ∧ snapInit p ≠ fileInit then
     dataLost := true
   if p = lean then
     if hasPi ∧ ¬ snapPi p then
@@ -183,12 +186,12 @@ procedure Commit (p : proc) {
     if ¬ (lockOn ∧ lockGen = myGen p) then
       leanNotOwned := true
   else
-    if hasLean ∧ ¬ snapLean p then
+    if fileLean.isSome ∧ snapLean p ≠ fileLean then
       dataLost := true
       piOverwrote := true
   fileExists := true
-  hasInit := snapInit p
-  hasLean := snapLean p || decide (p = lean)
+  fileInit := snapInit p
+  fileLean := if p = lean then some false else snapLean p
   hasPi := snapPi p || decide (p = pi)
   committed p := true
 }
@@ -240,8 +243,8 @@ action CheckFile (p : proc) {
 (`settings-manager.js:159-160`). -/
 action ComputeAbsent (p : proc) {
   require pc p = Compute
-  snapInit p := false
-  snapLean p := false
+  snapInit p := none
+  snapLean p := none
   snapPi p := false
   read p := true
   pc p := Want
@@ -428,6 +431,9 @@ action RelRm (p : proc) {
 }
 
 safety [data_kept] checkData → ¬ dataLost
+/- Check the published values after each write, including a Pi write after LeanPi's distrust. -/
+safety [distrust_kept] checkData ∧ trustFile →
+  (startExists → fileInit = some false) ∧ (committed lean → fileLean = some false)
 safety [lean_commit_owned] checkLock → ¬ leanNotOwned
 safety [lean_release_own] checkLock → ¬ leanReleasedOther
 
@@ -538,7 +544,7 @@ termination [quiet] (pc lean = Done ∨ pc lean = Failed ∨ pc lean = Idle) ∧
 
 -- K4 mutant: LeanPi goes ahead past a held lock.
 -- ledger: K4 mutant
-/-- error: ❌ Violation: safety_failure (violates: data_kept) -/
+/-- error: ❌ Violation: safety_failure (violates: data_kept, distrust_kept) -/
 #guard_msgs (substring := true) in
 #model_check interpreted {}
   { trustFile := true, startExists := true, piLockFirst := false,
@@ -565,7 +571,7 @@ termination [quiet] (pc lean = Done ∨ pc lean = Failed ∨ pc lean = Idle) ∧
 
 -- K5 mutant: LeanPi goes ahead past a held lock.
 -- ledger: K5 mutant
-/-- error: ❌ Violation: safety_failure (violates: data_kept) -/
+/-- error: ❌ Violation: safety_failure (violates: data_kept, distrust_kept) -/
 #guard_msgs (substring := true) in
 #model_check interpreted {}
   { trustFile := true, startExists := false, piLockFirst := false,
@@ -615,7 +621,7 @@ termination [quiet] (pc lean = Done ∨ pc lean = Failed ∨ pc lean = Idle) ∧
     checkData := false, checkLock := true, canary := 0 }
 
 -- K7, trust present: late by 11 s: the data property fails.
-/-- error: ❌ Violation: safety_failure (violates: data_kept) -/
+/-- error: ❌ Violation: safety_failure (violates: data_kept, distrust_kept) -/
 #guard_msgs (substring := true) in
 #model_check interpreted {}
   { trustFile := true, startExists := true, piLockFirst := false,
@@ -640,7 +646,7 @@ termination [quiet] (pc lean = Done ∨ pc lean = Failed ∨ pc lean = Idle) ∧
     checkData := false, checkLock := true, canary := 0 }
 
 -- K7, trust absent: late by 11 s: the data property fails.
-/-- error: ❌ Violation: safety_failure (violates: data_kept) -/
+/-- error: ❌ Violation: safety_failure (violates: data_kept, distrust_kept) -/
 #guard_msgs (substring := true) in
 #model_check interpreted {}
   { trustFile := true, startExists := false, piLockFirst := false,
