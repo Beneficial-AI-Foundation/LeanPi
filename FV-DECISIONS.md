@@ -329,8 +329,9 @@ package root, and the quoted lines are from those files.
   lock. The stall thresholds do not move: with one process late by 8 ticks in total, every
   invariant holds (5,495,363 states before, 5,487,352 now); at 9, LeanPi's lock and data
   invariants fail and freshness holds (7,190,531 before, 7,181,163 now); at 10, freshness fails.
-  The slow file took 4,195 s (about 70 minutes) in the clean-clone build, against about 36
-  minutes for the whole slow library before: each LeanPi step now evaluates the kernel.
+  The slow file took 4,195 s in the clean-clone build. The file as it was before, built from a
+  clean clone of the lifecycle branch on the same machine, took 4,217 s, so stepping LeanPi
+  through the kernel costs no measurable time.
 - **Flip.** Not applicable.
 
 ## D25. Attempts in the settings and trust lock model
