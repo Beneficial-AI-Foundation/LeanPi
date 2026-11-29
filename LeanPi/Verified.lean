@@ -5,6 +5,7 @@ import LeanPi.LifecycleTheorems
 import LeanPi.Interactive
 import LeanPi.TranscriptTheorems
 import LeanPi.Session
+import LeanPi.Lock
 import LeanPi.PackageSource
 import LeanPi.Settings
 
@@ -197,5 +198,11 @@ private def sessionCommands : List String :=
 /-- error: invalid {...} notation, constructor for `Lifecycle.LifecycleState` is marked as private -/
 #guard_msgs in example (s : Lifecycle.LifecycleState Nat Nat) : Lifecycle.LifecycleState Nat Nat :=
   { s with busy := true }
+
+/-- error: Invalid `⟨...⟩` notation: Constructor for `LeanPi.Lock.LockClient` is marked as private -/
+#guard_msgs in example : Lock.LockClient := ⟨.action, false, 0⟩
+
+/-- error: invalid {...} notation, constructor for `Lock.LockClient` is marked as private -/
+#guard_msgs in example (s : Lock.LockClient) : Lock.LockClient := { s with phase := .action }
 
 end LeanPi.Verified

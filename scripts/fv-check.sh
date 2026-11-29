@@ -46,6 +46,7 @@ Permit
 ProjectAccess
 CheckedSplice
 LifecycleState
+LockClient
 '
 
 # Files that may write a witness constructor without counting (the audit
@@ -64,6 +65,7 @@ authorizeCall: LeanPi/Guard.lean LeanPi/Agent.lean
 projectInputs: LeanPi/Settings.lean
 lifecycleStep: LeanPi/Lifecycle.lean LeanPi/LifecycleTheorems.lean LeanPi/LifecycleTraces.lean LeanPi/Agent.lean
 closePending: LeanPi/Transcript.lean LeanPi/TranscriptTheorems.lean LeanPi/Agent.lean
+lockStep: LeanPi/Lock.lean LeanPi/Auth.lean LeanPi/Settings.lean
 closeTrailing: LeanPi/Transcript.lean LeanPi/TranscriptTheorems.lean
 keepUnmatched: LeanPi/Transcript.lean LeanPi/TranscriptTheorems.lean
 checkParent: LeanPi/Session.lean
@@ -74,12 +76,14 @@ fromCompactionOnly: LeanPi/Session.lean
 # Kernel modules, which own their state, and the files where production applies each
 # kernel's step function. In those files every call passes `.real`, the production variant.
 KERNEL_FILES='
+LeanPi/Lock.lean
 LeanPi/Lifecycle.lean
 LeanPi/LifecycleTheorems.lean
 LeanPi/LifecycleTraces.lean
 '
 KERNEL_CALLS='
 lifecycleStep: LeanPi/Agent.lean
+lockStep: LeanPi/Auth.lean LeanPi/Settings.lean
 '
 
 # Words that may not appear (whole word) in a specification under LeanPiSpec*/: proof holes,
@@ -92,7 +96,7 @@ SPEC_FORBIDDEN='sorry admit maxDepth trusted'
 # the parts of a row are enforced once its stage is in LEDGER_STAGES.
 LEDGER=FV-LEDGER.md
 DECISIONS=FV-DECISIONS.md
-LEDGER_STAGES='A B'
+LEDGER_STAGES='A B C'
 # The rows the ledger must have, so that no row is dropped or added unnoticed.
 STAGE_A_ROWS='L1 L2 L3 L4 L5 L6 L7 L8 L9 R1 R2 R3 R4 R6 R7 R8'
 STAGE_B_ROWS='R5 T1 T2 T3 T4'
@@ -117,6 +121,19 @@ LeanPi/RpcSession.lean 174 186 4161302763 451
 LeanPi/RpcSession.lean 212 253 1398650540 2520
 LeanPi/RpcSession.lean 265 356 2972399964 5343
 LeanPi/InteractiveCompaction.lean 163 163 3562035476 75
+LeanPi/Auth.lean 426 472 3113138943 2165
+LeanPi/Auth.lean 477 521 2875775311 1985
+LeanPi/Auth.lean 635 645 2249391993 584
+LeanPi/Auth.lean 658 659 1236839976 111
+LeanPi/Auth.lean 670 671 4106996838 117
+LeanPi/Auth.lean 685 691 4134799122 417
+LeanPi/OAuth.lean 125 158 773484173 1814
+LeanPi/OAuth.lean 172 178 34370288 481
+c/shim.c 244 279 1064587327 1498
+LeanPi/Settings.lean 42 90 3551122886 2171
+LeanPi/Settings.lean 92 94 4103929448 197
+LeanPi/Settings.lean 123 129 3446560812 353
+LeanPi/Settings.lean 134 143 805639721 529
 LeanPi/Interactive.lean 295 301 3259942911 393
 LeanPi/Interactive.lean 303 307 521786498 410
 LeanPi/Interactive.lean 471 480 1531324133 621
@@ -554,6 +571,30 @@ ${ct_command#\#print axioms }" ;;
       "checker:#model_check"[[:space:]]*|"checker:#temporal_check"[[:space:]]*|guard:?*) ;;
       *) fail "$ct_file:$ct_line: '$1 $2' must bind its own command ($3)"; continue ;;
     esac
+    if [ "$1" = K7 ] && [ "$3" = checker ]; then
+      # Pin the diagnostic, #guard_msgs and full #model_check instance for this tag.
+      # Ignore blank lines and line comments between this guard and the next tag.
+      ct_sum=$(awk -v tag="$ct_line" '
+        NR <= tag { next }
+        /^-- ledger:/ { exit }
+        NF && !/^--/ { print }
+      ' "$ct_file" | cksum)
+      case $2 in
+        verdict)                    ct_expected='1876750464 299' ;;
+        settings-lock-failure)      ct_expected='4255563353 341' ;;
+        settings-data-failure)      ct_expected='2287726650 333' ;;
+        trust-present-passing)      ct_expected='4280849915 298' ;;
+        trust-present-lock-failure) ct_expected='457502786 340' ;;
+        trust-present-data-failure) ct_expected='1376897373 347' ;;
+        trust-absent-passing)       ct_expected='2411763681 299' ;;
+        trust-absent-lock-failure)  ct_expected='610859296 341' ;;
+        trust-absent-data-failure)  ct_expected='227489520 348' ;;
+        *) fail "$ct_file:$ct_line: unknown K7 boundary case '$2'"; continue ;;
+      esac
+      if [ "$ct_sum" != "$ct_expected" ]; then
+        fail "$ct_file:$ct_line: 'K7 $2' boundary guard changed (cksum now $ct_sum, expected $ct_expected)"
+      fi
+    fi
     if [ "$2" = mutant ]; then
       lg_mutant_tags="$lg_mutant_tags
 $ct_file $ct_line $1 $4"
@@ -650,6 +691,16 @@ check_ledger() {
       refuted) check_tag "$lg_id" verdict guard ;;
       *) fail "$LEDGER row $lg_id has verdict '$lg_kind'; use theorem, checker, failing, fixed or refuted" ;;
     esac
+    if [ "$lg_id" = K7 ]; then
+      # The settings pass is the verdict. Each other boundary run needs its own pin.
+      for lg_case in trust-present trust-absent; do
+        check_tag K7 "$lg_case-passing" checker
+      done
+      for lg_case in settings trust-present trust-absent; do
+        check_tag K7 "$lg_case-lock-failure" checker
+        check_tag K7 "$lg_case-data-failure" checker
+      done
+    fi
     case $lg_kind in
       failing|fixed|refuted)
         lg_decision=$(printf '%s' "$lg_evidence" | grep -o -E 'D[0-9]+' | head -n 1)

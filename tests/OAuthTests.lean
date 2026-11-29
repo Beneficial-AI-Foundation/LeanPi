@@ -45,6 +45,22 @@ private def authFixtures : IO Unit := do
   check "a fresh credential writes nothing" ((← IO.FS.readFile path) == fresh)
   check "a fresh credential stages nothing" (← stagingDirs dir).isEmpty
 
+  -- The callback catches a lost lease and returns a credential. The commit must still fail.
+  let caught ← IO.mkRef false
+  let rejected ← (Auth.refreshOAuth "p" (pure false) (fun _ => pure true) fun _ renew => do
+    IO.FS.removeDir (dir / "auth.json.lock")
+    try renew catch e => caught.set (toString e == "Lost auth.json lock")
+    return credential "uninstalled").toBaseIO
+  check "refresh caught the lost lock" (← caught.get)
+  check "commit rejected the returned credential" (!rejected.isOk)
+  check "failed commit kept auth.json unchanged" ((← IO.FS.readFile path) == fresh)
+  let recovery ← stagingDirs dir
+  check "failed commit retained the staged credential" (recovery.size == 1)
+  for stage in recovery do
+    check "recovery holds the returned credential"
+      (storedRefresh (← IO.FS.readFile (stage / "auth.json")) "p" == some "refresh-uninstalled")
+    IO.FS.removeDirAll stage
+
   -- A refresh keeps a sibling with a lone surrogate and a `-0` byte for byte.
   let siblings := "{\"s\": \"\\ud800\", \"n\": -0, \"p\": "
   IO.FS.writeFile path (siblings ++ oauthEntry "old" ++ "}")
