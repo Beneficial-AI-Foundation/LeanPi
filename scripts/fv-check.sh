@@ -572,15 +572,28 @@ ${ct_command#\#print axioms }" ;;
       *) fail "$ct_file:$ct_line: '$1 $2' must bind its own command ($3)"; continue ;;
     esac
     if [ "$1" = K7 ] && [ "$3" = checker ]; then
+      # Pin the diagnostic, #guard_msgs and full #model_check instance for this tag.
+      # Ignore blank lines and line comments between this guard and the next tag.
+      ct_sum=$(awk -v tag="$ct_line" '
+        NR <= tag { next }
+        /^-- ledger:/ { exit }
+        NF && !/^--/ { print }
+      ' "$ct_file" | cksum)
       case $2 in
-        *-lock-failure) ct_expected='/-- error: ❌ Violation: safety_failure (violates: lean_commit_owned)' ;;
-        *-data-failure) ct_expected='/-- error: ❌ Violation: safety_failure (violates: data_kept' ;;
-        *) ct_expected='/-- info: ✅ No violation (explored ' ;;
+        verdict)                    ct_expected='1876750464 299' ;;
+        settings-lock-failure)      ct_expected='4255563353 341' ;;
+        settings-data-failure)      ct_expected='2287726650 333' ;;
+        trust-present-passing)      ct_expected='4280849915 298' ;;
+        trust-present-lock-failure) ct_expected='457502786 340' ;;
+        trust-present-data-failure) ct_expected='1376897373 347' ;;
+        trust-absent-passing)       ct_expected='2411763681 299' ;;
+        trust-absent-lock-failure)  ct_expected='610859296 341' ;;
+        trust-absent-data-failure)  ct_expected='227489520 348' ;;
+        *) fail "$ct_file:$ct_line: unknown K7 boundary case '$2'"; continue ;;
       esac
-      case $(sed -n "$((ct_line + 1))p" "$ct_file") in
-        "$ct_expected"*) ;;
-        *) fail "$ct_file:$ct_line: 'K7 $2' must pin its boundary verdict" ;;
-      esac
+      if [ "$ct_sum" != "$ct_expected" ]; then
+        fail "$ct_file:$ct_line: 'K7 $2' boundary guard changed (cksum now $ct_sum, expected $ct_expected)"
+      fi
     fi
     if [ "$2" = mutant ]; then
       lg_mutant_tags="$lg_mutant_tags
