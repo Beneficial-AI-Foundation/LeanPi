@@ -1,0 +1,7 @@
+--- a/LeanPiSpec/Smoke.lean
++++ b/LeanPiSpec/Smoke.lean
+@@ -54,3 +54,3 @@
+ #model_check interpreted { process := Fin 2 } { }
+-
++set_option veil.smt.trust /- reason -/ true in
+ #check_invariants

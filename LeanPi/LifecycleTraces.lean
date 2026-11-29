@@ -129,6 +129,9 @@ def staleEnd : List E :=
 -- before the abort.
 
 -- ledger: L3 canary
+#guard (final Variant.real [.start, .enqueue true 1, .abort]).abortRequested &&
+  (final Variant.real [.start, .enqueue true 1, .abort]).followUp == [1]
+
 -- ledger: R1 canary
 #guard (final Variant.real [.start, .enqueue true 1, .abort]).abortRequested &&
   (final Variant.real [.start, .enqueue true 1, .abort]).followUp == [1]
@@ -143,6 +146,9 @@ def staleEnd : List E :=
   (final abortFixed [.start, .enqueue true 1, .abort, settle]).followUp == [1]
 
 -- ledger: L3 mutant
+#guard continuesAfterAbort { abortFixed with abortForgotten := true }
+  [.start, .enqueue true 1, .abort, settle]
+
 -- ledger: R1 mutant
 #guard continuesAfterAbort { abortFixed with abortForgotten := true }
   [.start, .enqueue true 1, .abort, settle]
@@ -172,6 +178,9 @@ def staleEnd : List E :=
 -- with its queued messages still queued, as in Pi.
 
 -- ledger: L6 canary
+#guard effects Variant.real [.start, .enqueue true 1, settle] ==
+  [.started, .none, .continue [1] false false]
+
 -- ledger: R3 canary
 #guard effects Variant.real [.start, .enqueue true 1, settle] ==
   [.started, .none, .continue [1] false false]
@@ -180,6 +189,9 @@ def staleEnd : List E :=
 #guard strandsQueued Variant.real [.start, .enqueue true 1, .fail false true, .emitOwed false]
 
 -- ledger: L6 mutant
+#guard strandsQueued { LeanPi.Lifecycle.reportsQueued with settleIgnoresQueue := true }
+  [.start, .enqueue true 1, settle]
+
 -- ledger: R3 mutant
 #guard strandsQueued { LeanPi.Lifecycle.reportsQueued with settleIgnoresQueue := true }
   [.start, .enqueue true 1, settle]
@@ -188,6 +200,8 @@ def staleEnd : List E :=
 -- settlement in a later step, after the next prompt could be acknowledged.
 
 -- ledger: L7 canary
+#guard acks Variant.real [.start, settle, .start, settle] == [true, false, true, false]
+
 -- ledger: R2 canary
 #guard acks Variant.real [.start, settle, .start, settle] == [true, false, true, false]
 
@@ -198,6 +212,8 @@ def staleEnd : List E :=
 #guard acks failFixed [.start, .fail false true, .start, .emitOwed false] == [true, false, true]
 
 -- ledger: L7 mutant
+#guard acks { failFixed with startIgnoresBusy := true } [.start, .start] == [true, true]
+
 -- ledger: R2 mutant
 #guard acks { failFixed with startIgnoresBusy := true } [.start, .start] == [true, true]
 
@@ -205,6 +221,9 @@ def staleEnd : List E :=
 -- failed prompt settled without writing them.
 
 -- ledger: L8 canary
+#guard effects Variant.real [.start, .record 1, settle, settle] ==
+  [.started, .none, .flush [1] none, .settled false]
+
 -- ledger: R4 canary
 #guard effects Variant.real [.start, .record 1, settle, settle] ==
   [.started, .none, .flush [1] none, .settled false]
@@ -219,10 +238,11 @@ def staleEnd : List E :=
     [.started, .none, .flush [1] none, .settled false]
 
 -- ledger: L8 mutant
--- ledger: R4 mutant
 #guard effects { bashFixed with recordIgnoresBusy := true } [.start, .record 1] ==
-    [.started, .flush [] (some 1)] &&
-  settlesHolding { bashFixed with settleSkipsBash := true } [.start, .record 1, settle]
+    [.started, .flush [] (some 1)]
+
+-- ledger: R4 mutant
+#guard settlesHolding { bashFixed with settleSkipsBash := true } [.start, .record 1, settle]
 
 -- A continuation delivers a message (row R7): before the fix, the end of a run decided to
 -- continue in one step and drained the follow-up queue in another, so a `clear_queue` in between
