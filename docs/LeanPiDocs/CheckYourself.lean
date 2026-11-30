@@ -43,14 +43,18 @@ Recorded wall times come directly from `FV-LEDGER.md:90-102` (measured in a Linu
    ```
    LEANPI_LIVE=0 tests/run.sh
    ```
-   `tests/run.sh` builds `leanpi` and five Lean test binaries, runs `sh scripts/fv-check.sh`, runs four of those Lean test binaries (`leanpi-tui-tests`, `leanpi-agent-tests`, `leanpi-oauth-tests`, `leanpi-resource-tests`), and runs eight Python test files (`datasafety.py`, `mock.py` plain and `--interactive`, `oauth.py`, `tui.py`, `rpc.py`, `packages.py`, `extensions.py`, `powerline.py`).
+   `tests/run.sh` builds `leanpi` and all five Lean test binaries, runs `sh scripts/fv-check.sh`, and runs all five Lean test binaries (the script starts `leanpi-tui-tests`, `leanpi-agent-tests`, `leanpi-oauth-tests`, and `leanpi-resource-tests` directly, and `tests/mock.py` starts `leanpi-tests`, including its terminal mode).
+   It also runs eight Python test files, with `tests/mock.py` invoked twice (`datasafety.py`, `mock.py`, `oauth.py`, `tui.py`, `mock.py --interactive`, `rpc.py`, `packages.py`, `extensions.py`, `powerline.py`, see `tests/run.sh:4-18` and `tests/mock.py:650-656`).
    The Linux sandbox audit did not run the macOS link or `tests/run.sh` (`FV-LEDGER.md:120`), so no wall time is listed for it in `FV-LEDGER.md`.
 
 # Building These Docs and Slides (`docs/`)
 
 These docs and slides live in the separate Lake project in `docs/` (toolchain `leanprover/lean4:v4.35.0`).
+Because `docs/lakefile.toml` depends on `LeanPi` by path (`".."`), linking the native HTML-generator executables pulls in LeanPi's C shim (`c/shim.c`, `c/tui.c`, `c/frontmatter.c`), which requires macOS SDK headers (`curl/curl.h`) and Homebrew `libyaml` (`yaml.h`).
 
-1. Enter `docs/` and compile the documentation library, the slides library, and both HTML generators:
+## On Apple Silicon macOS (native executables)
+
+1. Enter `docs/` and build the libraries and native HTML generators:
    ```
    cd docs
    lake build
@@ -66,8 +70,29 @@ These docs and slides live in the separate Lake project in `docs/` (toolchain `l
    lake exe leanpi-slides
    ```
 
-4. Serve either output directory over local HTTP to view hover tooltips and slides cleanly in a browser:
+## On Linux or hosts without the C shim headers (interpreted)
+
+1. Enter `docs/` and build the Lean document libraries without linking the native executables:
    ```
-   python3 -m http.server -d _out/docs/html-multi
-   python3 -m http.server -d _out/slides
+   cd docs
+   lake build LeanPiDocs LeanPiSlides
    ```
+
+2. Run the manual generator interpreted:
+   ```
+   lake env lean --run LeanPiDocsMain.lean
+   ```
+
+3. Run the slide generator interpreted:
+   ```
+   lake env lean --run LeanPiSlidesMain.lean
+   ```
+
+## Viewing the HTML
+
+Serve either output directory over local HTTP to view hover tooltips and slides cleanly in a browser:
+
+```
+python3 -m http.server -d _out/docs/html-multi
+python3 -m http.server -d _out/slides
+```

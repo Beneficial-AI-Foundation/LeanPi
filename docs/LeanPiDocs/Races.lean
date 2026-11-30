@@ -16,7 +16,7 @@ tag := "races"
 
 Eight candidate concurrency races (`R1`–`R8`) were examined in stages A and B (`FV-LEDGER.md`, `FV-DECISIONS.md`).
 Six (`R1`–`R6`) came from code review, and two (`R7`, `R8`) were discovered by the Veil model in `LeanPiSpec/Lifecycle.lean`.
-Five were confirmed and fixed (`R1`, `R2`, `R4`, `R7`, `R8`), two were refuted (`R5`, `R6`), and one (`R3`) was confirmed on production and kept to match Pi 1.5.2.
+Five were confirmed and fixed (`R1`, `R2`, `R4`, `R7`, `R8`), two were refuted (`R5`, `R6`), and one (`R3`) was confirmed on the production kernel and kept to match Pi 1.5.2.
 
 :::table +header (align := left)
 *
@@ -44,7 +44,7 @@ Five were confirmed and fixed (`R1`, `R2`, `R4`, `R7`, `R8`), two were refuted (
   * *R3*
   * Review (confirmed by model)
   * An error escaping the agent call leaves a message queued during its run, with a settlement reported as `aborted = false`.
-  * *Kept as in Pi (pinned failing on production).* Matches Pi's escaping-error `finally` path. Pinned failing trace in `LeanPiSpec/Lifecycle.lean` and `LeanPi/LifecycleTraces.lean`. Passing variant `failReportsQueued := true` passes in `175` states ({name}`Lifecycle.reportsQueued_continuations`).
+  * *Kept as in Pi (pinned failing on the production kernel).* Matches Pi's escaping-error `finally` path. Pinned failing trace in `LeanPiSpec/Lifecycle.lean` and `LeanPi/LifecycleTraces.lean`. Passing variant `failReportsQueued := true` passes in `175` states ({name}`Lifecycle.reportsQueued_continuations`).
   * `D4`
 
 *
@@ -90,7 +90,7 @@ Four points distinguish how these races behave in LeanPi versus Pi 1.5.2 and how
 * *R1 split-abort schedule (`D2`).*
   Before the final serialization fix, setting `Runtime.cancelled` outside the lifecycle mutex before recording the kernel abort still let a settlement that observed cancellation claim a queued follow-up ({name}`Lifecycle.Traces.lateAbortRecord`).
   Production now records the kernel abort first under the lifecycle mutex.
-  Inside an active turn (`LeanPi/Agent.lean:214-222`), cancellation is still read before separate steering and follow-up drains, so a reader abort between those steps can precede a queued message emission.
+  Inside an active turn (`LeanPi/Agent.lean:220-227`), cancellation is still read before separate steering and follow-up drains, so a reader abort between those steps can precede a queued message emission.
 
 * *R4 append failure (`D5`).*
   When flushing held bash records succeeds, LeanPi and Pi both flush before settlement.
@@ -99,11 +99,13 @@ Four points distinguish how these races behave in LeanPi versus Pi 1.5.2 and how
 * *R8 concurrent compactions (`D17`).*
   Pi uses one shared `_compactionAbortController` field cleared by each task's `finally`.
   LeanPi keeps generation-checked cleanup as a deliberate divergence for overlapping RPC `compact` commands.
-  Admission releases before `compaction_end` and the RPC response are written, so L2 covers exclusion up to admission release.
+  Once the inner compaction starts, admission can release before `compaction_end` and the RPC response (`FV-DECISIONS.md:267-274`).
+  A failure before the inner operation starts sends the error response first and releases admission in the outer `finally` (`LeanPi/Rpc.lean:278-284`).
+  L2 covers exclusion through release.
 
 * *Deterministic macOS replays (`R2`, `R7`, `R8`).*
   Three fixed races (`R2`, `R7`, `R8`) have no deterministic macOS replay in `tests/rpc.py`, because each window lies between two statements or kernel steps of an asynchronous task (`FV-LEDGER.md:42,47,48`).
   For every fixed race, `LeanPi/LifecycleTraces.lean` and `LeanPiSpec/Lifecycle.lean` pin both the failing trace of the old variant and the passing check on {name}`Lifecycle.Variant.real`.
 
-Separate from `R1`–`R8`, the Veil lock models in stage C and phase 1 also confirmed two upstream Pi 1.5.2 lock failures at zero stall: Pi's own `auth.json` sync/async lock conflict (`LeanPiSpec/AuthLock.lean`, Run 1) and Pi's pre-lock computation for an absent `settings.json` (`K3`, `K6`, `D23`).
+Separate from `R1`–`R8`, the Veil lock models in stage C and phase 1 also pin two zero-stall failures arising from Pi 1.5.2's lock ordering: Pi's own `auth.json` sync/async lock conflict (`LeanPiSpec/AuthLock.lean`, Run 1) and Pi's pre-lock computation for an initially absent `settings.json` (`K3`, `K6`, `D23`).
 Both are described in {ref "areas"}[Verification by Area].
