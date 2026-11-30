@@ -443,7 +443,7 @@ check_spec_words() {
   done
   sw_hits=$(search -nHF -e 'Trusting SMT solver' $spec_files)
   fail_hits '' 'a specification may not trust the SMT solver' "$sw_hits"
-  if ! FV_SPEC_FILES="$spec_files" lake env lean scripts/CheckSmtTrust.lean; then
+  if ! FV_SPEC_FILES="$spec_files" lake lean scripts/CheckSmtTrust.lean; then
     fail 'SMT trust option check failed'
   fi
   end_check
