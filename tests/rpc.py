@@ -219,6 +219,7 @@ def check_rpc_commands(root, project, env):
         assert any(e["type"] == "auto_retry_end" and e["success"] for e in events)
         prompt = rpc.send("prompt", message="slow fixture")
         rpc.response(prompt)
+        rpc.until(lambda e: e["type"] == "agent_start")
         rejected = rpc.send("prompt", message="busy")
         assert rpc.response(rejected, success=False) is None
         assert rpc.call("prompt", message="queued follow-up", streamingBehavior="followUp") == {"disposition": "queued"}
@@ -226,6 +227,7 @@ def check_rpc_commands(root, project, env):
         events = rpc.until(lambda e: e.get("type") == "response" and e.get("id") == abort)
         # Like Pi, an abort stops the run: the follow-up stays queued for the next prompt.
         assert [e for e in events if e["type"] == "agent_settled"] == [{"type": "agent_settled", "aborted": True}], events
+        assert not any(e["type"] == "agent_start" for e in events), events
         assert not any(e["type"] == "message_start" and "queued follow-up" in json.dumps(e["message"])
                        for e in events), events
         assert rpc.call("clear_queue") == {"steering": [], "followUp": ["queued follow-up"]}
@@ -442,12 +444,28 @@ def check_json_attachments(project, env):
     assert any(e.get("message", {}).get("content") == [{"type": "text", "text": "stdin only"}] for e in events)
 
 
+def check_steering_continuation(project, env):
+    with Rpc().open(LEAN, project, env, "--no-session") as rpc:
+        rpc.call("prompt", message="signal retry fixture")
+        rpc.until(lambda e: e["type"] == "auto_retry_start")
+        rpc.call("steer", message="steering fixture")
+        rpc.send("abort_retry")
+        events = rpc.until(lambda e: e["type"] == "agent_settled")
+        order = [e["type"] for e in events if e["type"] in ("agent_start", "queue_update") or
+                 (e["type"] == "message_start" and e["message"]["role"] == "user")]
+        assert order == ["agent_start", "queue_update", "message_start"], events
+        update, = (e for e in events if e["type"] == "queue_update")
+        assert update["steering"] == [], update
+
+
 def check_json_signals(root, project, env):
     settings = Path(env["PI_CODING_AGENT_DIR"]) / "settings.json"
     original = settings.read_bytes()
     target = root / "compaction-signal.jsonl"
     seed_session(target, project, "hold summary fixture", "another prompt")
     try:
+        settings.write_text(json.dumps({"retry": {"baseDelayMs": 7000}, "compaction": {"enabled": False}}))
+        check_steering_continuation(project, env)
         settings.write_text(json.dumps({"retry": {"baseDelayMs": 7000},
                                         "compaction": {"reserveTokens": 128000, "keepRecentTokens": 1}}))
         for signum, start, end, args in (
