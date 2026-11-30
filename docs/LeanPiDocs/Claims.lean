@@ -187,7 +187,7 @@ Rows that are pinned as failing on the production kernel (`L6`, `R3`, matching P
   * *(b) Veil model check* + *(a) Lean theorem* + pinned traces + *(d) Test* (moved-file fixture in `tests/rpc.py`, kernel and model binding, canary + mutant `settleSkipsBash`).
   * `LeanPiSpec/Lifecycle.lean` (`failKeepsBash := true` fails. Production passes in `50` states and combined `10,461,506` states). `LeanPi/LifecycleTheorems.lean`: {name}`Lifecycle.real_settled_after_flush`. `LeanPi/LifecycleTraces.lean`. `tests/rpc.py`.
   * As L8.
-  * On append failure, LeanPi restores the unwritten suffix and still settles. The moved-file fixture checks LeanPi's settlement and later recovery of held records. D5 cites the Pi source that retains the whole list and skips settlement. The kernel and model assume the append succeeds.
+  * On append failure, LeanPi restores the unwritten suffix and still settles. The moved-file fixture checks LeanPi's settlement and later recovery of held records. D5 cites the Pi source that retains the whole list and skips settlement. The Veil check assumes successful appends. The flush-order theorem excludes `.fail _ false`, the settlement event used after a held-record write fails.
 
 *
   * *R5*
