@@ -581,6 +581,72 @@ package root, and the quoted lines are from those files.
   conditions as an error only while `veil.violationIsError` is `true`.
 - **Flip.** Delete the `weakening` check.
 
+## D38. The auth.json model for any number of processes
+
+- **Question.** How does the auth.json lock become one theorem for any number of processes, and
+  what does that theorem assume?
+- **Default.** `AuthLockAll` keeps `AuthLock`'s steps, with `type proc` and an immutable role per
+  process. Time is a set of timestamps (`now`, the lock's `mtimeAt`, LeanPi's last sample, a
+  request's start, Pi's last mtime update), so an age is a difference.
+  - Stalls are charged per hold (D30). The assumption `stall_bound` is `MaxPause ≤ 8`: LeanPi
+    touches its lock once 2 s have passed since its last sample, so a held lock is at most
+    `MaxPause + 2` s old, within Pi's sync stale threshold and both async ones:
+    `MaxPause + 2 ≤ 10 ≤ 30`.
+  - The assumption `no_pi_refresher` leaves Pi's refresher out. Row K11 covers it.
+  - The server spends the refresh token of the version that a refresher read (`spent`), and a
+    successful spend is published before unlock: a lost response and a failed byte check of
+    LeanPi's staged file are not modelled, as in `AuthLock`.
+  - `Start` clears a process's ownership, loss and compromise flags for its new operation.
+  - Seven `Tick` conditions are proved by hand, as in D32: `late_bound`, `age_pi`, `age_lean`,
+    `sample_lag`, `touched_lag`, `poll_fresh` and `timer_hold`.
+  - The kernel-bound system `AuthLockKernel.step` is a plain Lean function with one step per
+    model action. LeanPi's verify and the `rename` it guards, a stat and its `rmdir`, and Pi's
+    timer stat and its `utimes` stay separate steps. `AuthLockKernel.refines` holds for
+    `LockVariant.real`: it reads each kernel effect off `stepView` (D33). The coupling `Coupled`
+    (each LeanPi client's phase and commit flag match its program counter) holds for every
+    variant.
+- **Evidence.** `AuthLockAll.reachable_invariants` and `AuthLockKernel.safe_production`, each
+  pinned with the three standard axioms. At `MaxPause = 9`, the replay `nineTicks` breaks
+  LeanPi's ownership and freshness without Pi's refresher (row K11). The `noTouch` replay shows a
+  spend that is never stored being spent again; production cannot run its schedule.
+- **Flip.** Model a lost response or a failed byte check: a spend that is not published.
+
+## D39. LeanPi next to Pi's refresher
+
+- **Question.** Do LeanPi's ownership and freshness hold when Pi's refresher or a second LeanPi
+  refresher runs too?
+- **Default.** No. Row K11 is failing, with a theorem that states when freshness holds. LeanPi
+  stays unchanged.
+- **Evidence.**
+  - Pi's lock client has no owner token. In `proper-lockfile` 4.1.2 as bundled with Pi
+    (`dist/bundle/chunks/chunk-4KSTFUIK.js:3`, minified on one line), `acquireLock` creates the
+    lock with `options.fs.mkdir(lockfilePath, …)` and removes a stale lock with `removeLock`;
+    `updateLock` compares only `lock2.mtime.getTime()===stat.mtime.getTime()`; `unlock` deletes
+    its record and calls `removeLock`, which is `options.fs.rmdir(getLockFile(file,options), …)`
+    with no check of whose lock is at the path. Only `setLockAsCompromised` deletes the record
+    first, so that the release leaves the path alone. Its update timer fires after
+    `max(stale/2, 1000)` ms, 15 s for Pi's 30 s auth lock (`dist/core/auth-storage.js:82-123`),
+    and `withLockAsync` releases in its `finally` and ignores unlock errors
+    (`auth-storage.js:124-162`).
+  - So when a starting Pi (10 s stale threshold) takes over Pi's refresher's lock, the
+    refresher's release within 15 s removes whatever lock is at the path, LeanPi's included.
+    LeanPi's verify compares the recorded mtime only, so it can pass on another process's lock.
+    The K11 replays show this with two LeanPi refreshers and with two Pi refreshers, at zero
+    stall, and without Pi's refresher at 9 ticks late.
+  - `fresh_of_conditions_production` names the three ways a LeanPi process loses track of its
+    lock while its checks pass: it records a lock that it did not create or verify
+    (`contBroken`), a verify passes on another lock whose mtime matches (`crossMatch`), or it
+    renames in a later tick than its last verify (`lateRename`). The ghost lock generations
+    (`gen`, `lockGen`, `myGen`, `recGen`, `verGen`) stand for the identity of the directory at
+    the path, which an mtime does not capture.
+- **Possible fix, not made.** An owner token inside the lock directory: LeanPi creates a file with
+  a random name in its lock after `mkdir`, checks it at each verify and before its release, and
+  removes it before its `rmdir`. Pi's `rmdir` of a non-empty directory then fails with
+  `ENOTEMPTY`, which `withLockAsync` ignores, so Pi's release no longer removes LeanPi's lock.
+  The same failure would stop Pi from removing a stale LeanPi lock left by a crash, so the fix
+  needs its own design and proof.
+- **Flip.** Adopt a fix in LeanPi, then prove K11's freshness without the three conditions.
+
 ## D42. What fv-check checks of stage D's replays
 
 - **Question.** `fv-check.sh` builds only `LeanPi`, and `tests/run.sh` runs it on macOS. How does
