@@ -65,7 +65,7 @@ authorizeCall: LeanPi/Guard.lean LeanPi/Agent.lean
 projectInputs: LeanPi/Settings.lean
 lifecycleStep: LeanPi/Lifecycle.lean LeanPi/LifecycleTheorems.lean LeanPi/LifecycleTraces.lean LeanPi/Agent.lean
 closePending: LeanPi/Transcript.lean LeanPi/TranscriptTheorems.lean LeanPi/Agent.lean
-lockStep: LeanPi/Lock.lean LeanPi/Auth.lean LeanPi/Settings.lean
+lockStep: LeanPi/Lock.lean LeanPi/LockTheorems.lean LeanPi/LockTraces.lean LeanPi/Auth.lean LeanPi/Settings.lean
 closeTrailing: LeanPi/Transcript.lean LeanPi/TranscriptTheorems.lean
 keepUnmatched: LeanPi/Transcript.lean LeanPi/TranscriptTheorems.lean
 checkParent: LeanPi/Session.lean
@@ -77,6 +77,8 @@ fromCompactionOnly: LeanPi/Session.lean
 # kernel's step function. In those files every call passes `.real`, the production variant.
 KERNEL_FILES='
 LeanPi/Lock.lean
+LeanPi/LockTheorems.lean
+LeanPi/LockTraces.lean
 LeanPi/Lifecycle.lean
 LeanPi/LifecycleTheorems.lean
 LeanPi/LifecycleTraces.lean
@@ -96,12 +98,13 @@ SPEC_FORBIDDEN='sorry admit maxDepth trusted'
 # the parts of a row are enforced once its stage is in LEDGER_STAGES.
 LEDGER=FV-LEDGER.md
 DECISIONS=FV-DECISIONS.md
-LEDGER_STAGES='A B C'
+LEDGER_STAGES='A B C D'
 # The rows the ledger must have, so that no row is dropped or added unnoticed.
 STAGE_A_ROWS='L1 L2 L3 L4 L5 L6 L7 L8 L9 R1 R2 R3 R4 R6 R7 R8'
 STAGE_B_ROWS='R5 T1 T2 T3 T4'
 STAGE_C_ROWS='K1 K2 K3 K4 K5 K6 K7'
-LEDGER_ROWS="$STAGE_A_ROWS $STAGE_B_ROWS $STAGE_C_ROWS"
+STAGE_D_ROWS='K8 K9'
+LEDGER_ROWS="$STAGE_A_ROWS $STAGE_B_ROWS $STAGE_C_ROWS $STAGE_D_ROWS"
 
 # Spans of this repository that a model follows by hand: "file first last checksum size", where
 # the last two fields are the output of: sed -n 'FIRST,LASTp' FILE | cksum
@@ -646,7 +649,8 @@ check_ledger() {
     lg_trusted=$(printf '%s' "$lg_row" | cut -d'|' -f10 | tr -d ' ')
     if in_list "$lg_id" $STAGE_A_ROWS; then lg_expected=A
     elif in_list "$lg_id" $STAGE_B_ROWS; then lg_expected=B
-    else lg_expected=C
+    elif in_list "$lg_id" $STAGE_C_ROWS; then lg_expected=C
+    else lg_expected=D
     fi
     if [ "$lg_stage" != "$lg_expected" ]; then
       fail "$LEDGER row $lg_id has stage '$lg_stage'; expected $lg_expected"
