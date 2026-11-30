@@ -226,6 +226,7 @@ action Tick {
 action Start (p : proc) {
   require pc p = Idle
   require tpc p = TOff
+  owns p := false
   lost p := false
   comp p := false
   pc p := Want
