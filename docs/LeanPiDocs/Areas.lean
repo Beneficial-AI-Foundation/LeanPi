@@ -1,0 +1,179 @@
+import VersoManual
+import LeanPi.AuditCanary
+import LeanPi.Auth
+import LeanPi.Compat.Json
+import LeanPi.Guard
+import LeanPi.Interactive
+import LeanPi.Lifecycle
+import LeanPi.LifecycleTheorems
+import LeanPi.LifecycleTraces
+import LeanPi.Lock
+import LeanPi.PackageSource
+import LeanPi.Session
+import LeanPi.Settings
+import LeanPi.Tools
+import LeanPi.Tools.Bash
+import LeanPi.Transcript
+import LeanPi.TranscriptTheorems
+import LeanPi.Types
+
+open Verso.Genre Manual
+open Verso.Genre.Manual.InlineLean
+open LeanPi
+
+#doc (Manual) "Verification by Area" =>
+%%%
+tag := "areas"
+%%%
+
+This chapter summarizes what each verified area proves or model-checks, where LeanPi matches Pi 1.5.2, and where LeanPi deliberately diverges.
+
+# Tool Guards, Project Trust, and the Witness Audit
+
+LeanPi guards two high-impact trust boundaries with private-constructor witness types and a build-time audit: project trust (`P1`) and model-issued tool calls (`P2`).
+
+*Project trust (`P1`).*
+An untrusted repository can contain `.pi/settings.json` keys such as `shellPath`, `shellCommandPrefix`, `packages`, or `defaultTools`, as well as project skills, prompts, and `SYSTEM.md`.
+In `LeanPi/Settings.lean`, {name}`Settings.ProjectAccess` holds a project's `root` and `settings` behind a private constructor.
+The pure function {name}`Settings.projectInputs` returns `.ok none` when `trusted = false` ({name}`Settings.projectInputs_untrusted`), and private `mintAccess` preserves that property ({name}`Settings.mintAccess_untrusted`).
+`Settings.Config.project` and `Resources.Paths.project` carry `Option Settings.ProjectAccess`, and {name}`Settings.Config.projectTrusted` is derived as `config.project.isSome` so the flag cannot disagree with the witness.
+`scripts/fv-check.sh` restricts {name}`Settings.projectInputs` to `LeanPi/Settings.lean` and pins the exact count of `".pi"` and `".agents"` literals across six files (`PROJECT_DIR_LITERALS`).
+Three carve-outs stay outside this gate: `sessionDir` is still read from an untrusted project's `.pi/settings.json` for Pi parity (`LeanPi/Settings.lean:294-296`), private `readConfig` may create a lock directory when `.pi/settings.json` or its lock exists (`LeanPi/Settings.lean:92-94,279`), and `AGENTS.md`/`CLAUDE.md` (`LeanPi/Prompt.lean:6-24,53`) plus Powerline's `git` call in `cwd` (`LeanPi/Powerline.lean:255-282`) are not gated.
+
+*Tool guards (`P2`).*
+Every built-in tool ({name}`Tools.run`, `Tools.read`, `Tools.write`, `Tools.edit`, `Tools.bash`) and every extension tool's `invoke` function requires a {name}`Guard.Permit` indexed by the `ToolCall`.
+In `LeanPi/Guard.lean`, {name}`Guard.authorizeCall` is the only allowed minter of {name}`Guard.Permit`.
+Two Lean theorems cover its pure decision logic for every input: {name}`Guard.firstDenial_none` proves that {name}`Guard.firstDenial` on `Id` returns `none` if and only if every guard returns `none`, and {name}`Guard.checkGate_ok` proves that {name}`Guard.checkGate` returns `.ok ()` if and only if the call is not truncated, not aborted before guards, known, denied by no guard, and not aborted after guards.
+In `LeanPi/Agent.lean`, private `execute` catches throwing guards as `.blocked` and skips `Extension.afterToolCall` only on `.blocked`.
+This boundary covers model-issued tool calls only: RPC `bash` invokes {name}`Tools.executeBash` directly without a permit, and `scripts/fv-check.sh` restricts {name}`Tools.executeBash` to `LeanPi/Tools/Bash.lean` and `LeanPi/Rpc.lean`.
+
+*Witness and constructor audit.*
+Because Lean's `private` keyword alone does not block construction through tactics, generated wrappers such as `mk._flat_ctor`, `opaque`, or `@[extern]`, `LeanPi.lean` runs `LeanPi.Audit.run` during `lake build LeanPi`.
+It scans every constant defined outside `Init`, `Std`, `Lean`, and `Lake` (covering every `LeanPi.*` module and `Main`).
+It checks exact constructor-like referrers for all six witness types ({name}`AuditCanary`, {name}`Guard.Permit`, {name}`Settings.ProjectAccess`, {name}`Auth.CheckedSplice`, {name}`Lifecycle.LifecycleState`, and {name}`Lock.LockClient`), bans `unsafe`, `implemented_by`, initializers, and non-standard postulates (including `sorryAx`), and pins all 33 unfolded `@[extern]` signatures (`LeanPi.lean:176-209`).
+{name}`AuditCanary` and {name}`AuditCanary.mint` (`LeanPi/AuditCanary.lean`) stay in the codebase as a permanent self-test for the audit.
+
+# Package Paths
+
+`LeanPi/PackageSource.lean` parses package specifications into `.npm`, `.git`, or `.local` values ({name}`PackageSource.Source`).
+The theorem {name}`PackageSource.parse_safe` proves for every input string `raw` that:
+
+* Whenever {name}`PackageSource.parse` returns `.ok (.git g)`, every element of `g.segments` satisfies {name}`PackageSource.validPart` (non-empty, not `.` or `..`, no `/`, `\`, NUL, whitespace, or encoded `%2e`, `%2f`, `%5c`, `%00`), `g.path = "/".intercalate g.segments`, `g.repo` starts with one of `https://`, `http://`, `ssh://`, `git://`, `file://`, or `git@`, and any `g.ref = some r` does not start with `-`.
+* Whenever {name}`PackageSource.parse` returns `.ok (.npm s n v)`, `s` is non-empty and does not start with `-`.
+
+Build-time `#guard` checks in `LeanPi/PackageSource.lean:179-203` test rejected traversal and option-injection inputs (such as `git:git@../../x:a/b` and `ssh://-oProxyCommand=x@host/a/b`) alongside accepted URL forms.
+The theorem checks path components as text only (`LeanPi/PackageSource.lean:178`).
+Symlinks on disk, `git` and `npm` argument handling, and `.local` paths remain outside the theorem.
+
+# Byte-for-Byte `auth.json` Edits
+
+LeanPi edits `auth.json` with a hand-written byte splicer (`editEntry`, `LeanPi/Auth.lean:104-145`) so untouched credentials keep their exact formatting and encoding.
+Rather than verifying `editEntry`, LeanPi verifies every candidate output at runtime with {name}`Auth.checkSplice`, which returns `Option (Auth.CheckedSplice locked provider value)`.
+A {name}`Auth.CheckedSplice` witness carries proof fields stating that:
+
+* `provider` is ASCII (`c.toNat < 128` for every character), so matching the target by decoded key avoids lossy lone-surrogate collisions.
+* Both the locked file text and the candidate text pass {name}`Auth.parseDoc` (optional BOM strip, {name}`Compat.Json.parse` rejecting duplicate keys and large exponents, and single JSON object check).
+* Every sibling key keeps its exact raw key slice and raw value slice under {name}`Auth.rawMembers` and {name}`Auth.rawLookup`, backed by the Lean theorem {name}`Auth.siblings_of_check`.
+* The target entry's raw value slice equals `value.map Json.compress` (or is absent on removal).
+* {name}`Auth.outsideTarget` holds, meaning every UTF-8 byte outside the target entry and its adjacent comma and whitespace (including any byte order mark, sibling whitespace, and sibling order) is identical.
+
+Comparing raw bytes catches changes that Lean's JSON parser ignores but JavaScript's `JSON.parse` distinguishes, such as `-0` versus `0` and lone surrogates versus `U+FFFD` (`LeanPi/Auth.lean:338-375`).
+Inside the lock, private `writeEntries` (`LeanPi/Auth.lean:608-646`) follows a fixed sequence: locked read, plan decision (returning early on `.unchanged`), `editEntry`, stage a `cp -p` copy, run the refresh effect if any, check the candidate with {name}`Auth.checkSplice`, and `commit` then `rename`.
+If {name}`Auth.checkSplice` rejects the candidate, `auth.json` stays untouched.
+On rejection, login and refresh write a recovery file containing only `{provider: value}` built without `editEntry`, while logout writes nothing.
+{name}`Auth.storeOAuth` still calls private `ensureAuthFile` before locking when `auth.json` does not exist (`LeanPi/Auth.lean:555-568,657`).
+
+# Run Lifecycle Kernel
+
+The run lifecycle state shared across RPC, JSON, and interactive threads lives in {name}`Lifecycle.LifecycleState` (`LeanPi/Lifecycle.lean`), wrapped in a `Std.Mutex` inside {name}`Agent.Queues` (`LeanPi/Agent.lean`).
+Every production state transition calls {name}`Lifecycle.lifecycleStep` with {name}`Lifecycle.Variant.real` (`scripts/fv-check.sh` enforces both call sites and `.real`, and forbids `busy`, `pendingBash`, and queue fields outside kernel modules).
+Three flags stay lock-free for readers (`Runtime.cancelled`, `Runtime.retrying`, `Runtime.retryAborted`), and each write to them is its own action in the Veil model (`FV-LEDGER.md`, D11).
+
+*Safety theorems (`LeanPi/LifecycleTheorems.lean`).*
+The following properties hold as Lean theorems over {name}`Lifecycle.lifecycleStep` `.real` (axioms pinned in `LeanPi/Verified.lean`):
+
+* *Single flight (L1).* {name}`Lifecycle.real_runBegin_single` and {name}`Lifecycle.real_start_single` prove that `.runBegin` when `running = true` and `.start` when `busy = true` are refused and leave the state unchanged.
+* *Manual compaction exclusion (L2).* {name}`Lifecycle.real_exclusion` proves for every reachable kernel state that `¬ (s.busy = true ∧ s.manual = true)`. Threshold and overflow compaction belong to the active prompt and stay allowed. End notifications and RPC command responses can follow admission release (D17). LeanPi rejects an RPC `prompt` during any compaction, whereas Pi rejects it only during manual compaction or branch summary (D9).
+* *Abort and interrupt (L3, L4).* {name}`Lifecycle.real_abort_stops_run` proves that `.abort` preserves both queues, sets `abortRequested` when busy, blocks settlement continuations, forces settlements after a recorded abort to report `aborted = true`, and makes `.runBegin` start cancelled until the next `.start`. {name}`Lifecycle.real_interrupt_clears` proves that interactive `[.clear, .abort]` empties both queues and sets `cancelled = true`. Inside an active turn (`LeanPi/Agent.lean:214-222`), cancellation is read before separate steering and follow-up drains, so a reader abort between those steps can still precede a queued message emission (D2).
+* *Queue conservation (L5).* {name}`Lifecycle.real_conservation` proves for every event sequence from any kernel state that accepted plus initial queued messages are a permutation of released plus remaining queued messages. Conservation stops at kernel handoff: if appending a handed-off message to the session fails, LeanPi drops it without requeuing (D29). Both LeanPi and Pi accept `steer` and `follow_up` while idle and deliver them on the next prompt (D10).
+* *Settlement order (L7).* {name}`Lifecycle.real_settled_once` proves that over every event sequence without `.abandon` (from `owed = 0`), `.started` and `.settled` effects strictly alternate ({name}`Lifecycle.Alternates`).
+* *Bash records (L8).* {name}`Lifecycle.real_record_held` proves that `.record` while busy appends to `pendingBash` without flushing. {name}`Lifecycle.real_settled_after_flush` proves that in every reachable state, a settlement happens only with `pendingBash = []`, except after a failed flush of held records (`.fail a false`). On write failure, LeanPi restores the unwritten suffix and settles, whereas Pi retains the whole pending list and skips settlement (D5).
+* *Continuation delivery and generation-checked compaction cleanup (R7, R8).* {name}`Lifecycle.real_continue_delivers` proves that every `.continue` effect delivers a non-empty message list in the same step (`d = false`, D6). {name}`Lifecycle.real_compactEnd_own` proves that `.compactEnd gen` does nothing when `gen ≠ s.compactGen` (D17).
+
+*Failing property kept as in Pi (L6, R3).*
+"A settlement reported as not aborted leaves both queues empty" fails on production when an error escapes the agent call while messages are queued (`FV-DECISIONS.md`, D4).
+`LeanPi/LifecycleTraces.lean` pins this failure on production, including {name}`Lifecycle.Traces.steeringAcrossRuns`, where message 7 is queued during a failing run (`aborted = false`) and drained by the next run (D29).
+For the variant {name}`Lifecycle.reportsQueued` (`failReportsQueued := true`), {name}`Lifecycle.reportsQueued_continuations` proves the property as a Lean theorem.
+
+*Eventual settlement (L9).*
+`LeanPiSpec/Lifecycle.lean` checks liveness (`#temporal_check [settles] interpreted`) over two finite instances with no state constraints:
+
+* Run 1 (`maxPrompts := 2`, `maxQueued := 1`, abort, throw, one retry): `60,318` product states.
+* Run 2 (`maxPrompts := 1`, `maxQueued := 1`, one tool-call reply, one bash, `clear_queue`, `compact`): `87,993` product states.
+
+Both pass under D14's assumptions: input stops (finite command budgets), finite tool-call replies and retries, a weakly fair returning provider, and weak fairness on every action except the reader's choice of next command.
+A combined safety run (`maxPrompts := 2`, `maxQueued := 1`, `maxTurns := 1`, `maxBash := 1`, `maxCompacts := 1`, abort, clear, throw, retry) checks ordering, abort, bash flush, non-empty continuation, exclusion, and retry cancellation across `10,461,506` states (63-bit hash collision bound `< 6.0 × 10^-6`, D13).
+
+# Transcript Pairing and Session Tree
+
+Before each provider request, `LeanPi/Agent.lean:203-204` passes the history through {name}`Transcript.closePending` (`LeanPi/Transcript.lean`).
+Stage B made {name}`Transcript.closePending` pure (the caller passes the timestamp) and closed trailing open tool-call batches (T1, matching Pi, D19).
+
+*Tool-call pairing (T1, T2).*
+In `LeanPi/TranscriptTheorems.lean`, {name}`Transcript.openAfter` tracks open call ids across a message list, and {name}`Transcript.Paired` asserts `openAfter [] messages = some []`.
+For every input history where every finished assistant message satisfies {name}`Transcript.DistinctCalls` (no repeated full call ids within one message):
+
+* {name}`Transcript.closePending_paired` proves that `(closePending now messages).toList` satisfies {name}`Transcript.Paired`: every tool result answers an open call of the latest assistant message, every call of a finished assistant message receives one result before the next non-result message and before the end, and held system messages appear after the results.
+* {name}`Transcript.closePending_kept` proves (unconditionally) that filtering out tool results leaves the exact input messages except tool results and unfinished assistant messages (`error`, `aborted`, `deferred`), in order.
+
+Two Pi differences and preconditions are recorded:
+
+* LeanPi drops unmatched tool results so pairing holds, whereas Pi keeps every tool result (`FV-DECISIONS.md`, D20).
+* LeanPi does not check {name}`Transcript.DistinctCalls` or wire-id uniqueness at runtime (D21). Because {name}`ToolCall.wireId` (`LeanPi/Types.lean:313`) takes the prefix before the first `|`, distinct ids `call_x|fc_1` and `call_x|fc_2` both serialize as `call_x` in LeanPi, whereas Pi's Chat Completions adapter preserves item-level uniqueness.
+
+*Session tree and projection (T3, T4).*
+In `LeanPi/Session.lean`, private `insert` checks that each entry has a unique non-empty `id` and that any `parentId` already exists in `byId`.
+{name}`Session.insert_wellFormed` proves that a successful `insert` preserves {name}`Session.WellFormed` ({name}`Session.Ordered` plus exact `byId` lookup).
+{name}`Session.activeEntries` walks parent links using fuel `session.entries.size + 1` instead of a `while` loop (D22).
+{name}`Session.activeEntries_fuel` proves that extra fuel gives the same branch for any well-formed session, and a build-time `#guard` checks agreement with the earlier `activeEntriesLoop` from every leaf of `tests/fixtures/session-v3.jsonl`.
+For compaction projection, {name}`Session.projectEntries_split` proves that when `firstKeptEntryId` names an earlier active-branch entry, {name}`Session.projectEntries` returns the last compaction, then every {name}`Session.eligible` entry (not a system message and not an earlier compaction) from `firstKeptEntryId` up to the compaction, then every later entry.
+{name}`Session.visibleEntries_split` proves that {name}`Session.visibleEntries` drops entries removed by a `context_edit` among those projected entries.
+{name}`Session.projectEntries_noAnchor` proves that a self, missing, or off-branch anchor keeps only the compaction and later entries (before edits).
+Converting visible entries to `Message` values in {name}`Session.projected` stays outside these theorems.
+
+# Shared Lock Kernel
+
+LeanPi guards `auth.json`, `settings.json`, and `trust.json` with Pi's directory locks (`<file>.lock`, made by `mkdir` and judged stale by modification time).
+In `LeanPi/Lock.lean`, one pure client machine {name}`Lock.lockStep` drives all three files through two configurations:
+
+* {name}`Lock.LockConfig.auth` (`auth.json`): 30 s stale threshold (`staleMs := 30000`), renewed while held every 2 s (`renewMs := 2000`) and before the committing `rename` (`renewBeforeCommit := true`), bounded by a caller-checked 30 s deadline (`maxAttempts := none`).
+* {name}`Lock.LockConfig.config` (`settings.json` and `trust.json`): 10 s stale threshold (`staleMs := 10000`), never renewed (`renews := false`), at most 10 `mkdir` attempts (`maxAttempts := some 10`).
+
+The IO shells (`LeanPi/Auth.lean`, `LeanPi/Settings.lean`, and the HTTP poll in `LeanPi/OAuth.lean`) keep cancellation checks, sleep intervals, age arithmetic, and release error handling outside the kernel in spans pinned by `CITED_SPANS` (`FV-DECISIONS.md`, D27).
+
+*`auth.json` lock (P5, K1).*
+`LeanPiSpec/AuthLock.lean` and `LeanPiSpecSlow/AuthLockThreshold.lean` step LeanPi through {name}`Lock.lockStep` alongside hand-written models of Pi 1.5.2's `auth-storage.js` and `proper-lockfile` 4.1.2 (one operation per process, 1 s ticks, no state constraints):
+
+* *Run 1 (Pi only, zero stall):* fails Pi's own lock invariant. A starting Pi (`piSync`, 10 s stale) removes the lock of a Pi refresh (`piRefresher`, 15 s update timer) after 11 s, and the refresh then writes without the lock.
+* *Run 2 (LeanPi + Pi startup reader + Pi writer, zero stall):* every invariant holds (`100,096` states).
+* *Run 3 (LeanPi + Pi refresher, zero stall):* LeanPi's freshness invariant holds (`774,782` states), meaning LeanPi never commits after its lock was removed in an earlier tick. LeanPi's lock invariants and shared `no_refresh_reuse` can fail once Pi's refresher loses its lock as in Run 1.
+* *Teeth mutants:* removing LeanPi's ownership check (`skipOwnershipCheck`) or pre-rename renewal (`noRenewBeforeCommit`) breaks freshness in Run 3. Removing `touch` (`noTouch`) still passes freshness (`877,641` states): touching keeps the lock alive rather than preventing a commit without ownership.
+* *Stall thresholds (`LeanPiSpecSlow/AuthLockThreshold.lean`, LeanPi + Pi startup reader + Pi writer):*
+  * *8 ticks* of total stall by one process: every invariant holds (`5,487,352` states, collision bound `< 3 × 10^-6`, D13).
+  * *9 ticks:* LeanPi's lock and data invariants fail. Freshness still holds (`7,181,163` states).
+  * *10 ticks:* LeanPi's freshness fails.
+
+Rebinding the model to {name}`Lock.lockStep` kept every phase-1 verdict and the 8/9-tick bound unchanged (D24).
+Because ticks are whole seconds, a real-time stall below 8 s can still fail: `DESIGN.md:27` notes that if a poll sees an mtime already 2.1 s old after a quick previous touch, a 7.95 s stall lets a starting Pi see an mtime past 10 s and call `rmdir` without checking again.
+LeanPi accepts this bound (`DESIGN.md:27`).
+
+*`settings.json` and `trust.json` locks (K2–K7).*
+`LeanPiSpec/ConfigLock.lean` models one write each by LeanPi (`Lock.lockStep` with `attempts := 2`, D25) and Pi 1.5.2 (`lockSync` from `proper-lockfile` 4.1.2, including the fresh sync-adapter mtime probe `utimes` then `stat`, D26, with no state constraints):
+
+* *Zero stall, file present (`K2` settings, `K4` trust) and absent trust (`K5`):* every property holds (`122` states each). Disjoint current-schema settings updates survive and unrelated trust writes preserve `some false` distrust values.
+* *Zero stall, absent `settings.json` (`K3`, `K6` — failing on production, Pi fault, D23):* fails `data_kept`. Pi checks `existsSync`, computes its update from no file before taking the lock (`settings-manager.js:156-170`), then locks and overwrites LeanPi's entry. Pi's trust writer locks before reading (`trust-manager.js:194-207`), and flipping the Pi-model switch `piLockFirst := true` makes `K3` and `K6` pass in `122` states.
+* *Stall thresholds (`K7`, across settings present, trust present, and trust absent):*
+  * *10 ticks* of total stall by one process: every property holds (`7,287` states in each of the three scenarios).
+  * *11 ticks:* stale takeover breaks LeanPi's commit ownership (`lean_commit_owned`) and data preservation (`data_kept`, plus `distrust_kept` on trust scenarios) in all three scenarios.
+
+Two model limits apply to `K2`–`K7`: each 20 ms retry costs zero model ticks, whereas in reality a retry can carry an already-aged lock past 10 s (D25), and `ConfigLock.Write` publishes the whole file in one action, omitting partial in-place writes and a second writer interleaving mid-write after a stale takeover (D28).
