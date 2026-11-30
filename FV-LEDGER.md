@@ -6,7 +6,8 @@ enforced stage lacks a part. Each part is a build-time check in `LeanPi/` or `Le
 marked by a `-- ledger: <row> <part>` comment on the line before it:
 
 - **verdict**: for a theorem, the pinned `#print axioms` of its production instance in
-  `LeanPi/Verified.lean`; for a checker, a `#guard_msgs`-pinned `#model_check` or
+  `LeanPi/Verified.lean`, or in the specification file that proves it for a theorem about a
+  kernel-bound system (K9-K11); for a checker, a `#guard_msgs`-pinned `#model_check` or
   `#temporal_check`; for a fixed or refuted race, the check that production passes;
 - **failing**: the pinned trace on which the property fails, on production for a failing row and
   on the old behaviour for a fixed race; **passing**: the variant under which it holds;
@@ -90,6 +91,14 @@ These flags stay outside the kernels (D11). Each write to one of them is its own
   K7 holds through 10 whole model ticks and fails at 11. Real retries wait 20 ms and can cross
   the stale cutoff. K7 charges zero time for them. Config writes publish atomically in the model
   (D28).
+- **D (locks for any number of processes).** The lock kernel's gates hold over every run (K8).
+  For any number of processes and operations, with stalls charged per hold (D30), the settings
+  and trust properties hold for holds late by at most 10 ticks and any attempt limit (K9), and
+  the auth.json properties hold without Pi's refresher for holds late by at most 8 ticks (K10).
+  Next to Pi's refresher, LeanPi's ownership and freshness fail at zero stall, because Pi's lock
+  has no owner token; a theorem states three conditions under which freshness holds (K11).
+  TLC agrees with every settings and trust run, distinct-state counts included, and with one
+  run at production's ten attempts (D40, D41). Phase 2's verdicts and pins are unchanged.
 
 ### Wall times (sandbox, Linux aarch64, 8 cores)
 
@@ -104,13 +113,25 @@ Linux review rerun through `cb99d10`, using existing dependency and build caches
 2496.2 s. The fast and slow builds overlapped. Rebuilding the final sync-probe change took
 48.4 s for `LeanPiSpec`. The source audit took 1.0 s and all five test modules typechecked.
 
+From a clean clone of the stage D branch at `STAGEDHASH`, with the Veil packages already
+built, each check run on its own: `lake build LeanPi` TLEANPI; `lake build LeanPiSpec` TSPEC;
+`lake build LeanPiSpecSlow` TSLOW; `sh scripts/fv-check.sh` TFVCHECK; `sh scripts/tlc-check.sh`
+TTLC (Java and TLC from a scratch directory, D36); `lake build LeanPiDocs LeanPiSlides` in
+`docs/` TDOCS. In the working tree, `AuthLockAll` took about TAUTHALL and `ConfigLockAll` about TCONFALL.
+
 ### What stays trusted
 
 - **Theorems.** Lean's kernel and the three standard axioms (`propext`, `Classical.choice`,
-  `Quot.sound`), pinned per theorem in `LeanPi/Verified.lean`.
+  `Quot.sound`), pinned per theorem in `LeanPi/Verified.lean`, and for K9-K11 in
+  `LeanPiSpec/ConfigLockKernel.lean`, `LeanPiSpec/AuthLockKernel.lean` and
+  `LeanPiSpec/AuthLockRefines.lean`. K9 and K10 also rest on `#check_invariants` with
+  `veil.smt.trust false`, which replays each cvc5 answer as a kernel-checked proof; nine
+  conditions are proved by hand (D32, D38). The Pi and file-system steps of their systems are
+  modelled by hand, as a checker result's are.
 - **Checker results.** Veil's explicit-state checker, run interpreted, and its temporal checker,
   whose verdicts Veil proves correct in Lean. The 63-bit fingerprints have the collision bounds
-  of D13. A checker result covers the stated instance only.
+  of D13. A checker result covers the stated instance only. TLC rechecks the settings and trust
+  runs (D40); it is a cross-check, not part of any claim.
 - **Binding.** Production changes kernel state only through `lifecycleStep .real` and
   `lockStep .real`, enforced by the constructor audit and `fv-check.sh`. The code between kernel
   calls (thread control flow, file system calls) is modelled by hand. `CITED_SPANS` pins it by
@@ -118,8 +139,9 @@ Linux review rerun through `cb99d10`, using existing dependency and build caches
 - **Pi.** Pi 1.5.2's code and `proper-lockfile` 4.1.2 are read and cited by line, and modelled by
   hand.
 - **Environment.** `mkdir` is atomic. Modification times are kept to the millisecond. A tick is
-  one second, and stalls are limited by the stated budgets. Provider call ids are distinct
-  within one reply (D21), and the terminal UI's key handling refuses session changes while a
-  request runs (R6).
+  one second, and stalls are limited by the stated budgets, per hold for K9-K11 (D30). A
+  successful refresh is published before unlock (D38). Provider call ids are distinct within
+  one reply (D21), and the terminal UI's key handling refuses session changes while a request
+  runs (R6).
 - **Not checked here.** The macOS link and `tests/run.sh`, which the coordinator runs on each
   PR head.
