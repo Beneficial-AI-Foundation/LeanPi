@@ -498,8 +498,8 @@ package root, and the quoted lines are from those files.
 - **Evidence.** For the two `Tick` goals, rebuilding fails with "Tactic `assumption` failed" on
   the pointwise update `late P := if holding P then late P + 1 else late P`. Instantiating the
   initializer's condition theorems exceeds 4,000,000 heartbeats in `whnf`; its weakest
-  precondition assigns all 20 fields. `#check_invariants` takes about 30 s, well inside the
-  15 minutes and 20 hand-proved goals the plan allows.
+  precondition assigns all 20 fields. `#check_invariants` takes about 30 s with two goals proved
+  by hand; the default switches to a plain Lean proof only past 15 minutes or 20 such goals.
 - **Flip.** Delete a hand proof once Veil rebuilds the goal.
 
 ## D33. The kernel's private helpers in proofs

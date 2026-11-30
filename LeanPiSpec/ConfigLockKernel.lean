@@ -1074,4 +1074,27 @@ def pastHeld : List (Label (Fin 3)) :=
       pastHeld).any (fun c => c.leanNotOwned && c.dataLost) &&
   (run (three 0) (init (three 0)) pastHeld).isNone
 
+/-- Trust file, absent at the start: processes 0 and 1 run LeanPi, 2 runs Pi. -/
+def trust3 : Params (Fin 3) :=
+  { three 0 with trustFile := true, startExists := false }
+
+-- Canary for `distrust_kept`: with a trust file absent at the start, two LeanPi decisions and a
+-- Pi decision are all committed and kept, with no breach.
+-- ledger: K9 canary
+#guard (run trust3 (init trust3)
+      ([.start 0, .start 1, .start 2, .checkFile 2] ++ leanWrite 0 ++ piWrite 2 ++ leanWrite 1)).any
+    fun c => c.committed 0 && c.committed 1 && c.committed 2 && clean c && c.initKept &&
+      c.fileHas 0 && c.fileHas 1 && c.fileHas 2
+
+/-- Settings, absent at the start: processes 0 and 1 run LeanPi, 2 runs Pi. -/
+def absent3 : Params (Fin 3) :=
+  { three 0 with startExists := false }
+
+-- Outside `safe`'s hypothesis (no file at the start, Pi's settings writer not locking first),
+-- Pi computes its write from no file before it locks, and LeanPi's entry is lost (rows K3, K6).
+#guard (run absent3 (init absent3)
+      ([.start 2, .checkFile 2, .computeAbsent 2, .start 0] ++ leanWrite 0 ++
+        [.mkdir 2, .probeWrite 2, .probeStat 2, .write 2, .release 2])).any
+    fun c => c.dataLost && !c.fileHas 0 && !c.leanNotOwned
+
 end ConfigLockKernel

@@ -32,7 +32,8 @@ def hasMkdir (h : List (LockEvent × LockEffect)) : Bool :=
   h.contains (.mkdirResult true, .record)
 
 /-- Whether `h` ends with a verify that found the lock the client's, followed only by touches,
-recorded touches and ignored events (`VerifiedSince`, read from the last such verify). -/
+recorded touches and ignored events. A separate executable check, read from the last such
+verify, with the meaning of `VerifiedSince`; no theorem relates the two. -/
 def verified (h : List (LockEvent × LockEffect)) : Bool :=
   match (h.reverse.takeWhile fun x => x != (.verifyResult true, .sample)) with
   | rest =>
