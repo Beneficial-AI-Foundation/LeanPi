@@ -51,13 +51,19 @@ def Queues.followUp (queues : Queues) (text : String) : IO Unit := do
 private def texts (messages : List UserMessage) : Array String :=
   messages.toArray.map (·.content.textValue)
 
+private def pendingTexts (state : Kernel) : Array String × Array String :=
+  (texts state.steering, texts state.followUp)
+
+/-- Publish the pending texts before releasing the queue mutex. -/
+def Queues.withPending (queues : Queues) (publish : (Array String × Array String) → IO Unit) : IO Unit :=
+  queues.state.atomically do publish (pendingTexts (← get))
+
 def Queues.pending (queues : Queues) (clear : Bool := false) : BaseIO (Array String × Array String) := do
   if clear then
     match ← queues.apply .clear with
     | .cleared steering followUp => return (texts steering, texts followUp)
     | _ => return (#[], #[])
-  let state ← queues.read
-  return (texts state.steering, texts state.followUp)
+  return pendingTexts (← queues.read)
 
 def Queues.abort (queues : Queues) : BaseIO Unit :=
   discard (queues.apply .abort)

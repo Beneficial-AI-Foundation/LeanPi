@@ -120,8 +120,8 @@ def Runtime.compactionEnabled (rt : Runtime) (live : LiveSession) : IO Bool := d
 def queueFields (queues : Array String × Array String) : List (String × Json) :=
   [("steering", toJson queues.1), ("followUp", toJson queues.2)]
 
-def Runtime.queueUpdate (rt : Runtime) : IO Unit := do
-  rt.emit (typed "queue_update" (queueFields (← rt.queues.pending)))
+def Runtime.queueUpdate (rt : Runtime) : IO Unit :=
+  rt.queues.withPending fun pending => rt.emit (typed "queue_update" (queueFields pending))
 
 def Runtime.reset (rt : Runtime) (live : LiveSession) (sessionDir : FilePath)
     (reason : Extension.SessionStartReason) : IO Unit := do
@@ -267,12 +267,15 @@ def Runtime.preflight (rt : Runtime) : IO Unit := do
     throw (IO.userError s!"No API key found for \"{live.model.provider}\".")
 
 /-- Defer a steering dequeue notification until agent start. If preparation throws first,
-send the pending notification before the caller settles the failed run. -/
+attempt the pending notification and propagate the preparation error. -/
 def withDeferredQueueUpdate (update : IO Unit) (run : BaseIO Unit → IO Unit → IO Unit) : IO Unit := do
   let pending ← IO.mkRef false
   let flush : IO Unit := do
     if ← pending.swap false then update
-  try run (pending.set true) flush finally flush
+  try run (pending.set true) flush catch error =>
+    discard flush.toBaseIO
+    throw error
+  flush
 
 private def Runtime.submitLoop (rt : Runtime) (user : UserMessage)
     (deferUpdate : BaseIO Unit) (flushUpdate : IO Unit) : IO Unit := do

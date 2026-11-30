@@ -107,7 +107,7 @@ LEDGER_ROWS="$STAGE_A_ROWS $STAGE_B_ROWS $STAGE_C_ROWS"
 # the last two fields are the output of: sed -n 'FIRST,LASTp' FILE | cksum
 # After an edit to a span, re-read the model that cites it, then update the line.
 CITED_SPANS='
-LeanPi/Agent.lean 165 228 1010245137 3108
+LeanPi/Agent.lean 171 234 1010245137 3108
 LeanPi/Rpc.lean 35 39 533986317 182
 LeanPi/Rpc.lean 52 72 2017113107 733
 LeanPi/Rpc.lean 106 135 664428216 1551
@@ -119,7 +119,7 @@ LeanPi/RpcSession.lean 87 104 4086900709 844
 LeanPi/RpcSession.lean 134 138 3313793070 155
 LeanPi/RpcSession.lean 178 190 4161302763 451
 LeanPi/RpcSession.lean 216 257 1398650540 2520
-LeanPi/RpcSession.lean 269 374 3332859528 6064
+LeanPi/RpcSession.lean 269 377 1057622713 6114
 LeanPi/InteractiveProvider.lean 68 70 2961065805 229
 LeanPi/InteractiveProvider.lean 243 253 2088931259 686
 LeanPi/InteractiveCompaction.lean 163 163 3562035476 75

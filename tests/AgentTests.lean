@@ -27,6 +27,13 @@ private def testPromptDiagnostic : IO Unit := do
   check "steering preparation failure reports the dequeue before settlement"
     ((← events.get) == #["queue_update", "agent_settled"])
 
+#eval show IO Unit from do
+  let result ← (Rpc.withDeferredQueueUpdate (throw (IO.userError "queue write failed")) fun deferUpdate _ => do
+    deferUpdate
+    throw (IO.userError "preparing steering")).toBaseIO
+  check "a failed queue update preserves the steering preparation error"
+    (match result with | .error (.userError message) => message == "preparing steering" | _ => false)
+
 private def call (name : String) (args : List (String × Json)) : ToolCall :=
   { id := "fixture-" ++ name, name, arguments := Json.mkObj args }
 
