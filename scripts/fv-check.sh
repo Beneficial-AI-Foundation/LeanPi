@@ -119,7 +119,7 @@ LeanPi/RpcSession.lean 87 104 4086900709 844
 LeanPi/RpcSession.lean 134 138 3313793070 155
 LeanPi/RpcSession.lean 178 190 4161302763 451
 LeanPi/RpcSession.lean 216 257 1398650540 2520
-LeanPi/RpcSession.lean 269 362 4177011207 5443
+LeanPi/RpcSession.lean 269 374 3332859528 6064
 LeanPi/InteractiveProvider.lean 68 70 2961065805 229
 LeanPi/InteractiveProvider.lean 243 253 2088931259 686
 LeanPi/InteractiveCompaction.lean 163 163 3562035476 75
