@@ -441,19 +441,9 @@ check_spec_words() {
   done
   sw_hits=$(search -nHF -e 'Trusting SMT solver' $spec_files)
   fail_hits '' 'a specification may not trust the SMT solver' "$sw_hits"
-  for sw_file in $spec_files; do
-    sw_code=$(awk "$LEAN_CODE"' { print code($0) }' "$sw_file")
-    sw_hits=$(printf '%s\n' "$sw_code" | awk -v file="$sw_file" '
-      /veil[.]smt[.]trust[[:space:]]+true([^[:alnum:]_]|$)/ ||
-        (option && /^[[:space:]]*true([^[:alnum:]_]|$)/) { print file ":" NR ":" $0 }
-      /[^[:space:]]/ { option = /veil[.]smt[.]trust[[:space:]]*$/ }
-    ')
-    fail_hits '' 'a specification may not trust the SMT solver' "$sw_hits"
-    if printf '%s\n' "$sw_code" | grep -q -w -e '#check_invariants' &&
-       ! printf '%s\n' "$sw_code" | grep -q -E -e '^set_option[[:space:]]+veil[.]smt[.]trust[[:space:]]+false[[:space:]]*$'; then
-      fail "$sw_file runs #check_invariants without 'set_option veil.smt.trust false'"
-    fi
-  done
+  if ! FV_SPEC_FILES="$spec_files" lake env lean scripts/CheckSmtTrust.lean; then
+    fail 'SMT trust option check failed'
+  fi
   end_check
 }
 
