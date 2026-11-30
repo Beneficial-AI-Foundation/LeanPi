@@ -128,7 +128,7 @@ set_option veil.deferVCGeneration true
 enum owner = {nobody, reader, worker, basher}
 
 /- The reader thread. -/
-enum RPC = {RIdle, RPrompt, RPreflight, RStart, RAbortRetryFlag, RAbortKernel, RAbortWait,
+enum RPC = {RIdle, RPrompt, RPreflight, RStart, RAbortFlag, RAbortRetryFlag, RAbortKernel, RAbortWait,
   RCompactClear, RCompactBegin, RAbortRetryWrite}
 
 /- The task of the active prompt. -/
@@ -367,14 +367,33 @@ action Enqueue (followUp : Bool) {
   k := (LeanPi.Lifecycle.lifecycleStep variant k (.enqueue followUp (100 + queued))).1
 }
 
--- Reader: `abort` (`Runtime.abort`): `Runtime.cancelled`, then `Runtime.retryAborted`, then the
--- kernel event, each its own step; then `jobs.stop` waits for the active task.
+-- Production takes the lifecycle mutex before publishing either cancellation signal.
+-- The old RPC path wrote both flags before it recorded the abort in the kernel.
+procedure RequestAbort {
+  if k.busy then
+    abortedRun := true
+  if variant.abortContinues then
+    rtCancelled := true
+    rpc := RAbortRetryFlag
+  else
+    require holder = nobody
+    holder := reader
+    k := (LeanPi.Lifecycle.lifecycleStep variant k .abort).1
+    rpc := RAbortFlag
+}
+
 action Abort {
   require withAbort
   require rpc = RIdle
   require aborts < 1
   aborts := aborts + 1
   forCompact := false
+  RequestAbort
+}
+
+action AbortFlag {
+  require rpc = RAbortFlag
+  holder := nobody
   rtCancelled := true
   rpc := RAbortRetryFlag
 }
@@ -382,13 +401,14 @@ action Abort {
 action AbortRetryFlag {
   require rpc = RAbortRetryFlag
   retryAborted := true
-  rpc := RAbortKernel
+  if variant.abortContinues then
+    rpc := RAbortKernel
+  else
+    rpc := RAbortWait
 }
 
 action AbortKernel {
   require rpc = RAbortKernel
-  if k.busy then
-    abortedRun := true
   k := (LeanPi.Lifecycle.lifecycleStep variant k .abort).1
   rpc := RAbortWait
 }
@@ -439,8 +459,7 @@ action Compact {
   require compacts < maxCompacts
   compacts := compacts + 1
   forCompact := true
-  rtCancelled := true
-  rpc := RAbortRetryFlag
+  RequestAbort
 }
 
 action CompactClear {
@@ -660,6 +679,8 @@ action Settle {
       wpc := WOff
     else
       if isContinue r.2 then
+        if abortedRun then
+          turnAfterAbort := true
         if ¬ (continueMessages r.2).isEmpty ∨ ¬ k.steering.isEmpty then
           fresh := true
         steered := continueSteering r.2 && ¬ (continueMessages r.2).isEmpty
@@ -681,6 +702,8 @@ action Settle2 {
     wpc := WOff
   else
     if isContinue r.2 then
+      if abortedRun then
+        turnAfterAbort := true
       if ¬ (continueMessages r.2).isEmpty ∨ ¬ k.steering.isEmpty then
         fresh := true
       steered := continueSteering r.2 && ¬ (continueMessages r.2).isEmpty
@@ -777,7 +800,7 @@ invariant [canary_retry_cancel] canary = 7 → ¬ retryCancelled
 -- Liveness: once input stops (the budgets) and the provider keeps returning, a fairly scheduled
 -- prompt task settles every acknowledged prompt.
 temporal (only := check) [settles]
-  𝒲ℱ PromptEvent ∧ 𝒲ℱ Preflight ∧ 𝒲ℱ Start ∧ 𝒲ℱ AbortRetryFlag ∧ 𝒲ℱ AbortKernel ∧
+  𝒲ℱ PromptEvent ∧ 𝒲ℱ Preflight ∧ 𝒲ℱ Start ∧ 𝒲ℱ AbortFlag ∧ 𝒲ℱ AbortRetryFlag ∧ 𝒲ℱ AbortKernel ∧
   𝒲ℱ AbortWait ∧ 𝒲ℱ AbortRetryWrite ∧ 𝒲ℱ CompactClear ∧ 𝒲ℱ CompactBegin ∧ 𝒲ℱ CompactRun ∧
   𝒲ℱ CompactEnd ∧ 𝒲ℱ CompactDone ∧ 𝒲ℱ StaleEnd ∧ 𝒲ℱ Retry1 ∧ 𝒲ℱ Retry2 ∧ 𝒲ℱ RetryWait ∧
   𝒲ℱ RetryDone ∧

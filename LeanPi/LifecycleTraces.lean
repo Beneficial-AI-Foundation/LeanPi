@@ -145,6 +145,19 @@ def staleEnd : List E :=
     [.started, .none, .none, .settled true] &&
   (final abortFixed [.start, .enqueue true 1, .abort, settle]).followUp == [1]
 
+-- Before the abort took the lifecycle mutex, settle could see the external flag
+-- before the kernel recorded the request. The same kernel runs both schedules.
+def lateAbortRecord : List E := [.start, .enqueue true 7, settle false true, .abort]
+
+-- ledger: R1 failing
+#guard effects Variant.real lateAbortRecord == [.started, .none, .continue [7] false false, .none] &&
+  (final Variant.real lateAbortRecord).followUp.isEmpty
+
+-- ledger: R1 verdict
+#guard effects Variant.real [.start, .enqueue true 7, .abort, settle false true] ==
+    [.started, .none, .none, .settled true] &&
+  (final Variant.real [.start, .enqueue true 7, .abort, settle false true]).followUp == [7]
+
 -- ledger: L3 mutant
 #guard continuesAfterAbort { abortFixed with abortForgotten := true }
   [.start, .enqueue true 1, .abort, settle]

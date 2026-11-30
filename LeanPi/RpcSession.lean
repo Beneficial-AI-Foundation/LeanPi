@@ -132,9 +132,10 @@ def Runtime.reset (rt : Runtime) (live : LiveSession) (sessionDir : FilePath)
   Extension.startSession rt.extensions live.cwd live.saved.path reason
 
 def Runtime.abort (rt : Runtime) : BaseIO Unit := do
-  rt.cancelled.set true
+  rt.lifecycle.atomically do
+    rt.queues.abort
+    rt.cancelled.set true
   rt.retryAborted.set true
-  rt.queues.abort
 
 def Runtime.interrupted (rt : Runtime) : BaseIO Bool := do
   return (← rt.cancelled.get) || (← Terminal.interrupted)
