@@ -96,7 +96,7 @@ Four binding kinds appear across the verification work:
 `scripts/fv-check.sh` reads `FV-LEDGER.md` and fails unless every enforced row has its required build-time `-- ledger: <row> <part>` checks in `LeanPi/` or `LeanPiSpec*/` (`scripts/fv-check.sh:661-718`):
 
 * Every row needs a *canary* showing that the states the property talks about are reachable, and a *mutant* checking that a named code-side variant breaks the property (parsed by `scripts/CheckMutants.lean`).
-* A *theorem* row needs its pinned `#print axioms` verdict in `LeanPi/Verified.lean`.
+* A *theorem* row needs a tagged `#print axioms` verdict for each theorem it names. The current theorem pins are in `LeanPi/Verified.lean`.
 * A *checker* row needs its `#guard_msgs`-pinned `#model_check` or `#temporal_check` verdict.
 * A *failing* row needs a *failing* check and a *passing* check (no `verdict` tag).
 * A *fixed* row needs the old behaviour's *failing* check and a passing *verdict* check (which can be a `#guard`, a theorem, or a checker run).

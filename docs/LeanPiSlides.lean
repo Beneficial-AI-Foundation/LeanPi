@@ -166,7 +166,7 @@ R2, R7, and R8 have no deterministic macOS replay because each window lies betwe
 
 All four properties hold as Lean theorems or production-function fixes over `LeanPi/Transcript.lean` and `LeanPi/Session.lean`:
 
-* *Trailing batch fix (T1, `D19`):* {name}`Transcript.closePending` is pure and inserts a synthetic error result for each unanswered call at the end of a supplied or prepared history (as in Pi).
+* *Trailing batch fix (T1, `D19`):* {name}`Transcript.closePending` is pure. At the end of a supplied or prepared history, {name}`Transcript.closePending` inserts a synthetic error result for each call still pending from a finished assistant reply (as in Pi).
 * *Pairing (T2):* {name}`Transcript.closePending_paired` and {name}`Transcript.closePending_kept` prove that every result answers an open call, every finished call gets one result, held system messages follow results, and nothing except results and unfinished assistant messages is dropped.
   * Diverges from Pi: drops unmatched results (`D20`).
   * Unvalidated assumptions (`D21`): pairing assumes distinct full call ids in each finished reply, and wire pairing additionally requires distinct {name}`ToolCall.wireId` values.

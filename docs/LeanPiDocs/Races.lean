@@ -107,5 +107,5 @@ Four points distinguish how these races behave in LeanPi versus Pi 1.5.2 and how
   Three fixed races (`R2`, `R7`, `R8`) have no deterministic macOS replay in `tests/rpc.py`, because each window lies between two statements or kernel steps of an asynchronous task (`FV-LEDGER.md:42,47,48`).
   For every fixed race, `LeanPi/LifecycleTraces.lean` and `LeanPiSpec/Lifecycle.lean` pin both the failing trace of the old variant and the passing check on {name}`Lifecycle.Variant.real`.
 
-Separate from `R1`–`R8`, the Veil lock models in stage C and phase 1 also pin two zero-stall failures arising from Pi 1.5.2's lock ordering: Pi's own `auth.json` sync/async lock conflict (`LeanPiSpec/AuthLock.lean`, Run 1) and Pi's pre-lock computation for an initially absent `settings.json` (`K3`, `K6`, `D23`).
+Separate from `R1`–`R8`, the Veil lock models in stage C and phase 1 also pin two zero-stall failures. In auth Run 1 (`LeanPiSpec/AuthLock.lean`), Pi's startup reader removes the refresher's lock after 11 seconds, before its 15-second update. In `K3` and `K6` (`LeanPiSpec/ConfigLock.lean`, `D23`), Pi computes an update for an initially absent `settings.json` before locking and can later overwrite LeanPi's entry.
 Both are described in {ref "areas"}[Verification by Area].

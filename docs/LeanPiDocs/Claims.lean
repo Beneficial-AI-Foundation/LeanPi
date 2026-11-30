@@ -103,7 +103,7 @@ Rows that are pinned as failing on the production kernel (`L6`, `R3`, matching P
 
 *
   * *L3*
-  * RPC abort: `.abort` preserves both queues. If the kernel is busy, it records the abort (`abortRequested = true`). Until the next `.start`, `.settle` cannot continue and any settlement `.settle` emits reports `aborted = true`. An admitted `runBegin` (`running = false`) starts cancelled.
+  * RPC abort: `.abort` preserves both queues. If the kernel is busy, it sets `abortRequested = true`. Once set, the flag persists until the next `.start`. While it is set, `.settle` cannot continue, any settlement it emits reports `aborted = true`, and an admitted `.runBegin` starts cancelled.
   * *(a) Lean theorem* (kernel binding) + *(b) Veil model check* (`abort_stops_run`, `retry_cancelled`, canaries + mutant `abortForgotten`).
   * `LeanPi/LifecycleTheorems.lean`: {name}`Lifecycle.real_abort_stops_run`. `LeanPi/Verified.lean` (axioms). `LeanPi/LifecycleTraces.lean`. `LeanPiSpec/Lifecycle.lean` (`canary_retry_cancel`, combined `10,461,506` states).
   * `Std.Mutex` exclusion. `Runtime.cancelled` is lock-free for readers (D11).
@@ -223,7 +223,7 @@ Rows that are pinned as failing on the production kernel (`L6`, `R3`, matching P
 
 *
   * *T1*
-  * {name}`Transcript.closePending` is pure (caller passes the timestamp). At the end of a supplied or prepared history, it inserts a synthetic error result ({name}`Transcript.missingResult`) for each unanswered call (fixed, as in Pi, D19). Normal crash resume already appends a user message that closes the old batch.
+  * {name}`Transcript.closePending` is pure (caller passes the timestamp). At the end of a supplied or prepared history, {name}`Transcript.closePending` inserts a synthetic error result ({name}`Transcript.missingResult`) for each call still pending from a finished assistant reply (fixed, as in Pi, D19). Normal crash resume already appends a user message that closes the old batch.
   * Production function fix + build-time `#guard` failing (`closeTrailing := false`), verdict, canary, and mutant (`closeTrailing`), backed by T2 theorems.
   * `LeanPi/Transcript.lean`: {name}`Transcript.closePending`, {name}`Transcript.missingResult`. `LeanPi/TranscriptTheorems.lean`: {name}`Transcript.DistinctCalls` and `T1` `#guard`s.
   * Distinct full call ids in each finished assistant reply (for pairing) and distinct wire ids (for wire serialization, D21).
