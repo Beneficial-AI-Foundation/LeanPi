@@ -41,6 +41,10 @@ package root, and the quoted lines are from those files.
   whenever a queue was not empty and cleared `Runtime.cancelled`
   (`LeanPiSpec/Lifecycle.lean`, run R1 on the old behaviour: prompt, steer, abort, turn, end,
   settle, continue, then the kernel abort lands and the next turn starts uncancelled).
+  Recording the kernel abort after setting the external flag also allowed a settlement that
+  already saw cancellation to take a queued follow-up. LeanPi now records the kernel abort
+  first and sets the flag under the same lifecycle mutex as the continuation claim. If the
+  abort gets the mutex first, the follow-up stays queued (`lateAbortRecord` pins the old order).
 - **Flip.** `abortContinues := true` in `Variant.real` (`LeanPi/Lifecycle.lean`).
 
 ## D3. The settlement of a failed prompt
@@ -67,9 +71,16 @@ package root, and the quoted lines are from those files.
 - **Default.** None of these: the settlement reports `aborted` as before and the messages stay
   queued for the next prompt, as in Pi. The property "a settlement reported as not aborted leaves
   both queues empty" stays pinned as failing (rows L6 and R3).
-- **Evidence.** Pi's run `finally` flushes held records and emits the settlement, and does not
-  touch the queues (`dist/core/agent-session.js:1528-1535`). Trace: follow-up queued, prompt,
-  start, turn throws, fail, settled with `aborted = false`.
+- **Evidence.** The failure in this row escapes the agent call to the session. Pi catches an
+  executor error with `await this.handleRunFailure(error, abortController.signal.aborted);`
+  and emits an error turn (`pi-agent-core/dist/agent.js:358–365,380–383`). If those emissions
+  succeed, the session can continue with queued input (`dist/core/agent-session.js:1513–1519,
+  1626–1628`, `return !this._agentRunAbortRequested && this.agent.hasQueuedMessages();`).
+  If the error escapes, for example when persisting the error turn also throws, the session
+  skips that loop. Its `finally` calls `await this._emitAgentSettled();` after the flushes,
+  with `const aborted = this._agentRunAbortRequested;` (same file, lines 1528–1535, 738–745).
+  LeanPi's trace queues a follow-up, starts a prompt and raises an escaping error. With
+  successful settlement output and no abort, it settles with the follow-up still queued.
 - **Flip.** `failReportsQueued := true` in `Variant.real`: such a settlement then reports
   `aborted = true` (`reportsQueued_continuations` proves the property for that variant).
 
@@ -82,6 +93,12 @@ package root, and the quoted lines are from those files.
   `await this._emitAgentSettled();` (`dist/core/agent-session.js:1533-1535`). Before the fix,
   LeanPi's error exit left them held until the next bash record or session switch (trace: prompt,
   start, bash, record held, turn throws, fail, settled while a record is held).
+  On a write failure Pi throws from `this.sessionManager.appendMessage(bashMessage);` before
+  `this._pendingBashMessages = [];` (same file, lines 3328–3335). The session manager rolls
+  back the failed entry and executes `throw error;` (`dist/core/session-manager.js:813–830`).
+  Pi retains the whole list and skips settlement. LeanPi restores the unwritten suffix and
+  settles. The moved-file RPC fixture exercises this divergence. The kernel and model
+  check the flush decision and ordering, assuming the append succeeds.
 - **Flip.** `failKeepsBash := true` in `Variant.real`.
 
 ## D6. A `clear_queue` between the end of a run and its drain
@@ -89,17 +106,24 @@ package root, and the quoted lines are from those files.
 - **Question.** Can the end of a run decide to continue and then find the queue empty?
 - **Default.** No: the end of a run takes the next queued messages in the same kernel step that
   decides to continue. This fixes the earlier behaviour (row R7), which the model found.
-- **Evidence.** Pi decides with `return !this._agentRunAbortRequested &&
-  this.agent.hasQueuedMessages();` and calls `await this.agent.continue();` with no I/O in
-  between (`dist/core/agent-session.js:1514-1525, 1626-1628`); the agent loop then reads the
-  queues first (`pi-agent-core/dist/agent-loop.js:89-90`). Before the fix, LeanPi read the queues
+- **Evidence.** Pi awaits the decision, `if (await this._handlePostAgentRun()) {`, and then
+  calls `await this.agent.continue();` (`dist/core/agent-session.js:1515–1519`). For an
+  assistant tail, `const queuedSteering = this.steeringQueue.drain();` precedes
+  `const queuedFollowUps = this.followUpQueue.drain();`. Empty queues reach
+  `throw new Error("Cannot continue from message role: assistant");`
+  (`pi-agent-core/dist/agent.js:262–274`). Before the fix, LeanPi read the queues
   and drained them in two critical sections, so a `clear_queue` in between started a turn with no
   new message (trace: prompt, start, turn, follow-up queued, end, settle continues, clear, drain
   finds nothing, the next turn has no input).
 - **Steering.** When the end of a run continues with steering messages, it takes them as well,
   and `Agent.runMessages` then skips its first drain of the steering queue
   (`drainSteeringFirst := false`), so one-at-a-time mode still delivers one steering message per
-  turn and no system-prompt update is computed for them, as before.
+  turn and no system-prompt update is computed for them. Pi emits
+  `await emit({ type: "agent_start" });` before `await emit({ type: "message_start", message });`
+  (`pi-agent-core/dist/agent-loop.js:55–59`). The session removes the matching steering
+  message on user message start and calls `this._emitQueueUpdate();`
+  (`dist/core/agent-session.js:786–793`). LeanPi emits the continuation's steering
+  `queue_update` after `agent_start` and before the first user message.
 - **Flip.** `separateDrain := true` in `Variant.real`.
 
 ## D7. Appends during the RPC `compact` command
@@ -161,8 +185,8 @@ package root, and the quoted lines are from those files.
 - **Question.** May the kernel refuse an event that production never sends in that state?
 - **Default.** Yes, where the refusal makes a property hold for every event sequence: `start`
   refuses while busy or during a manual compaction, the `compact` command's `compactBegin`
-  refuses while busy, `settle` does nothing when not busy, and a settlement reports `aborted`
-  when the process was interrupted. Production reaches none of these: the reader handles one
+  refuses while busy or while another manual compaction owns admission, `settle` does nothing when not busy, and a settlement reports `aborted`
+  when the process was interrupted. In RPC mode the reader handles one
   command at a time and `compact` first waits for the active task (`Jobs.stop`), and
   `Terminal.interrupted` is sticky, so `aborted` already included it.
 - **Flip.** Remove the check from `lifecycleStep`.
@@ -172,7 +196,7 @@ package root, and the quoted lines are from those files.
 - **Question.** Injective state fingerprints, or Veil's 63-bit hash?
 - **Default.** The 63-bit hash, with a collision bound: if the hash behaves like a uniform
   function, a run that stores `n` states has a fingerprint collision with probability at most
-  `n(n-1)/2^64`: below `4.2 * 10^-6` for the largest lifecycle run (8,721,732 states), below
+  `n(n-1)/2^64`: below `6.0 * 10^-6` for the largest lifecycle run (10,461,506 states), below
   `3 * 10^-6` for the two auth.json lock threshold runs (5,487,352 and 7,181,163 states), and
   below `10^-7` for the others (at most 877,641 states). A collision could hide a state, so a
   passing run is a test with that error bound, not a proof.
@@ -186,7 +210,11 @@ package root, and the quoted lines are from those files.
   action), and the threads are scheduled fairly (weak fairness on every action except the
   reader's choice of the next command). More than one retry per run, the retry delay, threshold
   and overflow compaction, `Terminal.interrupted` and failures to write the output channel are
-  not modelled.
+  not modelled. The reader handles `prompt` (including streaming behavior), `steer`,
+  `follow_up`, `abort`, `abort_retry`, `clear_queue`, `compact` and `bash`. Queue modes
+  stay one-at-a-time. The session stays fixed. Queue-mode changes, session switching and
+  reset, and changes to auto-compaction or retry settings are outside these runs.
+  The combined run budgets one compact. The R8 instance budgets two.
 - **Flip.** Remove a fairness assumption from the `settles` property; the check then reports a
   run that stops at that action.
 
@@ -197,7 +225,8 @@ package root, and the quoted lines are from those files.
 - **Default.** Keep it, with `set_option veil.smt.trust false`: Veil then rebuilds each of cvc5's
   answers (six goals here) as a Lean proof that the kernel checks, and the build prints no
   "Trusting SMT solver" warning. `scripts/fv-check.sh` allows `#check_invariants` only in a file
-  that sets this option.
+  with an enclosing unscoped false setting. It parses specification commands with Lean and
+  rejects explicit true settings, including scoped overrides.
 - **Flip.** Remove the `set_option` line (and the fv-check rule) to trust cvc5's answers again.
 
 ## D16. The constructor audit for kernel states
@@ -221,13 +250,22 @@ package root, and the quoted lines are from those files.
 - **Default.** No: each compaction gets a number when it begins, and an end clears the
   compaction flags only for the latest one. This fixes the earlier behaviour (row R8), which the
   model found.
-- **Evidence.** Pi's `compact()` starts with `await this.abort();`, which waits until no
-  compaction is active (`isIdle`, `dist/core/agent-session.js:1131-1132, 2073-2083,
-  2326-2328`), and clears its own state in its `finally`
-  (`this._compactionAbortController = undefined;`, `dist/core/agent-session.js:2307-2309,
-  2449-2451`), so one compaction ends before the next begins. Before the fix, LeanPi's late
-  `finally` cleared `compacting` and `manual` during the second compaction, and a prompt could
-  start (minimized trace in the ledger row).
+- **Evidence.** Pi dispatches each line with `void handleInputLine(line);` and handles each
+  compact with `const result = await session.compact(command.customInstructions);` before
+  `return success(id, "compact", result);` (`dist/modes/rpc/rpc-mode.js:439–441,671–672`).
+  Two idle calls can both pass `await this.abort();` before either assigns
+  `this._compactionAbortController = new AbortController();` (`dist/core/agent-session.js:2326–2329`).
+  Both use the shared field. Each finally calls `this._clearManualCompactionState();`, which
+  sets `this._compactionAbortController = undefined;` (same file, lines 2307–2309, 2449–2451).
+  LeanPi keeps its generation check, a deliberate divergence for overlapping commands.
+- **Admission and output.** Pi calls `this._clearManualCompactionState();` immediately
+  before its synchronous `this._emit({` for `compaction_end`, on success and failure (same
+  file, lines 2416–2425, 2431–2439). Its comment explains that listeners may submit prompts.
+  The RPC response follows the event. LeanPi releases admission at the same boundary, but
+  another thread can start a prompt before the end event reaches stdout. L2 covers the
+  manual operation up to release. The model separates release, notification, the inner
+  finally, response and outer finally. Failure before the inner operation starts goes
+  straight to the error response and releases admission in the outer finally.
 - **Flip.** `staleCompactEnd := true` in `Variant.real`.
 
 ## D18. Which runtime steps the kernel events merge
@@ -388,3 +426,23 @@ package root, and the quoted lines are from those files.
   `ftruncate(fd, 0)`, then loops on `write` (`c/shim.c:244–279`, pinned by checksum).
 - **Flip.** Split `Write` into open/create, truncate and byte-write actions and expose the
   intermediate contents to readers and competing writers.
+
+
+## D29. Queue handoff and session append
+
+- **Question.** What happens if appending an input fails after the kernel hands it to the run?
+- **Default.** A drain or continuation transfers its messages to the caller once. If the
+  append then fails, LeanPi drops the handed-off message. Queue conservation (L5) ends at
+  handoff. It makes no claim about persistence or the run that eventually consumes a message
+  left in the queue after an error (L6).
+- **Evidence.** Pi drains before running the input, `await this.runPromptMessages(queuedSteering,
+  { skipInitialSteeringPoll: true });` (`pi-agent-core/dist/agent.js:262–270`). The session
+  removes it from the displayed queue on user message start, then calls
+  `entryId = this.sessionManager.appendMessage(event.message);` on message end
+  (`dist/core/agent-session.js:786–801,813–826`). A failed disk append rolls the session
+  entry back with `this.fileEntries.pop();` and `this.leafId = previousLeafId;` before
+  rethrowing (`dist/core/session-manager.js:816–830`). Neither path requeues the input.
+  Pi's agent can still hold it in memory (`pi-agent-core/dist/agent.js:407–410`,
+  `this._state.messages.push(event.message);`).
+- **Flip.** Restore the unappended input to its queue on failure and extend conservation
+  through the append.
