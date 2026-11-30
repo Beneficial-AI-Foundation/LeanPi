@@ -84,8 +84,8 @@ def Runtime.flushPendingBash (rt : Runtime) : IO Unit :=
   rt.lifecycle.atomically do
     if let .flush held _ ← rt.queues.apply .flushHeld then rt.appendHeld held
 
-def logPromptError (error : IO.Error) : IO Unit := do
-  (← IO.getStderr).putStrLn error.toString
+def logPromptError (error : IO.Error) : BaseIO Unit := do
+  discard <| (do (← IO.getStderr).putStrLn error.toString : IO Unit).toBaseIO
 
 /-- Settle a prompt whose task threw, under the lifecycle mutex: write the held bash records if
 the kernel releases them (they stay held if that fails), then emit the settlement in the same
@@ -313,6 +313,8 @@ def Runtime.submit (rt : Runtime) (user : UserMessage) : IO Unit := do
           last.set (some reply)
           lastId.set saved.leaf
       emit event
+      if let .agentStart := event then
+        unless steered.isEmpty do rt.queueUpdate
     initial := #[]
     steered := #[]
     wasAborted := wasAborted || result.stopReason == .aborted || (← rt.interrupted)
@@ -350,7 +352,7 @@ def Runtime.submit (rt : Runtime) (user : UserMessage) : IO Unit := do
           rt.cancelled.set false
           let messages := taken.toArray.map Message.user
           let messages ← if drainFollowUp then rt.queues.drain (← rt.modes.get).2 false else pure messages
-          unless messages.isEmpty do rt.queueUpdate
+          unless steering || messages.isEmpty do rt.queueUpdate
           return (true, messages, steering)
         | _ => return (false, #[], false)
       return (false, #[], false)
