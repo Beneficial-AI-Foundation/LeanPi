@@ -44,7 +44,10 @@ package root, and the quoted lines are from those files.
   Recording the kernel abort after setting the external flag also allowed a settlement that
   already saw cancellation to take a queued follow-up. LeanPi now records the kernel abort
   first and sets the flag under the same lifecycle mutex as the continuation claim. If the
-  abort gets the mutex first, the follow-up stays queued (`lateAbortRecord` pins the old order).
+  abort gets the mutex first, settlement leaves the follow-up queued (`lateAbortRecord` pins
+  the old order). This ordering covers the settlement claim. Inside an active agent turn,
+  cancellation is read before separate steering and follow-up drains (`LeanPi/Agent.lean:214–222`).
+  A reader abort between the read and drain can still precede a queued message emission.
 - **Flip.** Moving the two flag writes ahead of the kernel abort outside the mutex restores
   the split schedule. `abortContinues := true` restores continuation after a recorded abort.
 
