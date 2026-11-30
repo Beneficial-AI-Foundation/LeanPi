@@ -85,13 +85,13 @@ structure LifecycleState (α β : Type) where private mk ::
   cancelled : Bool
   steering : List α
   followUp : List α
-  /-- RPC and JSON mode: a prompt has started and has not settled. -/
+  /-- A prompt owns the adapter until settlement (RPC or JSON) or callback exit (interactive). -/
   busy : Bool
   /-- Bash records that completed while busy, in completion order. -/
   pendingBash : List β
   /-- A compaction is in progress. -/
   compacting : Bool
-  /-- The compaction in progress is the RPC `compact` command. -/
+  /-- The compaction in progress is manual. -/
   manual : Bool
   /-- Failed prompts that cleared `busy` and have not emitted their settlements yet. -/
   owed : Nat
@@ -126,7 +126,7 @@ inductive Event (α β : Type) where
   | prompt (behavior : Option Bool) (message : α)
   /-- The prompt passed preflight (RPC), or JSON mode runs its next prompt: the run starts. -/
   | start
-  /-- The `started` acknowledgement could not be written. -/
+  /-- Release admission after an acknowledgement write fails or an interactive prompt exits. -/
   | abandon
   /-- A bash command finished (`Runtime.recordBash`, inside the lifecycle mutex). -/
   | record (record : β)
@@ -255,6 +255,7 @@ def lifecycleStep (v : Variant) (s : LifecycleState α β) (event : Event α β)
     if s.owed > 0 then ({ s with owed := s.owed - 1 }, .settled aborted) else (s, .none)
   | .compactBegin manual =>
     if manual && s.busy && !v.compactIgnoresBusy then (s, .rejectedBusy)
+    else if manual && s.manual then (s, .rejectedCompacting)
     else
       ({ s with compacting := true, manual := s.manual || manual, compactGen := s.compactGen + 1 },
         .compactionBegan (s.compactGen + 1))

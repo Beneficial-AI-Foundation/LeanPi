@@ -121,6 +121,11 @@ def staleEnd : List E :=
 #guard effects Variant.real [.compactBegin true, .start] == [.compactionBegan 1, .rejectedCompacting] &&
   effects Variant.real [.start, .compactBegin true] == [.started, .rejectedBusy]
 
+-- Rejected manual calls cannot acquire a generation and release the first call's ownership.
+-- ledger: L2 canary
+#guard effects Variant.real [.compactBegin true, .compactBegin true, .start, .compactEnd 1, .start] ==
+  [.compactionBegan 1, .rejectedCompacting, .rejectedCompacting, .none, .started]
+
 -- ledger: L2 mutant
 #guard (final { compactIgnoresBusy := true } [.start, .compactBegin true]).busy &&
   (final { compactIgnoresBusy := true } [.start, .compactBegin true]).manual
