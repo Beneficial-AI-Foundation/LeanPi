@@ -97,8 +97,8 @@ These flags stay outside the kernels (D11). Each write to one of them is its own
   the auth.json properties hold without Pi's refresher for holds late by at most 8 ticks (K10).
   Next to Pi's refresher, LeanPi's ownership and freshness fail at zero stall, because Pi's lock
   has no owner token; a theorem states three conditions under which freshness holds (K11).
-  TLC agrees with every settings and trust run, distinct-state counts included, and with one
-  run at production's ten attempts (D40, D41). Phase 2's verdicts and pins are unchanged.
+  TLC agrees with every settings and trust run and one at ten attempts (D40, D41), on state
+  counts too where nothing fails. Phase 2's verdicts and pins are unchanged.
 
 ### Wall times (sandbox, Linux aarch64, 8 cores)
 
