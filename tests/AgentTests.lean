@@ -9,6 +9,14 @@ open Lean LeanPi System
 private def check (label : String) (condition : Bool) : IO Unit :=
   unless condition do throw (IO.userError s!"Test failed: {label}")
 
+private def testPromptDiagnostic : IO Unit := do
+  let attempted ← IO.mkRef false
+  let stderr := { (← IO.getStderr) with putStr := fun _ => do
+    attempted.set true
+    throw (IO.userError "stderr unavailable") }
+  IO.withStderr stderr <| LeanPi.Rpc.logPromptError (IO.userError "prompt failed")
+  check "prompt failure survives a diagnostic write error" (← attempted.get)
+
 private def call (name : String) (args : List (String × Json)) : ToolCall :=
   { id := "fixture-" ++ name, name, arguments := Json.mkObj args }
 
@@ -413,6 +421,7 @@ def main : List String → IO Unit
     check "persisted tool replies parse back" ((messages.filter (fun | .toolResult _ => true | _ => false)).size == 3)
     IO.println s!"Parsed persisted v3 session with {messages.size} messages and three tool results"
   | [] => do
+    testPromptDiagnostic
     testSession
     IO.FS.withTempDir fun dir => do
       testAgent dir
