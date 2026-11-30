@@ -45,7 +45,8 @@ package root, and the quoted lines are from those files.
   already saw cancellation to take a queued follow-up. LeanPi now records the kernel abort
   first and sets the flag under the same lifecycle mutex as the continuation claim. If the
   abort gets the mutex first, the follow-up stays queued (`lateAbortRecord` pins the old order).
-- **Flip.** `abortContinues := true` in `Variant.real` (`LeanPi/Lifecycle.lean`).
+- **Flip.** Moving the two flag writes ahead of the kernel abort outside the mutex restores
+  the split schedule. `abortContinues := true` restores continuation after a recorded abort.
 
 ## D3. The settlement of a failed prompt
 
@@ -148,7 +149,9 @@ package root, and the quoted lines are from those files.
   running a request or a compaction: the UI refuses the session commands while running
   (`Interactive.busyCommands`), the model and thinking cycle keys check `!state.running`, and the
   menus that change the session open only from those commands. Reads of an `IO.Ref` are atomic.
-  The terminal UI itself is not modelled.
+  Interactive prompt and manual compaction callbacks also take kernel admission before
+  reading the live session and release it in a finally. Threshold compaction runs within the
+  admitted prompt. The terminal UI itself is not modelled.
 - **Flip.** Not applicable.
 
 ## D9. A prompt during compaction inside a run
@@ -174,7 +177,7 @@ package root, and the quoted lines are from those files.
 
 - **Question.** Which run flags stay outside the lifecycle kernel?
 - **Default.** `Runtime.cancelled`, `Runtime.retrying` and `Runtime.retryAborted` stay lock-free
-  `IO.Ref`s, as before. Each write to one of them is its own action of the lifecycle model, which
+  for readers. The abort writer sets `Runtime.cancelled` under the lifecycle mutex. Each write to one of them is its own action of the lifecycle model, which
   models one retry wait per run and the `abort_retry` command. Interactive mode's `Work.cancelled`
   and the terminal UI's `running`, `compacting` and `cancelling` belong to the terminal UI, which
   is out of scope.
