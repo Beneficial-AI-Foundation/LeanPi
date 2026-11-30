@@ -84,6 +84,9 @@ def Runtime.flushPendingBash (rt : Runtime) : IO Unit :=
   rt.lifecycle.atomically do
     if let .flush held _ ← rt.queues.apply .flushHeld then rt.appendHeld held
 
+def logPromptError (error : IO.Error) : IO Unit := do
+  (← IO.getStderr).putStrLn error.toString
+
 /-- Settle a prompt whose task threw, under the lifecycle mutex: write the held bash records if
 the kernel releases them (they stay held if that fails), then emit the settlement in the same
 step that clears `busy`. -/
@@ -97,7 +100,7 @@ def Runtime.failRun (rt : Runtime) : IO Unit :=
         return effect
       let .flush held _ := effect | break
       try rt.appendHeld held catch error =>
-        (← IO.getStderr).putStrLn error.toString
+        logPromptError error
         writeHeld := false
 
 def Runtime.models (rt : Runtime) : IO (Array Model) := do

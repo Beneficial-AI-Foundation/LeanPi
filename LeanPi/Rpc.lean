@@ -67,7 +67,7 @@ private def startPrompt (rt : Runtime) (jobs : Jobs) (cmd : Command) (user : Use
   | some none => pure ()
   let task ← IO.asTask (prio := .dedicated) do
     try rt.submit user catch error =>
-      (← IO.getStderr).putStrLn error.toString
+      logPromptError error
       rt.failRun
   jobs.active.set (some task)
 
