@@ -1,0 +1,30 @@
+name = "LeanPiDocs"
+defaultTargets = ["LeanPiDocs", "LeanPiSlides", "leanpi-docs", "leanpi-slides"]
+
+[[require]]
+name = "verso"
+git = "https://github.com/leanprover/verso"
+rev = "v4.35.0"
+
+[[require]]
+name = "verso-slides"
+git = "https://github.com/leanprover/verso-slides"
+rev = "v4.35.0"
+
+[[require]]
+name = "LeanPi"
+path = ".."
+
+[[lean_lib]]
+name = "LeanPiDocs"
+
+[[lean_lib]]
+name = "LeanPiSlides"
+
+[[lean_exe]]
+name = "leanpi-docs"
+root = "LeanPiDocsMain"
+
+[[lean_exe]]
+name = "leanpi-slides"
+root = "LeanPiSlidesMain"
