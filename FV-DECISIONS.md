@@ -440,7 +440,9 @@ package root, and the quoted lines are from those files.
 - **Default.** A drain or continuation transfers its messages to the caller once. If the
   append then fails, LeanPi drops the handed-off message. Queue conservation (L5) ends at
   handoff. It makes no claim about persistence or the run that eventually consumes a message
-  left in the queue after an error (L6).
+  left in the queue after an error (L6). In `LifecycleTraces.lean`, `steeringAcrossRuns`
+  pins the first run accepting message 7 and settling with `aborted = false` after an error.
+  The next run drains message 7 from the steering queue.
 - **Evidence.** Pi drains before running the input, `await this.runPromptMessages(queuedSteering,
   { skipInitialSteeringPoll: true });` (`pi-agent-core/dist/agent.js:262–270`). The session
   removes it from the displayed queue on user message start, then calls

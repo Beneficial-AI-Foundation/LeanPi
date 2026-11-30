@@ -206,6 +206,16 @@ def lateAbortRecord : List E := [.start, .enqueue true 7, settle false true, .ab
 -- ledger: L6 failing
 #guard strandsQueued Variant.real [.start, .enqueue true 1, .fail false true, .emitOwed false]
 
+/-- The first run accepts steering and fails. The next run drains that message at startup. -/
+def steeringAcrossRuns : List E :=
+  [.start, .runBegin, .prompt (some false) 7, .runEnd, .fail false true,
+   .start, .runBegin, .drain .oneAtATime true]
+
+-- ledger: L6 failing
+#guard effects Variant.real steeringAcrossRuns ==
+    [.started, .began, .queued, .none, .settled false, .started, .began, .delivered [7]] &&
+  (final Variant.real steeringAcrossRuns).steering.isEmpty
+
 -- ledger: L6 mutant
 #guard strandsQueued { LeanPi.Lifecycle.reportsQueued with settleIgnoresQueue := true }
   [.start, .enqueue true 1, settle]
