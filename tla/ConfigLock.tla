@@ -312,4 +312,9 @@ probe_changes_stat ==
 probe_changes_record ==
   Canary = 5 => ~(s.pc["pi"] = "ProbeStat" /\ s.pc["lean"] = "Read" /\ s.lockOn
                   /\ s.lockGen = s.myGen["lean"] /\ ~s.leanRec)
+
+\* Veil's deadlock policy (`termination [quiet]`): a state with no successor must be quiet. The
+\* TLC configurations turn TLC's own deadlock check off and check this instead.
+Done(p) == s.pc[p] \in {"Done", "Failed", "Idle"}
+quiet_at_deadlock == (ENABLED Next) \/ (Done("lean") /\ Done("pi"))
 =============================================================================

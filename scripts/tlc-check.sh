@@ -22,7 +22,7 @@ PINNED='
 LeanPi/Lock.lean 1791443561 8079
 LeanPiSpec/ConfigLock.lean 3895953159 26122
 LeanPiSpec/ConfigLockTen.lean 1925708564 12160
-tla/ConfigLock.tla 1126802091 12929
+tla/ConfigLock.tla 3235186554 13224
 '
 
 # The Veil files whose runs are paired.
@@ -112,14 +112,15 @@ tlc_bool() {
   esac
 }
 
-ALL_INVARIANTS='data_kept distrust_kept lean_commit_owned lean_release_own canary_both_commit canary_takeover canary_pi_overwrites probe_changes_stat probe_changes_record'
+# The properties of ConfigLock.lean, and its deadlock policy (`termination [quiet]`).
+ALL_INVARIANTS='data_kept distrust_kept lean_commit_owned lean_release_own canary_both_commit canary_takeover canary_pi_overwrites probe_changes_stat probe_changes_record quiet_at_deadlock'
 
 # run_tlc NAME INVARIANTS CONSTANTS... : run TLC and print its output.
 run_tlc() {
   rt_name=$1 rt_invs=$2
   shift 2
   {
-    printf 'SPECIFICATION Spec\nCONSTANTS\n'
+    printf 'SPECIFICATION Spec\nCHECK_DEADLOCK FALSE\nCONSTANTS\n'
     printf '  TrustFile = %s\n  StartExists = %s\n  PiLockFirst = %s\n' \
       "$(tlc_bool "$1")" "$(tlc_bool "$2")" "$(tlc_bool "$3")"
     printf '  MaxPause = %s\n  Attempts = %s\n  IgnoreHeldLock = %s\n' "$4" "$5" "$(tlc_bool "$6")"

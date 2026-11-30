@@ -700,8 +700,11 @@ package root, and the quoted lines are from those files.
   constants, and requires: for a run with no violation, no error and the same number of distinct
   states; for a failing run, a violation of one of the properties Veil names, and a violation of
   each of them when TLC checks it alone. Veil stops at its first violating state, so a failing
-  run's state count is not compared. The script pins `LeanPi/Lock.lean`, both Veil files and the
-  TLA+ file by checksum, and is not part of `scripts/fv-check.sh`: it needs Java and TLC (D36).
+  run's state count is not compared. Deadlocks follow Veil's policy (`termination [quiet]`): TLC's
+  own deadlock check is off, and the invariant `quiet_at_deadlock` requires a state with no
+  successor to be quiet. No symmetry or view reduction is used. The script pins
+  `LeanPi/Lock.lean`, both Veil files and the TLA+ file by checksum, and is not part of
+  `scripts/fv-check.sh`: it needs Java and TLC (D36).
 - **Evidence.** All 31 runs agree: 122 states at zero stall, 7287 at 10 ticks with two attempts,
   28047 at 10 ticks with ten attempts, and the same violated properties in every failing run.
   A second checker, with its own state representation and hashing, finding the same counts is
