@@ -8,16 +8,13 @@ change it only through `lifecycleStep`. `Agent.Queues` holds it in a mutex and a
 per critical section.
 
 `lifecycleStep` is pure. It returns the new state and an effect, which tells the caller what to
-do: deliver messages, write bash records, acknowledge a prompt or emit a settlement. The caller
-performs the effect while it still holds the lock, so the order of effects is the order of
-events.
+do. RPC emits prompt acknowledgements and settlements inside the kernel critical section.
+A continuation hands messages to the caller, which appends them later. A flush similarly
+hands the caller the records to write.
 
-Each event matches one critical section of the runtime (the file and function are named on each
-constructor). The RPC runtime also holds its `lifecycle` mutex around a prompt, a bash record and
-the end of a run, so several events can run back to back without other lifecycle work in
-between. Events that run without that mutex (queue reads and drains, `clear_queue`, abort, the
-start and end of `Agent.runMessages`, the error exit of a prompt task) can interleave between
-them.
+The RPC lifecycle mutex serializes prompt admission, abort, bash recording and settlement.
+It covers both the kernel abort and the external cancellation write. Queue reads and drains,
+`clear_queue` and the start and end of `Agent.runMessages` can interleave between kernel calls.
 
 `Variant.real` is the behaviour that production runs. A `Variant` is a set of switches, each off
 in production unless `Variant.real` says otherwise: earlier behaviours, kept so that their traces
@@ -85,13 +82,13 @@ structure LifecycleState (α β : Type) where private mk ::
   cancelled : Bool
   steering : List α
   followUp : List α
-  /-- RPC and JSON mode: a prompt has started and has not settled. -/
+  /-- A prompt owns the adapter until settlement (RPC or JSON) or callback exit (interactive). -/
   busy : Bool
   /-- Bash records that completed while busy, in completion order. -/
   pendingBash : List β
   /-- A compaction is in progress. -/
   compacting : Bool
-  /-- The compaction in progress is the RPC `compact` command. -/
+  /-- The compaction in progress is manual. -/
   manual : Bool
   /-- Failed prompts that cleared `busy` and have not emitted their settlements yet. -/
   owed : Nat
@@ -126,7 +123,7 @@ inductive Event (α β : Type) where
   | prompt (behavior : Option Bool) (message : α)
   /-- The prompt passed preflight (RPC), or JSON mode runs its next prompt: the run starts. -/
   | start
-  /-- The `started` acknowledgement could not be written. -/
+  /-- Release admission after an acknowledgement write fails or an interactive prompt exits. -/
   | abandon
   /-- A bash command finished (`Runtime.recordBash`, inside the lifecycle mutex). -/
   | record (record : β)
@@ -255,6 +252,7 @@ def lifecycleStep (v : Variant) (s : LifecycleState α β) (event : Event α β)
     if s.owed > 0 then ({ s with owed := s.owed - 1 }, .settled aborted) else (s, .none)
   | .compactBegin manual =>
     if manual && s.busy && !v.compactIgnoresBusy then (s, .rejectedBusy)
+    else if manual && s.manual then (s, .rejectedCompacting)
     else
       ({ s with compacting := true, manual := s.manual || manual, compactGen := s.compactGen + 1 },
         .compactionBegan (s.compactGen + 1))

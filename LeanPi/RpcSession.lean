@@ -84,6 +84,9 @@ def Runtime.flushPendingBash (rt : Runtime) : IO Unit :=
   rt.lifecycle.atomically do
     if let .flush held _ ← rt.queues.apply .flushHeld then rt.appendHeld held
 
+def logPromptError (error : IO.Error) : BaseIO Unit := do
+  discard <| (do (← IO.getStderr).putStrLn error.toString : IO Unit).toBaseIO
+
 /-- Settle a prompt whose task threw, under the lifecycle mutex: write the held bash records if
 the kernel releases them (they stay held if that fails), then emit the settlement in the same
 step that clears `busy`. -/
@@ -97,7 +100,7 @@ def Runtime.failRun (rt : Runtime) : IO Unit :=
         return effect
       let .flush held _ := effect | break
       try rt.appendHeld held catch error =>
-        (← IO.getStderr).putStrLn error.toString
+        logPromptError error
         writeHeld := false
 
 def Runtime.models (rt : Runtime) : IO (Array Model) := do
@@ -117,8 +120,8 @@ def Runtime.compactionEnabled (rt : Runtime) (live : LiveSession) : IO Bool := d
 def queueFields (queues : Array String × Array String) : List (String × Json) :=
   [("steering", toJson queues.1), ("followUp", toJson queues.2)]
 
-def Runtime.queueUpdate (rt : Runtime) : IO Unit := do
-  rt.emit (typed "queue_update" (queueFields (← rt.queues.pending)))
+def Runtime.queueUpdate (rt : Runtime) : IO Unit :=
+  rt.queues.withPending fun pending => rt.emit (typed "queue_update" (queueFields pending))
 
 def Runtime.reset (rt : Runtime) (live : LiveSession) (sessionDir : FilePath)
     (reason : Extension.SessionStartReason) : IO Unit := do
@@ -129,9 +132,10 @@ def Runtime.reset (rt : Runtime) (live : LiveSession) (sessionDir : FilePath)
   Extension.startSession rt.extensions live.cwd live.saved.path reason
 
 def Runtime.abort (rt : Runtime) : BaseIO Unit := do
-  rt.cancelled.set true
+  rt.lifecycle.atomically do
+    rt.queues.abort
+    rt.cancelled.set true
   rt.retryAborted.set true
-  rt.queues.abort
 
 def Runtime.interrupted (rt : Runtime) : BaseIO Bool := do
   return (← rt.cancelled.get) || (← Terminal.interrupted)
@@ -262,7 +266,19 @@ def Runtime.preflight (rt : Runtime) : IO Unit := do
   unless ← live.model.available do
     throw (IO.userError s!"No API key found for \"{live.model.provider}\".")
 
-def Runtime.submit (rt : Runtime) (user : UserMessage) : IO Unit := do
+/-- Defer a steering dequeue notification until agent start. If preparation throws first,
+attempt the pending notification and propagate the preparation error. -/
+def withDeferredQueueUpdate (update : IO Unit) (run : BaseIO Unit → IO Unit → IO Unit) : IO Unit := do
+  let pending ← IO.mkRef false
+  let flush : IO Unit := do
+    if ← pending.swap false then update
+  try run (pending.set true) flush catch error =>
+    discard flush.toBaseIO
+    throw error
+  flush
+
+private def Runtime.submitLoop (rt : Runtime) (user : UserMessage)
+    (deferUpdate : BaseIO Unit) (flushUpdate : IO Unit) : IO Unit := do
   let mut initial := #[Message.user user]
   -- Steering messages that the end of the previous run took for the next turn.
   let mut steered := #[]
@@ -309,6 +325,7 @@ def Runtime.submit (rt : Runtime) (user : UserMessage) : IO Unit := do
           last.set (some reply)
           lastId.set saved.leaf
       emit event
+      if let .agentStart := event then flushUpdate
     initial := #[]
     steered := #[]
     wasAborted := wasAborted || result.stopReason == .aborted || (← rt.interrupted)
@@ -346,7 +363,8 @@ def Runtime.submit (rt : Runtime) (user : UserMessage) : IO Unit := do
           rt.cancelled.set false
           let messages := taken.toArray.map Message.user
           let messages ← if drainFollowUp then rt.queues.drain (← rt.modes.get).2 false else pure messages
-          unless messages.isEmpty do rt.queueUpdate
+          unless messages.isEmpty do
+            if steering then deferUpdate else rt.queueUpdate
           return (true, messages, steering)
         | _ => return (false, #[], false)
       return (false, #[], false)
@@ -354,5 +372,8 @@ def Runtime.submit (rt : Runtime) (user : UserMessage) : IO Unit := do
       if steering then steered := followUp else initial := followUp
       continue
     break
+
+def Runtime.submit (rt : Runtime) (user : UserMessage) : IO Unit :=
+  withDeferredQueueUpdate rt.queueUpdate (rt.submitLoop user)
 
 end LeanPi.Rpc

@@ -107,19 +107,21 @@ LEDGER_ROWS="$STAGE_A_ROWS $STAGE_B_ROWS $STAGE_C_ROWS"
 # the last two fields are the output of: sed -n 'FIRST,LASTp' FILE | cksum
 # After an edit to a span, re-read the model that cites it, then update the line.
 CITED_SPANS='
-LeanPi/Agent.lean 165 228 1010245137 3108
+LeanPi/Agent.lean 171 234 1010245137 3108
 LeanPi/Rpc.lean 35 39 533986317 182
-LeanPi/Rpc.lean 52 72 1644977498 755
+LeanPi/Rpc.lean 52 72 2017113107 733
 LeanPi/Rpc.lean 106 135 664428216 1551
 LeanPi/Rpc.lean 200 202 52708475 94
 LeanPi/Rpc.lean 272 304 3522143190 1612
 LeanPi/RpcSession.lean 59 64 1503454651 216
 LeanPi/RpcSession.lean 71 81 1387862223 525
-LeanPi/RpcSession.lean 90 101 2762640345 509
-LeanPi/RpcSession.lean 131 134 1393513485 122
-LeanPi/RpcSession.lean 174 186 4161302763 451
-LeanPi/RpcSession.lean 212 253 1398650540 2520
-LeanPi/RpcSession.lean 265 356 2972399964 5343
+LeanPi/RpcSession.lean 87 104 4086900709 844
+LeanPi/RpcSession.lean 134 138 3313793070 155
+LeanPi/RpcSession.lean 178 190 4161302763 451
+LeanPi/RpcSession.lean 216 257 1398650540 2520
+LeanPi/RpcSession.lean 269 377 1057622713 6114
+LeanPi/InteractiveProvider.lean 68 70 2961065805 229
+LeanPi/InteractiveProvider.lean 243 253 2088931259 686
 LeanPi/InteractiveCompaction.lean 163 163 3562035476 75
 LeanPi/Auth.lean 426 472 3113138943 2165
 LeanPi/Auth.lean 477 521 2875775311 1985
@@ -441,19 +443,9 @@ check_spec_words() {
   done
   sw_hits=$(search -nHF -e 'Trusting SMT solver' $spec_files)
   fail_hits '' 'a specification may not trust the SMT solver' "$sw_hits"
-  for sw_file in $spec_files; do
-    sw_code=$(awk "$LEAN_CODE"' { print code($0) }' "$sw_file")
-    sw_hits=$(printf '%s\n' "$sw_code" | awk -v file="$sw_file" '
-      /veil[.]smt[.]trust[[:space:]]+true([^[:alnum:]_]|$)/ ||
-        (option && /^[[:space:]]*true([^[:alnum:]_]|$)/) { print file ":" NR ":" $0 }
-      /[^[:space:]]/ { option = /veil[.]smt[.]trust[[:space:]]*$/ }
-    ')
-    fail_hits '' 'a specification may not trust the SMT solver' "$sw_hits"
-    if printf '%s\n' "$sw_code" | grep -q -w -e '#check_invariants' &&
-       ! printf '%s\n' "$sw_code" | grep -q -E -e '^set_option[[:space:]]+veil[.]smt[.]trust[[:space:]]+false[[:space:]]*$'; then
-      fail "$sw_file runs #check_invariants without 'set_option veil.smt.trust false'"
-    fi
-  done
+  if ! FV_SPEC_FILES="$spec_files" lake lean scripts/CheckSmtTrust.lean; then
+    fail 'SMT trust option check failed'
+  fi
   end_check
 }
 

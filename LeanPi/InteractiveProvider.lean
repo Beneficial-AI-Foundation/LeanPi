@@ -64,6 +64,11 @@ private def compact (session : IO.Ref LiveSession) (live : LiveSession) (parts :
   emit (.agent (.messageEnd (.compactionSummary summary)))
   return true
 
+-- Keep admission across session preparation, the agent run and the final queue cleanup.
+private def withPrompt (queues : LeanPi.Agent.Queues) (run : IO Unit) : IO Unit := do
+  let .started ← queues.apply .start | throw (IO.userError "Agent is already processing.")
+  try run finally discard (queues.apply .abandon)
+
 def providerAgent (opts : AgentPrint.Args) (extensions : Array Extension := #[]) : IO Agent := do
   let dir ← Settings.agentDir
   let cwd ← IO.currentDir
@@ -236,12 +241,16 @@ def providerAgent (opts : AgentPrint.Args) (extensions : Array Extension := #[])
       let result ← IO.Process.output { cmd := "pbcopy" } (some text)
       unless result.exitCode == 0 do throw (IO.userError "Could not copy to the clipboard")
     compact := some fun focus emit cancelled => do
-      let live ← current.get
-      let tools := Extension.declarations extensions live.settings.tools
-      let parts ← Prompt.sections dir live.cwd tools live.settings.project live.resources.skills
-      let changed ← compact current live parts (some focus) emit cancelled
-      emit (.status (if changed then "Context compacted" else "Nothing to compact"))
-    submit := fun prompt emit cancelled => do
+      let .compactionBegan gen ← queues.apply (.compactBegin true) |
+        throw (IO.userError "Agent is already processing.")
+      try
+        let live ← current.get
+        let tools := Extension.declarations extensions live.settings.tools
+        let parts ← Prompt.sections dir live.cwd tools live.settings.project live.resources.skills
+        let changed ← compact current live parts (some focus) emit cancelled
+        emit (.status (if changed then "Context compacted" else "Nothing to compact"))
+      finally discard (queues.apply (.compactEnd gen))
+    submit := fun prompt emit cancelled => withPrompt queues do
       let live ← ensure (← current.get)
       let live ← remember live
       current.set live

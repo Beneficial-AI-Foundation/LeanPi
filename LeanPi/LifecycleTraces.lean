@@ -121,6 +121,11 @@ def staleEnd : List E :=
 #guard effects Variant.real [.compactBegin true, .start] == [.compactionBegan 1, .rejectedCompacting] &&
   effects Variant.real [.start, .compactBegin true] == [.started, .rejectedBusy]
 
+-- Rejected manual calls cannot acquire a generation and release the first call's ownership.
+-- ledger: L2 canary
+#guard effects Variant.real [.compactBegin true, .compactBegin true, .start, .compactEnd 1, .start] ==
+  [.compactionBegan 1, .rejectedCompacting, .rejectedCompacting, .none, .started]
+
 -- ledger: L2 mutant
 #guard (final { compactIgnoresBusy := true } [.start, .compactBegin true]).busy &&
   (final { compactIgnoresBusy := true } [.start, .compactBegin true]).manual
@@ -144,6 +149,19 @@ def staleEnd : List E :=
   effects abortFixed [.start, .enqueue true 1, .abort, settle] ==
     [.started, .none, .none, .settled true] &&
   (final abortFixed [.start, .enqueue true 1, .abort, settle]).followUp == [1]
+
+-- Before the abort took the lifecycle mutex, settle could see the external flag
+-- before the kernel recorded the request. The same kernel runs both schedules.
+def lateAbortRecord : List E := [.start, .enqueue true 7, settle false true, .abort]
+
+-- ledger: R1 failing
+#guard effects Variant.real lateAbortRecord == [.started, .none, .continue [7] false false, .none] &&
+  (final Variant.real lateAbortRecord).followUp.isEmpty
+
+-- ledger: R1 verdict
+#guard effects Variant.real [.start, .enqueue true 7, .abort, settle false true] ==
+    [.started, .none, .none, .settled true] &&
+  (final Variant.real [.start, .enqueue true 7, .abort, settle false true]).followUp == [7]
 
 -- ledger: L3 mutant
 #guard continuesAfterAbort { abortFixed with abortForgotten := true }
@@ -187,6 +205,16 @@ def staleEnd : List E :=
 
 -- ledger: L6 failing
 #guard strandsQueued Variant.real [.start, .enqueue true 1, .fail false true, .emitOwed false]
+
+/-- The first run accepts steering and fails. The next run drains that message at startup. -/
+def steeringAcrossRuns : List E :=
+  [.start, .runBegin, .prompt (some false) 7, .runEnd, .fail false true,
+   .start, .runBegin, .drain .oneAtATime true]
+
+-- ledger: L6 failing
+#guard effects Variant.real steeringAcrossRuns ==
+    [.started, .began, .queued, .none, .settled false, .started, .began, .delivered [7]] &&
+  (final Variant.real steeringAcrossRuns).steering.isEmpty
 
 -- ledger: L6 mutant
 #guard strandsQueued { LeanPi.Lifecycle.reportsQueued with settleIgnoresQueue := true }

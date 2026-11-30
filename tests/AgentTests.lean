@@ -9,6 +9,31 @@ open Lean LeanPi System
 private def check (label : String) (condition : Bool) : IO Unit :=
   unless condition do throw (IO.userError s!"Test failed: {label}")
 
+private def testPromptDiagnostic : IO Unit := do
+  let attempted ← IO.mkRef false
+  let stderr := { (← IO.getStderr) with putStr := fun _ => do
+    attempted.set true
+    throw (IO.userError "stderr unavailable") }
+  IO.withStderr stderr <| LeanPi.Rpc.logPromptError (IO.userError "prompt failed")
+  check "prompt failure survives a diagnostic write error" (← attempted.get)
+
+#eval show IO Unit from do
+  let events ← IO.mkRef (#[] : Array String)
+  try
+    Rpc.withDeferredQueueUpdate (events.modify (·.push "queue_update")) fun deferUpdate _ => do
+      deferUpdate
+      throw (IO.userError "preparing steering")
+  catch _ => events.modify (·.push "agent_settled")
+  check "steering preparation failure reports the dequeue before settlement"
+    ((← events.get) == #["queue_update", "agent_settled"])
+
+#eval show IO Unit from do
+  let result ← (Rpc.withDeferredQueueUpdate (throw (IO.userError "queue write failed")) fun deferUpdate _ => do
+    deferUpdate
+    throw (IO.userError "preparing steering")).toBaseIO
+  check "a failed queue update preserves the steering preparation error"
+    (match result with | .error (.userError message) => message == "preparing steering" | _ => false)
+
 private def call (name : String) (args : List (String × Json)) : ToolCall :=
   { id := "fixture-" ++ name, name, arguments := Json.mkObj args }
 
@@ -413,6 +438,7 @@ def main : List String → IO Unit
     check "persisted tool replies parse back" ((messages.filter (fun | .toolResult _ => true | _ => false)).size == 3)
     IO.println s!"Parsed persisted v3 session with {messages.size} messages and three tool results"
   | [] => do
+    testPromptDiagnostic
     testSession
     IO.FS.withTempDir fun dir => do
       testAgent dir

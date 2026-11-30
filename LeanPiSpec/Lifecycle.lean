@@ -31,8 +31,8 @@ interpreted: a compiled checker needs the module system and links the package's 
   it. A compact task that a prompt task replaced in `jobs.active` keeps running until its
   `finally`.
 - **Provider.** Each turn of the prompt task is one provider call. It returns a final reply, a
-  reply with tool calls, a retryable error or throws, and it returns at once when it sees a
-  cancellation. Replies with tool calls and retries are limited by budgets, so every run has
+  reply with tool calls or a retryable error. A throw stands for an exception that escapes
+  the turn, including its error handling. A cancelled call returns at once. Replies with tool calls and retries are limited by budgets, so every run has
   finite work.
 - **Output.** Ghost state records the order of `started` acknowledgements and settlements.
 
@@ -44,15 +44,15 @@ The actions follow these spans, which `scripts/fv-check.sh` pins by checksum (`C
 - `LeanPi/Rpc.lean:52-72` (`startPrompt`): `Preflight`, `Start`, and the start of `Fail`.
 - `LeanPi/Rpc.lean:106-135` (`prompt`, `steer`, `follow_up`): `PromptLock`, `PromptEvent`, `Enqueue`.
 - `LeanPi/Rpc.lean:200-202` (`abort_retry`): `AbortRetry`, `AbortRetryWrite`.
-- `LeanPi/Rpc.lean:272-304` (`compact`, `bash`): `Compact`, `CompactClear`, `CompactBegin`, `CompactDone`,
+- `LeanPi/Rpc.lean:272-304` (`compact`, `bash`): `Compact`, `CompactClear`, `CompactBegin`, `CompactRespond`, `CompactDone`,
   `StaleEnd`, `Bash`.
 - `LeanPi/RpcSession.lean:71-81` (`appendHeld`, `recordBash`): `Record`.
-- `LeanPi/RpcSession.lean:90-101` (`failRun`): `Fail`, `Fail2`.
-- `LeanPi/RpcSession.lean:131-134` (`Runtime.abort`): `Abort`, `AbortRetryFlag`, `AbortKernel`.
-- `LeanPi/RpcSession.lean:174-186` (`waitRetry`): `Retry1`, `Retry2`, `RetryWait`, `RetryDone`.
-- `LeanPi/RpcSession.lean:212-253` (`Runtime.compact`): `CompactRun`, `CompactEnd`.
-- `LeanPi/RpcSession.lean:265-356` (`Runtime.submit`): `Begin` to `ContDrain`, `End`'s retry decision.
-- `LeanPi/Agent.lean:165-228` (`runMessages`): `Begin`, `Drain0`, `Turn`, `After`, `Follow`, `End`.
+- `LeanPi/RpcSession.lean:87-104` (`logPromptError`, `failRun`): `Fail`, `Fail2`.
+- `LeanPi/RpcSession.lean:134-138` (`Runtime.abort`): `RequestAbort`, `AbortFlag`, `AbortRetryFlag`.
+- `LeanPi/RpcSession.lean:178-190` (`waitRetry`): `Retry1`, `Retry2`, `RetryWait`, `RetryDone`.
+- `LeanPi/RpcSession.lean:216-257` (`Runtime.compact`): `CompactRun`, `CompactEnd`, `CompactNotify`, `CompactInnerFinally`.
+- `LeanPi/RpcSession.lean:269-377` (`Runtime.submit`, `submitLoop`): `Begin` to `ContDrain`, `End`'s retry decision.
+- `LeanPi/Agent.lean:171-234` (`runMessages`): `Begin`, `Drain0`, `Turn`, `After`, `Follow`, `End`.
 
 `Fail` with `splitFail`, `Tail`, `ContDrain` with `separateDrain` and `StaleEnd` with
 `staleCompactEnd` follow the code before the fixes recorded in `FV-DECISIONS.md` (D3, D6, D17).
@@ -62,6 +62,8 @@ The actions follow these spans, which `scripts/fv-check.sh` pins by checksum (`C
 - More than one retry per run, the retry's delay, overflow and threshold compaction inside a
   run, and `Terminal.interrupted`.
 - Failures to write the output channel or the session file (except the failure of a prompt task).
+- Queue modes stay one-at-a-time. Session switching, reset, and changes to automatic retry or
+  compaction settings are outside the command budgets.
 - Extension commands and preflight failures; `get_state`, which only reads.
 
 ## Properties
@@ -128,7 +130,7 @@ set_option veil.deferVCGeneration true
 enum owner = {nobody, reader, worker, basher}
 
 /- The reader thread. -/
-enum RPC = {RIdle, RPrompt, RPreflight, RStart, RAbortRetryFlag, RAbortKernel, RAbortWait,
+enum RPC = {RIdle, RPrompt, RPreflight, RStart, RAbortFlag, RAbortRetryFlag, RAbortKernel, RAbortWait,
   RCompactClear, RCompactBegin, RAbortRetryWrite}
 
 /- The task of the active prompt. -/
@@ -137,7 +139,7 @@ enum WPC = {WOff, WBegin, WDrain0, WTurn, WAfter, WFollow, WEnd, WSettle, WSettl
 
 /- The task of the latest `compact` command: before `Runtime.compact` marks compaction, while it
 summarizes, and after it ends, before the task's own `finally`. -/
-enum CPC = {CIdle, CRun, CEnd, CTail}
+enum CPC = {CIdle, CRun, CEnd, CNotify, CInnerFinally, CRespond, CTail}
 
 /- The task that `jobs.active` holds, which `jobs.stop` waits for. -/
 enum task = {noTask, promptTask, compactTask}
@@ -185,8 +187,8 @@ individual active : task
 individual cpc : CPC
 individual cgen : Nat
 individual cgen2 : Nat
--- Earlier compact tasks whose `finally` has not run yet, with the numbers they end.
-individual staleGens : List Nat
+-- Displaced compact tasks retain both generation numbers and their remaining completion steps.
+individual staleTasks : List (Nat × Nat × CPC)
 -- The reader is stopping the active task for a `compact` command.
 individual forCompact : Bool
 
@@ -220,7 +222,7 @@ individual abortRetries : Nat
 individual unsettled : Nat
 individual orderBroken : Bool
 individual abortedRun : Bool
-individual turnAfterAbort : Bool
+individual workAfterAbort : Bool
 individual settledQueued : Bool
 individual settledHolding : Bool
 individual emptyTurn : Bool
@@ -250,7 +252,7 @@ after_init {
   cpc := CIdle
   cgen := 0
   cgen2 := 0
-  staleGens := []
+  staleTasks := []
   forCompact := false
   promptMsg := 0
   promptBehavior := none
@@ -272,7 +274,7 @@ after_init {
   unsettled := 0
   orderBroken := false
   abortedRun := false
-  turnAfterAbort := false
+  workAfterAbort := false
   settledQueued := false
   settledHolding := false
   emptyTurn := false
@@ -367,14 +369,32 @@ action Enqueue (followUp : Bool) {
   k := (LeanPi.Lifecycle.lifecycleStep variant k (.enqueue followUp (100 + queued))).1
 }
 
--- Reader: `abort` (`Runtime.abort`): `Runtime.cancelled`, then `Runtime.retryAborted`, then the
--- kernel event, each its own step; then `jobs.stop` waits for the active task.
+-- Production takes the lifecycle mutex before publishing either cancellation signal.
+-- The old RPC path wrote both flags before it recorded the abort in the kernel.
+procedure RequestAbort {
+  if k.busy then
+    abortedRun := true
+  if variant.abortContinues then
+    rtCancelled := true
+    rpc := RAbortRetryFlag
+  else
+    holder := reader
+    k := (LeanPi.Lifecycle.lifecycleStep variant k .abort).1
+    rpc := RAbortFlag
+}
+
 action Abort {
   require withAbort
-  require rpc = RIdle
+  require rpc = RIdle ∧ (variant.abortContinues ∨ holder = nobody)
   require aborts < 1
   aborts := aborts + 1
   forCompact := false
+  RequestAbort
+}
+
+action AbortFlag {
+  require rpc = RAbortFlag
+  holder := nobody
   rtCancelled := true
   rpc := RAbortRetryFlag
 }
@@ -382,13 +402,14 @@ action Abort {
 action AbortRetryFlag {
   require rpc = RAbortRetryFlag
   retryAborted := true
-  rpc := RAbortKernel
+  if variant.abortContinues then
+    rpc := RAbortKernel
+  else
+    rpc := RAbortWait
 }
 
 action AbortKernel {
   require rpc = RAbortKernel
-  if k.busy then
-    abortedRun := true
   k := (LeanPi.Lifecycle.lifecycleStep variant k .abort).1
   rpc := RAbortWait
 }
@@ -435,12 +456,11 @@ action Clear {
 -- Reader: `compact` stops the active task (`jobs.stop`, as `abort` does), clears
 -- `Runtime.cancelled`, marks a manual compaction and starts its task.
 action Compact {
-  require rpc = RIdle
+  require rpc = RIdle ∧ (variant.abortContinues ∨ holder = nobody)
   require compacts < maxCompacts
   compacts := compacts + 1
   forCompact := true
-  rtCancelled := true
-  rpc := RAbortRetryFlag
+  RequestAbort
 }
 
 action CompactClear {
@@ -457,7 +477,7 @@ action CompactBegin {
   k := r.1
   if compactionGen r.2 > 0 then
     if cpc ≠ CIdle then
-      staleGens := staleGens ++ [cgen]
+      staleTasks := staleTasks ++ [(cgen, cgen2, cpc)]
     if wpc ≠ WOff then
       overlapped := true
     cgen := compactionGen r.2
@@ -477,28 +497,52 @@ action CompactRun (ok : Bool) {
     cgen2 := compactionGen r.2
     cpc := CEnd
   else
-    compactLive := false
-    cpc := CTail
+    cpc := CRespond
 }
 
 action CompactEnd {
   require cpc = CEnd
   k := (LeanPi.Lifecycle.lifecycleStep variant k (.compactEnd cgen2)).1
   compactLive := false
+  cpc := CNotify
+}
+
+-- A reader can start a prompt between release, compaction_end and the response.
+action CompactNotify {
+  require cpc = CNotify
+  cpc := CInnerFinally
+}
+
+action CompactInnerFinally {
+  require cpc = CInnerFinally
+  k := (LeanPi.Lifecycle.lifecycleStep variant k (.compactEnd cgen2)).1
+  cpc := CRespond
+}
+
+action CompactRespond {
+  require cpc = CRespond
   cpc := CTail
 }
 
 -- The task responds, then its `finally` ends the compaction its command began.
 action CompactDone {
   require cpc = CTail
+  compactLive := false
   k := (LeanPi.Lifecycle.lifecycleStep variant k (.compactEnd cgen)).1
   cpc := CIdle
 }
 
 action StaleEnd {
-  require ¬ staleGens.isEmpty
-  k := (LeanPi.Lifecycle.lifecycleStep variant k (.compactEnd (staleGens.headD 0))).1
-  staleGens := staleGens.tail
+  require ¬ staleTasks.isEmpty
+  let (outer, inner, phase) := staleTasks.headD (0, 0, CTail)
+  if phase = CTail then
+    k := (LeanPi.Lifecycle.lifecycleStep variant k (.compactEnd outer)).1
+    staleTasks := staleTasks.tail
+  else
+    if phase = CInnerFinally then
+      k := (LeanPi.Lifecycle.lifecycleStep variant k (.compactEnd inner)).1
+    let next := if phase = CNotify then CInnerFinally else if phase = CInnerFinally then CRespond else CTail
+    staleTasks := (outer, inner, next) :: staleTasks.tail
 }
 
 -- Reader: `bash` starts a task.
@@ -556,7 +600,7 @@ action Turn (o : outcome) {
     if o = tools then
       turns := turns + 1
     if abortedRun then
-      turnAfterAbort := true
+      workAfterAbort := true
     if ¬ fresh then
       emptyTurn := true
     fresh := false
@@ -660,6 +704,8 @@ action Settle {
       wpc := WOff
     else
       if isContinue r.2 then
+        if abortedRun then
+          workAfterAbort := true
         if ¬ (continueMessages r.2).isEmpty ∨ ¬ k.steering.isEmpty then
           fresh := true
         steered := continueSteering r.2 && ¬ (continueMessages r.2).isEmpty
@@ -681,6 +727,8 @@ action Settle2 {
     wpc := WOff
   else
     if isContinue r.2 then
+      if abortedRun then
+        workAfterAbort := true
       if ¬ (continueMessages r.2).isEmpty ∨ ¬ k.steering.isEmpty then
         fresh := true
       steered := continueSteering r.2 && ¬ (continueMessages r.2).isEmpty
@@ -758,7 +806,7 @@ action Tail {
 }
 
 safety [settlement_order] checkOrder → ¬ orderBroken
-safety [abort_stops_run] checkAbort → ¬ turnAfterAbort
+safety [abort_stops_run] checkAbort → ¬ workAfterAbort
 safety [continuations] checkQueued → ¬ settledQueued
 safety [bash_flushed] checkBash → ¬ settledHolding
 safety [no_empty_turn] checkEmpty → ¬ emptyTurn
@@ -771,15 +819,16 @@ invariant [canary_continues] canary = 2 → ¬ continued
 invariant [canary_holds] canary = 3 → ¬ heldRecord
 invariant [canary_aborts] canary = 4 → ¬ (abortedRun ∧ settlements > 0)
 invariant [canary_compacts] canary = 5 → ¬ wroteDuringCompaction
-invariant [canary_stale_compact] canary = 6 → ¬ (¬ staleGens.isEmpty ∧ wpc ≠ WOff)
+invariant [canary_stale_compact] canary = 6 → ¬ (¬ staleTasks.isEmpty ∧ wpc ≠ WOff)
 invariant [canary_retry_cancel] canary = 7 → ¬ retryCancelled
 
 -- Liveness: once input stops (the budgets) and the provider keeps returning, a fairly scheduled
 -- prompt task settles every acknowledged prompt.
 temporal (only := check) [settles]
-  𝒲ℱ PromptEvent ∧ 𝒲ℱ Preflight ∧ 𝒲ℱ Start ∧ 𝒲ℱ AbortRetryFlag ∧ 𝒲ℱ AbortKernel ∧
+  𝒲ℱ PromptEvent ∧ 𝒲ℱ Preflight ∧ 𝒲ℱ Start ∧ 𝒲ℱ AbortFlag ∧ 𝒲ℱ AbortRetryFlag ∧ 𝒲ℱ AbortKernel ∧
   𝒲ℱ AbortWait ∧ 𝒲ℱ AbortRetryWrite ∧ 𝒲ℱ CompactClear ∧ 𝒲ℱ CompactBegin ∧ 𝒲ℱ CompactRun ∧
-  𝒲ℱ CompactEnd ∧ 𝒲ℱ CompactDone ∧ 𝒲ℱ StaleEnd ∧ 𝒲ℱ Retry1 ∧ 𝒲ℱ Retry2 ∧ 𝒲ℱ RetryWait ∧
+  𝒲ℱ CompactEnd ∧ 𝒲ℱ CompactNotify ∧ 𝒲ℱ CompactInnerFinally ∧ 𝒲ℱ CompactRespond ∧
+  𝒲ℱ CompactDone ∧ 𝒲ℱ StaleEnd ∧ 𝒲ℱ Retry1 ∧ 𝒲ℱ Retry2 ∧ 𝒲ℱ RetryWait ∧
   𝒲ℱ RetryDone ∧
   𝒲ℱ Record ∧ 𝒲ℱ Begin ∧ 𝒲ℱ Drain0 ∧ 𝒲ℱ Turn ∧ 𝒲ℱ After ∧ 𝒲ℱ Follow ∧ 𝒲ℱ End ∧ 𝒲ℱ Settle ∧
   𝒲ℱ Settle2 ∧ 𝒲ℱ Cont ∧ 𝒲ℱ ContDrain ∧ 𝒲ℱ Fail ∧ 𝒲ℱ Fail2 ∧ 𝒲ℱ Tail →
@@ -787,7 +836,7 @@ temporal (only := check) [settles]
 
 -- A state with no successor is a deadlock.
 termination [quiet] rpc = RIdle ∧ wpc = WOff ∧ tail = 0 ∧ running = 0 ∧ holder = nobody ∧
-  cpc = CIdle ∧ staleGens.isEmpty
+  cpc = CIdle ∧ staleTasks.isEmpty
 
 #gen_spec
 
@@ -807,7 +856,7 @@ termination [quiet] rpc = RIdle ∧ wpc = WOff ∧ tail = 0 ∧ running = 0 ∧ 
 
 -- R1, production: an abort during a run stops it before another turn.
 -- ledger: R1 verdict
-/-- info: ✅ No violation (explored 9775 states) -/
+/-- info: ✅ No violation (explored 7354 states) -/
 #guard_msgs in
 #model_check interpreted {}
   { variant := LeanPi.Lifecycle.Variant.real,
@@ -903,7 +952,7 @@ termination [quiet] rpc = RIdle ∧ wpc = WOff ∧ tail = 0 ∧ running = 0 ∧ 
 
 -- R8, production: no prompt runs during a `compact` command.
 -- ledger: R8 verdict
-/-- info: ✅ No violation (explored 2218 states) -/
+/-- info: ✅ No violation (explored 3919 states) -/
 #guard_msgs in
 #model_check interpreted {}
   { variant := LeanPi.Lifecycle.Variant.real,
@@ -1035,7 +1084,7 @@ termination [quiet] rpc = RIdle ∧ wpc = WOff ∧ tail = 0 ∧ running = 0 ∧ 
 
 -- L9: every acknowledged prompt settles, with aborts, failures, a retry and queued messages.
 -- ledger: L9 verdict
-/-- info: ✅ No liveness violation (checked 1 properties, explored 77428 product states) -/
+/-- info: ✅ No liveness violation (checked 1 properties, explored 60318 product states) -/
 #guard_msgs in
 #temporal_check [settles] interpreted {}
   { variant := LeanPi.Lifecycle.Variant.real,
@@ -1047,7 +1096,7 @@ termination [quiet] rpc = RIdle ∧ wpc = WOff ∧ tail = 0 ∧ running = 0 ∧ 
 
 -- L9: every acknowledged prompt settles, with tool calls, bash, `clear_queue` and `compact`.
 -- ledger: L9 verdict
-/-- info: ✅ No liveness violation (checked 1 properties, explored 83681 product states) -/
+/-- info: ✅ No liveness violation (checked 1 properties, explored 87993 product states) -/
 #guard_msgs in
 #temporal_check [settles] interpreted {}
   { variant := LeanPi.Lifecycle.Variant.real,
@@ -1069,8 +1118,8 @@ termination [quiet] rpc = RIdle ∧ wpc = WOff ∧ tail = 0 ∧ running = 0 ∧ 
     checkBash := false, checkEmpty := false, checkExclusion := false,
     checkRetry := false, canary := 0 }
 
--- All races at once on production (every check but R3's, which stays failing).
-/-- info: ✅ No violation (explored 8721732 states) -/
+-- Combined production run with one compact command. The two-compact R8 runs above check stale cleanup.
+/-- info: ✅ No violation (explored 10461506 states) -/
 #guard_msgs in
 #model_check interpreted {}
   { variant := LeanPi.Lifecycle.Variant.real,
