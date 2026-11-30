@@ -25,7 +25,8 @@ LeanPi's freshness holds next to Pi's refresher (K11):
 - `fresh_of_conditions` (K11): with LeanPi's production client, a LeanPi process none of whose
   three flags is set never commits after its lock was removed in an earlier tick, whatever the
   mix of processes and stalls.
-- `refines` and `safe` (K10): without Pi's refresher, the system refines `AuthLockAll`.
+- `refines` and `safe` (K10, in `LeanPiSpec/AuthLockRefines.lean`): without Pi's refresher, the
+  system refines `AuthLockAll`.
 -/
 
 namespace AuthLockKernel
@@ -122,6 +123,12 @@ inductive Label (P : Type) where
   | relRm (p : P)
   | timerStat (p : P)
   | timerUtimes (p : P)
+
+-- The per-step proofs below run one tactic over every step and every branch of `step`; not every
+-- step needs each simp lemma, alternative or focus of it.
+set_option linter.unusedSimpArgs false
+set_option linter.unreachableTactic false
+set_option linter.unnecessarySeqFocus false
 
 variable {P : Type} [DecidableEq P]
 
@@ -562,14 +569,14 @@ theorem ak_fields (pr : Params P) (k : LockClient) (e : LockEvent) :
 
 section Local
 
+omit [DecidableEq P]
+
 variable (pr : Params P) (k : LockClient)
 
-omit [DecidableEq P] in
 /-- One kernel step through the client's fields, as one equation. -/
 theorem ak_view (e : LockEvent) : viewOf (ak pr k e) = stepView pr.variant .auth k.view e :=
   lockStep_view _ _ k e
 
-omit [DecidableEq P] in
 /-- Read the new phase, commit flag and effect off an `ak_view` equation. -/
 theorem view_parts {r : LockClient × LockEffect} {ph : LockPhase} {tc : Bool} {n : Nat} {e : LockEffect}
     (h : viewOf r = ((ph, tc, n), e)) : r.1.phase = ph ∧ r.1.toCommit = tc ∧ r.2 = e := by
@@ -739,9 +746,13 @@ end Local
 
 @[simp] theorem createLock_pc (c : CState P) (p : P) : (createLock c p).pc = c.pc := rfl
 @[simp] theorem createLock_lk (c : CState P) (p : P) : (createLock c p).lk = c.lk := rfl
+omit [DecidableEq P] in
 @[simp] theorem removeLock_pc (c : CState P) : (removeLock c).pc = c.pc := rfl
+omit [DecidableEq P] in
 @[simp] theorem removeLock_lk (c : CState P) : (removeLock c).lk = c.lk := rfl
+omit [DecidableEq P] in
 @[simp] theorem newMtime_pc (c : CState P) : (newMtime c).pc = c.pc := rfl
+omit [DecidableEq P] in
 @[simp] theorem newMtime_lk (c : CState P) : (newMtime c).lk = c.lk := rfl
 @[simp] theorem verified_pc (c : CState P) (p : P) : (verified c p).pc = c.pc := rfl
 @[simp] theorem verified_lk (c : CState P) (p : P) : (verified c p).lk = c.lk := rfl
@@ -1204,6 +1215,7 @@ theorem stepView_verify (v : LockVariant) (cfg : LockConfig) (x : View) (b : Boo
   revert h
   cases ph <;> simp only [stepView] <;> (try split) <;> simp_all
 
+omit [DecidableEq P] in
 /-- A verify passes only on a match, unless the client skips the ownership check. -/
 theorem verify_owned (pr : Params P) (hs : pr.variant.skipOwnershipCheck = false) (k : LockClient)
     (b : Bool) (h : (verifyStep pr k b).2 = .sample) : b = true := by
@@ -1212,17 +1224,20 @@ theorem verify_owned (pr : Params P) (hs : pr.variant.skipOwnershipCheck = false
   rw [he] at h
   simpa [hs] using stepView_verify _ _ _ _ h
 
+omit [DecidableEq P] in
 /-- A renew request alone never passes a verify. -/
 theorem renew_not_sample (pr : Params P) (k : LockClient) : (ak pr k .renew).2 ≠ .sample := by
   simp only [ak, LockModel.authStep, step_effect, LockClient.view]
   cases k.phase <;> simp [stepView, LockConfig.auth]
 
+omit [DecidableEq P] in
 /-- With a renew before each commit, asking to commit never commits at once. -/
 theorem stage_not_commit (pr : Params P) (hn : pr.variant.noRenewBeforeCommit = false)
     (k : LockClient) : (ak pr k .commitRequested).2 ≠ .commit := by
   simp only [ak, LockModel.authStep, step_effect, LockClient.view]
   cases k.phase <;> simp [stepView, LockConfig.auth, hn]
 
+omit [DecidableEq P] in
 /-- A poll passes only on a match. -/
 theorem poll_owned (pr : Params P) (hs : pr.variant.skipOwnershipCheck = false) (k : LockClient)
     (b : Bool) (h : (pollStep pr k b).2 = .sample) : b = true := by
@@ -1231,6 +1246,7 @@ theorem poll_owned (pr : Params P) (hs : pr.variant.skipOwnershipCheck = false) 
   · exact verify_owned pr hs _ b h
   · exact absurd h (renew_not_sample pr k)
 
+omit [DecidableEq P] in
 @[simp] theorem removeLock_lost (c : CState P) (q : P) :
     (removeLock c).lost q = (c.lost q || c.owns q) := rfl
 
@@ -1246,6 +1262,7 @@ def pview (c : CState P) (p : P) :=
   (c.lockGen, c.gen, c.myGen, c.pc p, c.lost p, c.owns p, c.lockOn, c.preVerAt p, c.recGen p,
     c.verGen p, c.lostAt p, c.bad p .StaleCommit, c.contBroken p, c.crossMatch p, c.lateRename p)
 
+omit [DecidableEq P] in
 theorem FreshInv.of_view {c c' : CState P} {p : P} (hi : FreshInv c p) (hv : pview c' p = pview c p)
     (hn : c.now ≤ c'.now) : FreshInv c' p := by
   simp only [pview, Prod.mk.injEq] at hv
@@ -1255,6 +1272,7 @@ theorem FreshInv.of_view {c c' : CState P} {p : P} (hi : FreshInv c p) (hv : pvi
     simp only [Clean, h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11, h12, h13, h14, h15] <;>
     first | assumption | omega
 
+omit [DecidableEq P] in
 /-- Removing the lock keeps the invariant: a lock `p` loses is lost now. -/
 theorem freshInv_removeLock {c : CState P} {p : P} (hi : FreshInv c p) :
     FreshInv (removeLock c) p := by
@@ -1292,6 +1310,7 @@ def pview' (c : CState P) (p : P) :=
   (c.lockGen, c.gen, c.myGen, c.lost p, c.owns p, c.lockOn, c.preVerAt p, c.recGen p,
     c.verGen p, c.lostAt p, c.bad p .StaleCommit, c.contBroken p, c.crossMatch p, c.lateRename p)
 
+omit [DecidableEq P] in
 /-- A step that moves `p` to a new program counter and changes nothing else `FreshInv` reads. -/
 theorem freshInv_pc {c c' : CState P} {p : P} (hi : FreshInv c p) (hv : pview' c' p = pview' c p)
     (hn : c.now ≤ c'.now)
@@ -1319,8 +1338,8 @@ theorem fresh_tick (pr : Params P) (p : P) (c c' : CState P) (hi : FreshInv c p)
     simp only [step] at h; (try dsimp only at h); split at h <;> cases h
     exact hi.of_view (by simp [pview]) (by simp)
 
-theorem fresh_start (pr : Params P) (hs : pr.variant.skipOwnershipCheck = false)
-    (hn : pr.variant.noRenewBeforeCommit = false) (p : P) (hp : pr.role p = .RLean)
+theorem fresh_start (pr : Params P) (_hs : pr.variant.skipOwnershipCheck = false)
+    (_hn : pr.variant.noRenewBeforeCommit = false) (p : P) (hp : pr.role p = .RLean)
     (c c' : CState P) (q : P) (hc : Coupled pr c) (hi : FreshInv c p)
     (h : step pr c (.start q) = some c') : FreshInv c' p := by
     by_cases hqp : p = q
@@ -1361,8 +1380,8 @@ theorem fresh_start (pr : Params P) (hs : pr.variant.skipOwnershipCheck = false)
             (hi.of_view ?_ ?_)).of_view ?_ ?_ <;>
             simp [pview, upd, hqp', setBad, AuthLockKernel.removeLock] <;> done)
 
-theorem fresh_mkdir (pr : Params P) (hs : pr.variant.skipOwnershipCheck = false)
-    (hn : pr.variant.noRenewBeforeCommit = false) (p : P) (hp : pr.role p = .RLean)
+theorem fresh_mkdir (pr : Params P) (_hs : pr.variant.skipOwnershipCheck = false)
+    (_hn : pr.variant.noRenewBeforeCommit = false) (p : P) (hp : pr.role p = .RLean)
     (c c' : CState P) (q : P) (hc : Coupled pr c) (hi : FreshInv c p)
     (h : step pr c (.mkdir q) = some c') : FreshInv c' p := by
     by_cases hqp : p = q
@@ -1410,8 +1429,8 @@ theorem fresh_mkdir (pr : Params P) (hs : pr.variant.skipOwnershipCheck = false)
             (hi.of_view ?_ ?_)).of_view ?_ ?_ <;>
             simp [pview, upd, hqp', setBad, AuthLockKernel.removeLock] <;> done)
 
-theorem fresh_stat1 (pr : Params P) (hs : pr.variant.skipOwnershipCheck = false)
-    (hn : pr.variant.noRenewBeforeCommit = false) (p : P) (hp : pr.role p = .RLean)
+theorem fresh_stat1 (pr : Params P) (_hs : pr.variant.skipOwnershipCheck = false)
+    (_hn : pr.variant.noRenewBeforeCommit = false) (p : P) (hp : pr.role p = .RLean)
     (c c' : CState P) (q : P) (hc : Coupled pr c) (hi : FreshInv c p)
     (h : step pr c (.stat1 q) = some c') : FreshInv c' p := by
     by_cases hqp : p = q
@@ -1452,8 +1471,8 @@ theorem fresh_stat1 (pr : Params P) (hs : pr.variant.skipOwnershipCheck = false)
             (hi.of_view ?_ ?_)).of_view ?_ ?_ <;>
             simp [pview, upd, hqp', setBad, AuthLockKernel.removeLock] <;> done)
 
-theorem fresh_stat2 (pr : Params P) (hs : pr.variant.skipOwnershipCheck = false)
-    (hn : pr.variant.noRenewBeforeCommit = false) (p : P) (hp : pr.role p = .RLean)
+theorem fresh_stat2 (pr : Params P) (_hs : pr.variant.skipOwnershipCheck = false)
+    (_hn : pr.variant.noRenewBeforeCommit = false) (p : P) (hp : pr.role p = .RLean)
     (c c' : CState P) (q : P) (hc : Coupled pr c) (hi : FreshInv c p)
     (h : step pr c (.stat2 q) = some c') : FreshInv c' p := by
     by_cases hqp : p = q
@@ -1494,8 +1513,8 @@ theorem fresh_stat2 (pr : Params P) (hs : pr.variant.skipOwnershipCheck = false)
             (hi.of_view ?_ ?_)).of_view ?_ ?_ <;>
             simp [pview, upd, hqp', setBad, AuthLockKernel.removeLock] <;> done)
 
-theorem fresh_rmStale (pr : Params P) (hs : pr.variant.skipOwnershipCheck = false)
-    (hn : pr.variant.noRenewBeforeCommit = false) (p : P) (hp : pr.role p = .RLean)
+theorem fresh_rmStale (pr : Params P) (_hs : pr.variant.skipOwnershipCheck = false)
+    (_hn : pr.variant.noRenewBeforeCommit = false) (p : P) (hp : pr.role p = .RLean)
     (c c' : CState P) (q : P) (hc : Coupled pr c) (hi : FreshInv c p)
     (h : step pr c (.rmStale q) = some c') : FreshInv c' p := by
     by_cases hqp : p = q
@@ -1536,8 +1555,8 @@ theorem fresh_rmStale (pr : Params P) (hs : pr.variant.skipOwnershipCheck = fals
             (hi.of_view ?_ ?_)).of_view ?_ ?_ <;>
             simp [pview, upd, hqp', setBad, AuthLockKernel.removeLock] <;> done)
 
-theorem fresh_probe (pr : Params P) (hs : pr.variant.skipOwnershipCheck = false)
-    (hn : pr.variant.noRenewBeforeCommit = false) (p : P) (hp : pr.role p = .RLean)
+theorem fresh_probe (pr : Params P) (_hs : pr.variant.skipOwnershipCheck = false)
+    (_hn : pr.variant.noRenewBeforeCommit = false) (p : P) (hp : pr.role p = .RLean)
     (c c' : CState P) (q : P) (hc : Coupled pr c) (hi : FreshInv c p)
     (h : step pr c (.probe q) = some c') : FreshInv c' p := by
     by_cases hqp : p = q
@@ -1571,8 +1590,8 @@ theorem fresh_probe (pr : Params P) (hs : pr.variant.skipOwnershipCheck = false)
             (hi.of_view ?_ ?_)).of_view ?_ ?_ <;>
             simp [pview, upd, hqp', setBad, AuthLockKernel.removeLock] <;> done)
 
-theorem fresh_probeFail (pr : Params P) (hs : pr.variant.skipOwnershipCheck = false)
-    (hn : pr.variant.noRenewBeforeCommit = false) (p : P) (hp : pr.role p = .RLean)
+theorem fresh_probeFail (pr : Params P) (_hs : pr.variant.skipOwnershipCheck = false)
+    (_hn : pr.variant.noRenewBeforeCommit = false) (p : P) (hp : pr.role p = .RLean)
     (c c' : CState P) (q : P) (hc : Coupled pr c) (hi : FreshInv c p)
     (h : step pr c (.probeFail q) = some c') : FreshInv c' p := by
     by_cases hqp : p = q
@@ -1606,8 +1625,8 @@ theorem fresh_probeFail (pr : Params P) (hs : pr.variant.skipOwnershipCheck = fa
             (hi.of_view ?_ ?_)).of_view ?_ ?_ <;>
             simp [pview, upd, hqp', setBad, AuthLockKernel.removeLock] <;> done)
 
-theorem fresh_record (pr : Params P) (hs : pr.variant.skipOwnershipCheck = false)
-    (hn : pr.variant.noRenewBeforeCommit = false) (p : P) (hp : pr.role p = .RLean)
+theorem fresh_record (pr : Params P) (_hs : pr.variant.skipOwnershipCheck = false)
+    (_hn : pr.variant.noRenewBeforeCommit = false) (p : P) (hp : pr.role p = .RLean)
     (c c' : CState P) (q : P) (hc : Coupled pr c) (hi : FreshInv c p)
     (h : step pr c (.record q) = some c') : FreshInv c' p := by
     by_cases hqp : p = q
@@ -1648,8 +1667,8 @@ theorem fresh_record (pr : Params P) (hs : pr.variant.skipOwnershipCheck = false
             (hi.of_view ?_ ?_)).of_view ?_ ?_ <;>
             simp [pview, upd, hqp', setBad, AuthLockKernel.removeLock] <;> done)
 
-theorem fresh_startClock (pr : Params P) (hs : pr.variant.skipOwnershipCheck = false)
-    (hn : pr.variant.noRenewBeforeCommit = false) (p : P) (hp : pr.role p = .RLean)
+theorem fresh_startClock (pr : Params P) (_hs : pr.variant.skipOwnershipCheck = false)
+    (_hn : pr.variant.noRenewBeforeCommit = false) (p : P) (hp : pr.role p = .RLean)
     (c c' : CState P) (q : P) (hc : Coupled pr c) (hi : FreshInv c p)
     (h : step pr c (.startClock q) = some c') : FreshInv c' p := by
     by_cases hqp : p = q
@@ -1691,7 +1710,7 @@ theorem fresh_startClock (pr : Params P) (hs : pr.variant.skipOwnershipCheck = f
             simp [pview, upd, hqp', setBad, AuthLockKernel.removeLock] <;> done)
 
 theorem fresh_verify0 (pr : Params P) (hs : pr.variant.skipOwnershipCheck = false)
-    (hn : pr.variant.noRenewBeforeCommit = false) (p : P) (hp : pr.role p = .RLean)
+    (_hn : pr.variant.noRenewBeforeCommit = false) (p : P) (hp : pr.role p = .RLean)
     (c c' : CState P) (q : P) (hc : Coupled pr c) (hi : FreshInv c p)
     (h : step pr c (.verify0 q) = some c') : FreshInv c' p := by
     by_cases hqp : p = q
@@ -1734,8 +1753,8 @@ theorem fresh_verify0 (pr : Params P) (hs : pr.variant.skipOwnershipCheck = fals
             (hi.of_view ?_ ?_)).of_view ?_ ?_ <;>
             simp [pview, upd, hqp', setBad, AuthLockKernel.removeLock] <;> done)
 
-theorem fresh_check1 (pr : Params P) (hs : pr.variant.skipOwnershipCheck = false)
-    (hn : pr.variant.noRenewBeforeCommit = false) (p : P) (hp : pr.role p = .RLean)
+theorem fresh_check1 (pr : Params P) (_hs : pr.variant.skipOwnershipCheck = false)
+    (_hn : pr.variant.noRenewBeforeCommit = false) (p : P) (hp : pr.role p = .RLean)
     (c c' : CState P) (q : P) (hc : Coupled pr c) (hi : FreshInv c p)
     (h : step pr c (.check1 q) = some c') : FreshInv c' p := by
     by_cases hqp : p = q
@@ -1769,8 +1788,8 @@ theorem fresh_check1 (pr : Params P) (hs : pr.variant.skipOwnershipCheck = false
             (hi.of_view ?_ ?_)).of_view ?_ ?_ <;>
             simp [pview, upd, hqp', setBad, AuthLockKernel.removeLock] <;> done)
 
-theorem fresh_read (pr : Params P) (hs : pr.variant.skipOwnershipCheck = false)
-    (hn : pr.variant.noRenewBeforeCommit = false) (p : P) (hp : pr.role p = .RLean)
+theorem fresh_read (pr : Params P) (_hs : pr.variant.skipOwnershipCheck = false)
+    (_hn : pr.variant.noRenewBeforeCommit = false) (p : P) (hp : pr.role p = .RLean)
     (c c' : CState P) (q : P) (hc : Coupled pr c) (hi : FreshInv c p)
     (h : step pr c (.read q) = some c') : FreshInv c' p := by
     by_cases hqp : p = q
@@ -1811,8 +1830,8 @@ theorem fresh_read (pr : Params P) (hs : pr.variant.skipOwnershipCheck = false)
             (hi.of_view ?_ ?_)).of_view ?_ ?_ <;>
             simp [pview, upd, hqp', setBad, AuthLockKernel.removeLock] <;> done)
 
-theorem fresh_send (pr : Params P) (hs : pr.variant.skipOwnershipCheck = false)
-    (hn : pr.variant.noRenewBeforeCommit = false) (p : P) (hp : pr.role p = .RLean)
+theorem fresh_send (pr : Params P) (_hs : pr.variant.skipOwnershipCheck = false)
+    (_hn : pr.variant.noRenewBeforeCommit = false) (p : P) (hp : pr.role p = .RLean)
     (c c' : CState P) (q : P) (hc : Coupled pr c) (hi : FreshInv c p)
     (h : step pr c (.send q) = some c') : FreshInv c' p := by
     by_cases hqp : p = q
@@ -1853,8 +1872,8 @@ theorem fresh_send (pr : Params P) (hs : pr.variant.skipOwnershipCheck = false)
             (hi.of_view ?_ ?_)).of_view ?_ ?_ <;>
             simp [pview, upd, hqp', setBad, AuthLockKernel.removeLock] <;> done)
 
-theorem fresh_respond (pr : Params P) (hs : pr.variant.skipOwnershipCheck = false)
-    (hn : pr.variant.noRenewBeforeCommit = false) (p : P) (hp : pr.role p = .RLean)
+theorem fresh_respond (pr : Params P) (_hs : pr.variant.skipOwnershipCheck = false)
+    (_hn : pr.variant.noRenewBeforeCommit = false) (p : P) (hp : pr.role p = .RLean)
     (c c' : CState P) (q : P) (hc : Coupled pr c) (hi : FreshInv c p)
     (h : step pr c (.respond q) = some c') : FreshInv c' p := by
     by_cases hqp : p = q
@@ -1895,8 +1914,8 @@ theorem fresh_respond (pr : Params P) (hs : pr.variant.skipOwnershipCheck = fals
             (hi.of_view ?_ ?_)).of_view ?_ ?_ <;>
             simp [pview, upd, hqp', setBad, AuthLockKernel.removeLock] <;> done)
 
-theorem fresh_abort (pr : Params P) (hs : pr.variant.skipOwnershipCheck = false)
-    (hn : pr.variant.noRenewBeforeCommit = false) (p : P) (hp : pr.role p = .RLean)
+theorem fresh_abort (pr : Params P) (_hs : pr.variant.skipOwnershipCheck = false)
+    (_hn : pr.variant.noRenewBeforeCommit = false) (p : P) (hp : pr.role p = .RLean)
     (c c' : CState P) (q : P) (hc : Coupled pr c) (hi : FreshInv c p)
     (h : step pr c (.abort q) = some c') : FreshInv c' p := by
     by_cases hqp : p = q
@@ -1938,7 +1957,7 @@ theorem fresh_abort (pr : Params P) (hs : pr.variant.skipOwnershipCheck = false)
             simp [pview, upd, hqp', setBad, AuthLockKernel.removeLock] <;> done)
 
 theorem fresh_poll (pr : Params P) (hs : pr.variant.skipOwnershipCheck = false)
-    (hn : pr.variant.noRenewBeforeCommit = false) (p : P) (hp : pr.role p = .RLean)
+    (_hn : pr.variant.noRenewBeforeCommit = false) (p : P) (hp : pr.role p = .RLean)
     (c c' : CState P) (q : P) (hc : Coupled pr c) (hi : FreshInv c p)
     (h : step pr c (.poll q) = some c') : FreshInv c' p := by
     by_cases hqp : p = q
@@ -1981,8 +2000,8 @@ theorem fresh_poll (pr : Params P) (hs : pr.variant.skipOwnershipCheck = false)
             (hi.of_view ?_ ?_)).of_view ?_ ?_ <;>
             simp [pview, upd, hqp', setBad, AuthLockKernel.removeLock] <;> done)
 
-theorem fresh_sample (pr : Params P) (hs : pr.variant.skipOwnershipCheck = false)
-    (hn : pr.variant.noRenewBeforeCommit = false) (p : P) (hp : pr.role p = .RLean)
+theorem fresh_sample (pr : Params P) (_hs : pr.variant.skipOwnershipCheck = false)
+    (_hn : pr.variant.noRenewBeforeCommit = false) (p : P) (hp : pr.role p = .RLean)
     (c c' : CState P) (q : P) (hc : Coupled pr c) (hi : FreshInv c p)
     (h : step pr c (.sample q) = some c') : FreshInv c' p := by
     by_cases hqp : p = q
@@ -2023,8 +2042,8 @@ theorem fresh_sample (pr : Params P) (hs : pr.variant.skipOwnershipCheck = false
             (hi.of_view ?_ ?_)).of_view ?_ ?_ <;>
             simp [pview, upd, hqp', setBad, AuthLockKernel.removeLock] <;> done)
 
-theorem fresh_touch (pr : Params P) (hs : pr.variant.skipOwnershipCheck = false)
-    (hn : pr.variant.noRenewBeforeCommit = false) (p : P) (hp : pr.role p = .RLean)
+theorem fresh_touch (pr : Params P) (_hs : pr.variant.skipOwnershipCheck = false)
+    (_hn : pr.variant.noRenewBeforeCommit = false) (p : P) (hp : pr.role p = .RLean)
     (c c' : CState P) (q : P) (hc : Coupled pr c) (hi : FreshInv c p)
     (h : step pr c (.touch q) = some c') : FreshInv c' p := by
     by_cases hqp : p = q
@@ -2065,8 +2084,8 @@ theorem fresh_touch (pr : Params P) (hs : pr.variant.skipOwnershipCheck = false)
             (hi.of_view ?_ ?_)).of_view ?_ ?_ <;>
             simp [pview, upd, hqp', setBad, AuthLockKernel.removeLock] <;> done)
 
-theorem fresh_recordTouch (pr : Params P) (hs : pr.variant.skipOwnershipCheck = false)
-    (hn : pr.variant.noRenewBeforeCommit = false) (p : P) (hp : pr.role p = .RLean)
+theorem fresh_recordTouch (pr : Params P) (_hs : pr.variant.skipOwnershipCheck = false)
+    (_hn : pr.variant.noRenewBeforeCommit = false) (p : P) (hp : pr.role p = .RLean)
     (c c' : CState P) (q : P) (hc : Coupled pr c) (hi : FreshInv c p)
     (h : step pr c (.recordTouch q) = some c') : FreshInv c' p := by
     by_cases hqp : p = q
@@ -2107,7 +2126,7 @@ theorem fresh_recordTouch (pr : Params P) (hs : pr.variant.skipOwnershipCheck = 
             (hi.of_view ?_ ?_)).of_view ?_ ?_ <;>
             simp [pview, upd, hqp', setBad, AuthLockKernel.removeLock] <;> done)
 
-theorem fresh_stage (pr : Params P) (hs : pr.variant.skipOwnershipCheck = false)
+theorem fresh_stage (pr : Params P) (_hs : pr.variant.skipOwnershipCheck = false)
     (hn : pr.variant.noRenewBeforeCommit = false) (p : P) (hp : pr.role p = .RLean)
     (c c' : CState P) (q : P) (hc : Coupled pr c) (hi : FreshInv c p)
     (h : step pr c (.stage q) = some c') : FreshInv c' p := by
@@ -2152,7 +2171,7 @@ theorem fresh_stage (pr : Params P) (hs : pr.variant.skipOwnershipCheck = false)
             simp [pview, upd, hqp', setBad, AuthLockKernel.removeLock] <;> done)
 
 theorem fresh_preVerify (pr : Params P) (hs : pr.variant.skipOwnershipCheck = false)
-    (hn : pr.variant.noRenewBeforeCommit = false) (p : P) (hp : pr.role p = .RLean)
+    (_hn : pr.variant.noRenewBeforeCommit = false) (p : P) (hp : pr.role p = .RLean)
     (c c' : CState P) (q : P) (hc : Coupled pr c) (hi : FreshInv c p)
     (h : step pr c (.preVerify q) = some c') : FreshInv c' p := by
     by_cases hqp : p = q
@@ -2196,8 +2215,8 @@ theorem fresh_preVerify (pr : Params P) (hs : pr.variant.skipOwnershipCheck = fa
             (hi.of_view ?_ ?_)).of_view ?_ ?_ <;>
             simp [pview, upd, hqp', setBad, AuthLockKernel.removeLock] <;> done)
 
-theorem fresh_rename (pr : Params P) (hs : pr.variant.skipOwnershipCheck = false)
-    (hn : pr.variant.noRenewBeforeCommit = false) (p : P) (hp : pr.role p = .RLean)
+theorem fresh_rename (pr : Params P) (_hs : pr.variant.skipOwnershipCheck = false)
+    (_hn : pr.variant.noRenewBeforeCommit = false) (p : P) (hp : pr.role p = .RLean)
     (c c' : CState P) (q : P) (hc : Coupled pr c) (hi : FreshInv c p)
     (h : step pr c (.rename q) = some c') : FreshInv c' p := by
     by_cases hqp : p = q
@@ -2239,8 +2258,8 @@ theorem fresh_rename (pr : Params P) (hs : pr.variant.skipOwnershipCheck = false
             (hi.of_view ?_ ?_)).of_view ?_ ?_ <;>
             simp [pview, upd, hqp', setBad, AuthLockKernel.removeLock] <;> done)
 
-theorem fresh_check2 (pr : Params P) (hs : pr.variant.skipOwnershipCheck = false)
-    (hn : pr.variant.noRenewBeforeCommit = false) (p : P) (hp : pr.role p = .RLean)
+theorem fresh_check2 (pr : Params P) (_hs : pr.variant.skipOwnershipCheck = false)
+    (_hn : pr.variant.noRenewBeforeCommit = false) (p : P) (hp : pr.role p = .RLean)
     (c c' : CState P) (q : P) (hc : Coupled pr c) (hi : FreshInv c p)
     (h : step pr c (.check2 q) = some c') : FreshInv c' p := by
     by_cases hqp : p = q
@@ -2274,8 +2293,8 @@ theorem fresh_check2 (pr : Params P) (hs : pr.variant.skipOwnershipCheck = false
             (hi.of_view ?_ ?_)).of_view ?_ ?_ <;>
             simp [pview, upd, hqp', setBad, AuthLockKernel.removeLock] <;> done)
 
-theorem fresh_write (pr : Params P) (hs : pr.variant.skipOwnershipCheck = false)
-    (hn : pr.variant.noRenewBeforeCommit = false) (p : P) (hp : pr.role p = .RLean)
+theorem fresh_write (pr : Params P) (_hs : pr.variant.skipOwnershipCheck = false)
+    (_hn : pr.variant.noRenewBeforeCommit = false) (p : P) (hp : pr.role p = .RLean)
     (c c' : CState P) (q : P) (hc : Coupled pr c) (hi : FreshInv c p)
     (h : step pr c (.write q) = some c') : FreshInv c' p := by
     by_cases hqp : p = q
@@ -2309,8 +2328,8 @@ theorem fresh_write (pr : Params P) (hs : pr.variant.skipOwnershipCheck = false)
             (hi.of_view ?_ ?_)).of_view ?_ ?_ <;>
             simp [pview, upd, hqp', setBad, AuthLockKernel.removeLock] <;> done)
 
-theorem fresh_release (pr : Params P) (hs : pr.variant.skipOwnershipCheck = false)
-    (hn : pr.variant.noRenewBeforeCommit = false) (p : P) (hp : pr.role p = .RLean)
+theorem fresh_release (pr : Params P) (_hs : pr.variant.skipOwnershipCheck = false)
+    (_hn : pr.variant.noRenewBeforeCommit = false) (p : P) (hp : pr.role p = .RLean)
     (c c' : CState P) (q : P) (hc : Coupled pr c) (hi : FreshInv c p)
     (h : step pr c (.release q) = some c') : FreshInv c' p := by
     by_cases hqp : p = q
@@ -2344,8 +2363,8 @@ theorem fresh_release (pr : Params P) (hs : pr.variant.skipOwnershipCheck = fals
             (hi.of_view ?_ ?_)).of_view ?_ ?_ <;>
             simp [pview, upd, hqp', setBad, AuthLockKernel.removeLock] <;> done)
 
-theorem fresh_relStat (pr : Params P) (hs : pr.variant.skipOwnershipCheck = false)
-    (hn : pr.variant.noRenewBeforeCommit = false) (p : P) (hp : pr.role p = .RLean)
+theorem fresh_relStat (pr : Params P) (_hs : pr.variant.skipOwnershipCheck = false)
+    (_hn : pr.variant.noRenewBeforeCommit = false) (p : P) (hp : pr.role p = .RLean)
     (c c' : CState P) (q : P) (hc : Coupled pr c) (hi : FreshInv c p)
     (h : step pr c (.relStat q) = some c') : FreshInv c' p := by
     by_cases hqp : p = q
@@ -2386,8 +2405,8 @@ theorem fresh_relStat (pr : Params P) (hs : pr.variant.skipOwnershipCheck = fals
             (hi.of_view ?_ ?_)).of_view ?_ ?_ <;>
             simp [pview, upd, hqp', setBad, AuthLockKernel.removeLock] <;> done)
 
-theorem fresh_relRm (pr : Params P) (hs : pr.variant.skipOwnershipCheck = false)
-    (hn : pr.variant.noRenewBeforeCommit = false) (p : P) (hp : pr.role p = .RLean)
+theorem fresh_relRm (pr : Params P) (_hs : pr.variant.skipOwnershipCheck = false)
+    (_hn : pr.variant.noRenewBeforeCommit = false) (p : P) (hp : pr.role p = .RLean)
     (c c' : CState P) (q : P) (hc : Coupled pr c) (hi : FreshInv c p)
     (h : step pr c (.relRm q) = some c') : FreshInv c' p := by
     by_cases hqp : p = q
@@ -2428,8 +2447,8 @@ theorem fresh_relRm (pr : Params P) (hs : pr.variant.skipOwnershipCheck = false)
             (hi.of_view ?_ ?_)).of_view ?_ ?_ <;>
             simp [pview, upd, hqp', setBad, AuthLockKernel.removeLock] <;> done)
 
-theorem fresh_timerStat (pr : Params P) (hs : pr.variant.skipOwnershipCheck = false)
-    (hn : pr.variant.noRenewBeforeCommit = false) (p : P) (hp : pr.role p = .RLean)
+theorem fresh_timerStat (pr : Params P) (_hs : pr.variant.skipOwnershipCheck = false)
+    (_hn : pr.variant.noRenewBeforeCommit = false) (p : P) (hp : pr.role p = .RLean)
     (c c' : CState P) (q : P) (hc : Coupled pr c) (hi : FreshInv c p)
     (h : step pr c (.timerStat q) = some c') : FreshInv c' p := by
     by_cases hqp : p = q
@@ -2470,8 +2489,8 @@ theorem fresh_timerStat (pr : Params P) (hs : pr.variant.skipOwnershipCheck = fa
             (hi.of_view ?_ ?_)).of_view ?_ ?_ <;>
             simp [pview, upd, hqp', setBad, AuthLockKernel.removeLock] <;> done)
 
-theorem fresh_timerUtimes (pr : Params P) (hs : pr.variant.skipOwnershipCheck = false)
-    (hn : pr.variant.noRenewBeforeCommit = false) (p : P) (hp : pr.role p = .RLean)
+theorem fresh_timerUtimes (pr : Params P) (_hs : pr.variant.skipOwnershipCheck = false)
+    (_hn : pr.variant.noRenewBeforeCommit = false) (p : P) (hp : pr.role p = .RLean)
     (c c' : CState P) (q : P) (hc : Coupled pr c) (hi : FreshInv c p)
     (h : step pr c (.timerUtimes q) = some c') : FreshInv c' p := by
     by_cases hqp : p = q

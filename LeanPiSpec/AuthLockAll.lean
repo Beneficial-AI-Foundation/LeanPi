@@ -12,8 +12,8 @@ number of locked operations. Pi's refresher is a role of the model, but the assu
 `#check_invariants` proves the clauses below with `veil.smt.trust false`, and
 `reachable_invariants` turns them into one theorem about every reachable state.
 `LeanPiSpec/AuthLockKernel.lean` holds the system in which each LeanPi process runs its own
-`LockClient` through `LeanPi.Lock.lockStep .real .auth`, replays the failing mixes, and proves the
-refinement.
+`LockClient` through `LeanPi.Lock.lockStep .real .auth` and replays the failing mixes;
+`LeanPiSpec/AuthLockRefines.lean` proves the refinement.
 
 ## Code modelled
 
@@ -1885,11 +1885,11 @@ theorem initializer_clauses (proc Role PC TPC Breach : Type) [Inhabited proc] [I
   rw [initializer.ext.derived_eq] at ht
   simp only [initializer.ext.tr] at ht
   simp only [substateSimp, dsimpFieldRepresentationGet, dsimpFieldRepresentationSet,
-    fieldRepresentationSetSimpPost, readFrom] at ht
+    fieldRepresentationSetSimpPost] at ht
   simp only [setIn] at ht
   subst ht
   simp only [Clauses, Invariants, lean_commit_owned, lean_release_own, lean_takeover_observed, lean_fresh_commit, no_refresh_reuse, monotone, sibling, owns_holder, lock_held, holding_owns, late_bound, dead_paths, not_stale, lean_pcs, pi_pcs, sync_pcs, age_pi, age_lean, sample_past, sample_lag, touched_lag, poll_past, poll_fresh, timer_hold, no_utimes, no_comp, lean_rec, snap_current, spent_below, lost_idle, no_bad]
-  simp only [getFrom, readFrom, id, dsimpFieldRepresentationGet, isLean, isSync, isWriter, isRefresher, piAsync, instant, overdue, holding]
+  simp only [getFrom, readFrom, id, dsimpFieldRepresentationGet, isLean, isSync, isWriter, holding]
   have hd := (PC_EnumClass.distinct (PC := PC))
   have ht := (TPC_EnumClass.distinct (TPC := TPC))
   simp only [distinctN_cons, List.mem_cons, List.not_mem_nil] at hd ht
