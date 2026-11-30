@@ -98,11 +98,12 @@ Production updates {name}`Lifecycle.LifecycleState` only through {name}`Lifecycl
   * *L2* manual compaction exclusion ({name}`Lifecycle.real_exclusion`)
   * *L3 / L4* RPC abort ({name}`Lifecycle.real_abort_stops_run`) and interactive interrupt ({name}`Lifecycle.real_interrupt_clears`)
   * *L5* queue conservation up to handoff ({name}`Lifecycle.real_conservation`, `D29`)
-  * *L7 / L8* settlement order ({name}`Lifecycle.real_settled_once`) and bash hold-and-flush ({name}`Lifecycle.real_record_held`, {name}`Lifecycle.real_settled_after_flush`)
-* *Veil liveness (L9, `LeanPiSpec/Lifecycle.lean`):* eventual settlement passes two `#temporal_check` instances (`60,318` and `87,993` product states, assumptions in `D14`).
+  * *L7 / L8* RPC settlement order on traces from `owed = 0` without `.abandon` ({name}`Lifecycle.real_settled_once`) and bash hold-and-flush ({name}`Lifecycle.real_record_held`, {name}`Lifecycle.real_settled_after_flush`)
+* *Veil liveness (L9, `LeanPiSpec/Lifecycle.lean`):* eventual RPC settlement passes two `#temporal_check` instances (`60,318` and `87,993` product states, assumptions in `D14`).
 * *Failing on the production kernel (L6, kept as in Pi, `D4`):* an escaping prompt error settles `aborted = false` with messages still queued. Passing variant {name}`Lifecycle.reportsQueued` is proved by {name}`Lifecycle.reportsQueued_continuations`.
 
 :::notes
+In RPC, `.abandon` marks a failed acknowledgement write. Interactive prompt callbacks use `.abandon` on exit.
 Combined safety run in `LeanPiSpec/Lifecycle.lean` explores `10,461,506` states (collision bound below `6.0 × 10^-6`, D13).
 Three flags stay lock-free for readers (`Runtime.cancelled`, `Runtime.retrying`, `Runtime.retryAborted`, D11).
 :::
@@ -118,12 +119,12 @@ Three flags stay lock-free for readers (`Runtime.cancelled`, `Runtime.retrying`,
 *
   * *R1* Abort + queued follow-up
   * Review
-  * Fixed as in Pi ({name}`Lifecycle.real_abort_stops_run`, `7,354` states, `tests/rpc.py`)
+  * Fixed as in Pi. If abort acquires the lifecycle mutex before settlement claims the follow-up, settlement leaves it queued ({name}`Lifecycle.real_abort_stops_run`, `7,354` states, `tests/rpc.py`).
   * `D2`
 *
   * *R2* Failed settle after next start
   * Review
-  * Fixed as in Pi ({name}`Lifecycle.real_settled_once`, `42` states, no deterministic macOS replay)
+  * Fixed in LeanPi ({name}`Lifecycle.real_settled_once`, `42` states, no deterministic macOS replay). Pi prevents the same interleaving when no extension handles `agent_settled`.
   * `D3`
 *
   * *R3* Escaping error leaves queue
@@ -158,8 +159,12 @@ Three flags stay lock-free for readers (`Runtime.cancelled`, `Runtime.retrying`,
 :::
 
 :::notes
+For R1, LeanPi records the kernel abort before setting the external flag under the lifecycle mutex.
+For R3, `LeanPiSpec/Lifecycle.lean` pins the `continuations` violation and the passing `failReportsQueued := true` run in `175` states. `LeanPi/LifecycleTraces.lean` pins concrete failing kernel traces under `Variant.real`.
+For R4, LeanPi restores the unwritten suffix on append failure and still settles. The moved-file fixture checks LeanPi's settlement and later recovery of held records. D5 cites the Pi source that retains the whole list and skips settlement.
 Two races (R7 and R8) were found by the Veil model itself rather than initial code review.
 R2, R7, and R8 have no deterministic macOS replay because each window lies between two statements or kernel steps of an async task.
+For every fixed race, `LeanPi/LifecycleTraces.lean` checks explicit kernel event sequences. `LeanPiSpec/Lifecycle.lean` pins the old variant's violation diagnostic and the number of states the passing run explores.
 :::
 
 # Transcript Pairing and Session Tree (T1–T4)
@@ -171,10 +176,11 @@ All four properties hold as Lean theorems or production-function fixes over `Lea
   * Diverges from Pi: drops unmatched results (`D20`).
   * Unvalidated assumptions (`D21`): pairing assumes distinct full call ids in each finished reply, and wire pairing additionally requires distinct {name}`ToolCall.wireId` values.
 * *Session tree (T3, `D22`):* from a well-formed session, a successful `insert` preserves unique non-empty ids, earlier parents, and exact id lookup ({name}`Session.insert_wellFormed`). For a well-formed session, adding fuel beyond `entries.size + 1` returns the same branch ({name}`Session.activeEntries_fuel`).
-* *Projection (T4):* {name}`Session.projectEntries_split`, {name}`Session.visibleEntries_split`, and {name}`Session.projectEntries_noAnchor` prove compaction keeps eligible entries from `firstKeptEntryId` plus later entries, subject to `context_edit` deletions.
+* *Projection (T4).* On a well-formed active branch, projection keeps the last compaction and all later entries. If `firstKeptEntryId` names an earlier entry on that branch, projection inserts the eligible entries from that anchor up to the compaction immediately after the compaction. `visibleEntries` then applies deletions from the projected `context_edit` entries.
 
 :::notes
-T4 also refutes R5 because bash records appended during RPC compaction are eligible entries between `firstKeptEntryId` and the compaction entry.
+{name}`Session.projectEntries_split` gives the projection order when the anchor names an earlier entry on the active branch. For a missing, off-branch, or self anchor, {name}`Session.projectEntries_noAnchor` gives only the compaction and later entries before edits. {name}`Session.visibleEntries_split` accounts for deletions in the earlier-anchor case.
+T4 also refutes R5 because bash records appended during RPC compaction are eligible entries between that earlier active-branch anchor and the compaction entry.
 Converting visible entries to `Message` values in `Session.projected` stays outside T4.
 :::
 

@@ -135,11 +135,11 @@ Rows that are pinned as failing on the production kernel (`L6`, `R3`, matching P
 
 *
   * *L7*
-  * Settlement order: on a working output channel (any event sequence without `.abandon`, from a state with `owed = 0`), acknowledged starts and settlements strictly alternate, so each start owns at most one settlement before the next start.
+  * For every event sequence without `.abandon` from a state with `owed = 0`, acknowledged starts and settlements strictly alternate. Each start owns at most one settlement before the next start.
   * *(a) Lean theorem* (kernel binding) + *(b) Veil model check* (`settlement_order`, canary + mutant `startIgnoresBusy`).
   * `LeanPi/LifecycleTheorems.lean`: {name}`Lifecycle.real_settled_once`, {name}`Lifecycle.Alternates`. `LeanPi/Verified.lean` (axioms). `LeanPi/LifecycleTraces.lean`. `LeanPiSpec/Lifecycle.lean`.
-  * `started` acknowledgements and settlements are emitted inside the kernel step's critical section ({name}`Agent.Queues.applyWith`). The output channel works.
-  * Safety property excluding `.abandon` (failed acknowledgement write). Eventual settlement is checked separately in L9 under D14.
+  * RPC emits `started` acknowledgements and settlements inside the kernel step's critical section ({name}`Agent.Queues.applyWith`). This assumes a working RPC output channel.
+  * L7 covers RPC settlement order on traces without `.abandon`. In RPC, `.abandon` marks a failed acknowledgement write. Interactive prompt callbacks use `.abandon` on exit. L9 checks eventual RPC settlement separately under D14.
 
 *
   * *L8*
@@ -159,7 +159,7 @@ Rows that are pinned as failing on the production kernel (`L6`, `R3`, matching P
 
 *
   * *R1*
-  * Race (fixed as in Pi, D2): after an RPC abort, the run continued with a queued follow-up. Production now records the kernel abort before the external flag under the lifecycle mutex and leaves follow-ups queued.
+  * After an RPC abort, the run continued with a queued follow-up. LeanPi fixed this race as in Pi (D2). Under the lifecycle mutex, LeanPi records the kernel abort before setting the external flag. If abort acquires the mutex before settlement claims the follow-up, settlement leaves that follow-up queued.
   * *(b) Veil model check* + *(a) Lean theorem* + pinned kernel traces + *(d) Test* (`tests/rpc.py`, kernel and model binding, canary + mutant `abortForgotten`).
   * `LeanPiSpec/Lifecycle.lean` (old `abortContinues := true` fails. Production passes in `7,354` states and combined `10,461,506` states). `LeanPi/LifecycleTheorems.lean`: {name}`Lifecycle.real_abort_stops_run`. `LeanPi/LifecycleTraces.lean` (including {name}`Lifecycle.Traces.lateAbortRecord`). `tests/rpc.py`.
   * As L3 (`Std.Mutex` exclusion, `Runtime.cancelled` lock-free for readers, `CITED_SPANS`).
@@ -167,7 +167,7 @@ Rows that are pinned as failing on the production kernel (`L6`, `R3`, matching P
 
 *
   * *R2*
-  * Race (fixed as in Pi, D3): a failed prompt's settlement landed after the next prompt was acknowledged. Production now clears `busy` and emits settlement in one kernel step under the lifecycle mutex.
+  * LeanPi used to acknowledge the next prompt before the failed prompt settled. LeanPi fixed this race by clearing `busy` and emitting settlement in one kernel step under the lifecycle mutex. Pi prevents the same interleaving when no extension handles `agent_settled` (D3).
   * *(b) Veil model check* + *(a) Lean theorem* + pinned kernel traces (kernel and model binding, canary + mutant `startIgnoresBusy`).
   * `LeanPiSpec/Lifecycle.lean` (`splitFail := true` fails. Production passes in `42` states and combined `10,461,506` states). `LeanPi/LifecycleTheorems.lean`: {name}`Lifecycle.real_settled_once`. `LeanPi/LifecycleTraces.lean`.
   * As L7.
@@ -177,7 +177,7 @@ Rows that are pinned as failing on the production kernel (`L6`, `R3`, matching P
   * *R3*
   * Race (*failing on the production kernel, confirmed and kept as in Pi, D4*): an error escaping the agent call leaves a message queued during its run, with a settlement reported as not aborted.
   * *(b) Veil model check* (pinned failing on production kernel, passing variant `failReportsQueued := true` in `175` states) + pinned kernel traces (kernel and model binding, canary + mutant `settleIgnoresQueue`).
-  * `LeanPiSpec/Lifecycle.lean` (`continuations` fails on production kernel, passes with `failReportsQueued := true` in `175` states). `LeanPi/LifecycleTraces.lean`.
+  * `LeanPiSpec/Lifecycle.lean` pins the `continuations` violation and the passing `failReportsQueued := true` run in `175` states. `LeanPi/LifecycleTraces.lean` pins concrete failing kernel traces under `Variant.real`.
   * As L6.
   * Kept deliberately for Pi parity on escaping errors (D4).
 
@@ -187,7 +187,7 @@ Rows that are pinned as failing on the production kernel (`L6`, `R3`, matching P
   * *(b) Veil model check* + *(a) Lean theorem* + pinned traces + *(d) Test* (moved-file fixture in `tests/rpc.py`, kernel and model binding, canary + mutant `settleSkipsBash`).
   * `LeanPiSpec/Lifecycle.lean` (`failKeepsBash := true` fails. Production passes in `50` states and combined `10,461,506` states). `LeanPi/LifecycleTheorems.lean`: {name}`Lifecycle.real_settled_after_flush`. `LeanPi/LifecycleTraces.lean`. `tests/rpc.py`.
   * As L8.
-  * On append failure, LeanPi restores the unwritten suffix and settles, whereas Pi retains the whole list and skips settlement (D5). Kernel and model assume append succeeds.
+  * On append failure, LeanPi restores the unwritten suffix and still settles. The moved-file fixture checks LeanPi's settlement and later recovery of held records. D5 cites the Pi source that retains the whole list and skips settlement. The kernel and model assume the append succeeds.
 
 *
   * *R5*
@@ -195,7 +195,7 @@ Rows that are pinned as failing on the production kernel (`L6`, `R3`, matching P
   * *(a) Lean theorem* (row T4) + build-time `#guard` checks + model canary (production function binding, canary + mutant `fromCompactionOnly`).
   * `LeanPi/Session.lean`: {name}`Session.projectEntries_split` and `R5` `#guard`s. `LeanPiSpec/Lifecycle.lean` (`canary_compacts`). Pinned commit path: `LeanPi/RpcSession.lean:59-64,216-257` and `LeanPi/InteractiveCompaction.lean:163`.
   * {name}`Session.append` file IO. Pinned commit path (`Runtime.appendEntry` reads, appends, and updates live session under mutex).
-  * Keeps eligible entries (non-system, non-earlier-compaction) between `firstKeptEntryId` and the compaction. Relies on file IO succeeding.
+  * Here `firstKeptEntryId` names an earlier entry on the active branch. Projection keeps eligible entries (non-system, non-earlier-compaction) from that anchor up to the compaction. Relies on file IO succeeding.
 
 *
   * *R6*
