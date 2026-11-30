@@ -8,6 +8,11 @@ private def trustSetting (cmd : Syntax) : Option Bool := do
   guard <| cmd[1].getId == `veil.smt.trust
   return !cmd[3].isToken "false"
 
+-- A scope command has at most one identifier. Lean opens or closes one scope per
+-- name component, and one scope for an unnamed section or end.
+private def scopeDepth (cmd : Syntax) : Nat :=
+  (cmd.find? (·.isIdent)).map (·.getId.getNumParts) |>.getD 1
+
 -- Parse without elaborating the specifications or invoking their checkers.
 run_cmd do
   let baseEnv ← getEnv
@@ -38,10 +43,11 @@ run_cmd do
         logError m!"{file}:{line}: #check_invariants requires set_option veil.smt.trust false"
       if cmd.isOfKind ``Command.section || cmd.isOfKind ``Command.namespace ||
           cmd.isOfKind ``Veil.moduleDeclaration then
-        scopes := (env, checked) :: scopes
+        scopes := List.replicate (scopeDepth cmd) (env, checked) ++ scopes
         if cmd.isOfKind ``Veil.moduleDeclaration then env := veilEnv
       if cmd.isOfKind ``Command.end then
-        if let (outer, previous) :: rest := scopes then
+        for _ in [:scopeDepth cmd] do
+          let (outer, previous) :: rest := scopes | break
           env := outer
           checked := previous
           scopes := rest
