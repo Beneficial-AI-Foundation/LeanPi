@@ -39,7 +39,7 @@ cd "$(dirname "$0")/.."
 PINNED='
 LeanPi/Lock.lean 1791443561 8079
 LeanPiSpec/ConfigLock.lean 3895953159 26122
-LeanPiSpec/ConfigLockTen.lean 1925708564 12160
+LeanPiSpec/ConfigLockTen.lean 2018066962 12242
 LeanPiSpec/LockModel.lean 626880557 896
 tla/ConfigLock.tla 3235186554 13224
 '

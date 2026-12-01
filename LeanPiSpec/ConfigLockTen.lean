@@ -6,8 +6,9 @@ import LeanPiSpec.ConfigLock
 /-!
 # The settings.json and trust.json locks at production's ten attempts
 
-`LeanPiSpec/ConfigLock.lean`'s runs give each client two `mkdir` attempts (D25). This file runs
-the same model at production's ten, with a 10-tick stall: one run, which `scripts/tlc-check.sh`
+`LeanPiSpec/ConfigLock.lean`'s runs give each client two attempts (D25): LeanPi two `mkdir` calls,
+Pi two outer `lockSync` attempts, each of which may call `mkdir` twice. This file runs the same
+model at production's ten, with a 10-tick stall: one run, which `scripts/tlc-check.sh`
 also checks with TLC (D40). The model is `ConfigLock`'s, copied verbatim under another name,
 because a Veil module cannot be reopened from another file (D41). A `#guard` at the end of this
 file fails the build if the copy differs.
@@ -410,8 +411,8 @@ termination [quiet] (pc lean = Done ∨ pc lean = Failed ∨ pc lean = Idle) ∧
 
 #gen_spec
 
--- Settings present, one process late by 10 ticks in total, ten `mkdir` attempts each: every
--- property holds.
+-- Settings present, one process late by 10 ticks in total, ten attempts each: every property
+-- holds.
 /-- info: ✅ No violation (explored 28047 states) -/
 #guard_msgs in
 #model_check interpreted {}

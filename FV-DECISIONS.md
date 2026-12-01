@@ -698,15 +698,20 @@ package root, and the quoted lines are from those files.
   sends. `scripts/tlc-check.sh` reads every `#model_check` run of `LeanPiSpec/ConfigLock.lean`
   and `LeanPiSpec/ConfigLockTen.lean` with its pinned message, runs TLC with the same
   constants, and requires: for a run with no violation, no error and the same number of distinct
-  states; for a failing run, a violation of one of the properties Veil names, and a violation of
-  each of them when TLC checks it alone. Veil stops at its first violating state, so a failing
-  run's state count is not compared. Deadlocks follow Veil's policy (`termination [quiet]`): TLC's
+  states; for a failing run, a first reported violation of one of the properties Veil names, and
+  a violation of each of them when TLC checks it alone. Veil stops at its first violating state,
+  so a failing run's state count is not compared, and the property check goes one way: a property
+  that only TLC would violate, in a state Veil does not reach, is not detected. Deadlocks follow Veil's policy (`termination [quiet]`): TLC's
   own deadlock check is off, and the invariant `quiet_at_deadlock` requires a state with no
-  successor to be quiet. No symmetry or view reduction is used. The script pins
-  `LeanPi/Lock.lean`, both Veil files and the TLA+ file by checksum, and is not part of
+  successor to be quiet. No symmetry or view reduction is used. The script reads exactly one run
+  per `#model_check` and fails on any command or pinned message it cannot pair. It pins
+  `LeanPi/Lock.lean`, both Veil files, `LeanPiSpec/LockModel.lean` (which gives the Veil runs
+  `configStep`) and the TLA+ file by checksum. `lake build LeanPiSpec` checks each pinned message
+  against Veil (`#guard_msgs`); the script checks the same messages against TLC. It is not part of
   `scripts/fv-check.sh`: it needs Java and TLC (D36).
 - **Evidence.** All 31 runs agree: 122 states at zero stall, 7287 at 10 ticks with two attempts,
-  28047 at 10 ticks with ten attempts, and the same violated properties in every failing run.
+  28047 at 10 ticks with ten attempts, and in every failing run a TLC violation of each property
+  Veil names.
   A second checker, with its own state representation and hashing, finding the same counts is
   evidence that the Veil runs explore what they report, within D13's collision bounds. It is not
   a proof that the two models are the same.
@@ -714,10 +719,15 @@ package root, and the quoted lines are from those files.
 
 ## D41. Where the ten-attempt run lives
 
-- **Question.** The settings and trust runs give each client two `mkdir` attempts (D25). Where
-  does a run at production's ten attempts go, with `LeanPiSpec/ConfigLock.lean` unchanged?
+- **Question.** The settings and trust runs give each client two attempts (D25). Where does a
+  run at production's ten attempts go, with `LeanPiSpec/ConfigLock.lean` unchanged?
 - **Default.** In `LeanPiSpec/ConfigLockTen.lean`, a verbatim copy of `ConfigLock`'s model under
-  the module name `ConfigLockTen`, with one run: settings present, a 10-tick stall, ten attempts.
+  the module name `ConfigLockTen`, with one run: settings present, a 10-tick stall,
+  `attempts := 10`. That counts LeanPi's `mkdir` calls and Pi's outer `lockSync` attempts
+  (`acquireLockSyncWithRetry`, `dist/core/settings-manager.js:126-149`;
+  `acquireTrustLockSync`, `dist/core/trust-manager.js:112-140`), as production's two limits do.
+  One Pi attempt may call `mkdir` a second time, after a stat that finds no lock or after a stale
+  removal (`Mkdir0`).
   A `#guard` compares the text from the `veil module` line to `#gen_spec` in both files, and the
   file imports `ConfigLock` so that Lake rebuilds it, and runs the guard, when `ConfigLock.lean`
   changes. This follows `LeanPiSpecSlow/AuthLockThreshold.lean`.
