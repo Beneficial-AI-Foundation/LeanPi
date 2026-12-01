@@ -10,7 +10,8 @@
 # The check of violated properties goes one way: a property that TLC alone would violate, in a
 # state Veil does not reach because it stops at its first violating state, is not detected.
 # `lake build LeanPiSpec` checks each pinned message against Veil (`#guard_msgs`); this script
-# checks the same messages against TLC. Every `#model_check` must give exactly one run.
+# checks the same messages against TLC. It reads the runs with Lean's parser
+# (scripts/ReadModelChecks.lean); every `#model_check` must give exactly one run.
 #
 # It is not part of scripts/fv-check.sh: it needs Java and TLC (D36), which the build does not.
 # Usage:
@@ -79,87 +80,50 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 cp tla/ConfigLock.tla "$work/"
 
-# 2. Read each run: its pinned message and its constants, one line per `#model_check`:
+# 2. Read each run with Lean's parser (`scripts/ReadModelChecks.lean`, which does not elaborate):
+#    its pinned message and its constants, one line per live `#model_check`:
 #    file line verdict detail trustFile startExists piLockFirst MaxPause attempts ignoreHeldLock
 #    checkData checkLock canary
 # where line is the message's, verdict is `ok` (detail: the state count) or `fail` (detail: the
-# properties, comma separated, no spaces). Only live Lean text counts: a pinned message must sit
-# on the line before a live `#guard_msgs ... in`, which must sit on the line before a live
-# `#model_check`. A command the parser cannot read gives a line `ERR file line reason` instead,
-# and a pinned message with no command `ERRMSG file line reason`. Every occurrence of
-# `#model_check` in a Veil file, live or commented out, must give one run or one ERR line.
-runs=$(
-  for vf in $VEIL_FILES; do
-    awk -v file="$vf" '
-      function finish(   n, i, v, line, ih, keys) {
-        n = split("trustFile startExists piLockFirst MaxPause attempts checkData checkLock canary", keys, " ")
-        line = file " " start " " verdict " " detail
-        for (i = 1; i <= n; i++) {
-          if (body !~ (keys[i] " := [A-Za-z0-9]+")) {
-            print "ERR " file " " cmd " the run does not set " keys[i]; inrun = 0; verdict = ""; return
-          }
-          v = body; sub(".*" keys[i] " := ", "", v); sub(/[^A-Za-z0-9].*/, "", v)
-          if (i == 6) {
-            ih = (body ~ /ignoreHeldLock := true/) ? "true" : ((body ~ /LockVariant\.real/) ? "false" : "?")
-            line = line " " ih
-          }
-          line = line " " v
-        }
-        print line
-        inrun = 0; verdict = ""
+# properties, comma separated, no spaces). Each run must be a `#model_check` that a
+# `#guard_msgs ... in` with its pinned message wraps directly. Comments and string literals are
+# not live commands, so a run inside one is not read and the count below fails. A command the
+# parser cannot read gives a line `ERR file line reason` instead.
+parsed=$(FV_VEIL_FILES="$VEIL_FILES" lake lean scripts/ReadModelChecks.lean 2>&1) || {
+  fail "scripts/ReadModelChecks.lean failed"
+  printf '%s\n' "$parsed" | tail -n 20
+}
+runs=$(printf '%s\n' "$parsed" | awk -F '\t' '
+  $1 == "ERR" { print "ERR " $2 " " $3 " " $4; next }
+  $1 != "RUN" { next }
+  {
+    file = $2; start = $3; msg = $4; body = " " $5 " "
+    if (msg ~ /^\/-- info: ✅ No violation \(explored [0-9]+ states\) -\/$/) {
+      detail = msg; sub(/.*explored /, "", detail); sub(/ states.*/, "", detail); verdict = "ok"
+    } else if (msg ~ /^\/-- error: ❌ Violation: safety_failure \(violates: .*\) -\/$/) {
+      detail = msg; sub(/.*violates: /, "", detail); sub(/\) -\/$/, "", detail); gsub(/ /, "", detail)
+      verdict = "fail"
+    } else {
+      print "ERR " file " " start " the pinned message is not a model-check result"; next
+    }
+    n = split("trustFile startExists piLockFirst MaxPause attempts checkData checkLock canary", keys, " ")
+    line = file " " start " " verdict " " detail
+    for (i = 1; i <= n; i++) {
+      if (body !~ (" " keys[i] " := [A-Za-z0-9]+ ")) {
+        print "ERR " file " " start " the run does not set " keys[i]; next
       }
-      # Lean comments: a line that starts inside a block comment is dead, and so is a line
-      # comment. `depth` is the block-comment nesting at the start of the next line.
-      {
-        live = (depth == 0)
-        rest = $0
-        while (rest != "") {
-          if (depth == 0 && substr(rest, 1, 2) == "--") break
-          if (substr(rest, 1, 2) == "/-") { depth++; rest = substr(rest, 3); continue }
-          if (depth > 0 && substr(rest, 1, 2) == "-/") { depth--; rest = substr(rest, 3); continue }
-          rest = substr(rest, 2)
-        }
+      v = body; sub(".* " keys[i] " := ", "", v); sub(/[^A-Za-z0-9].*/, "", v)
+      if (i == 6) {
+        ih = (body ~ / ignoreHeldLock := true /) ? "true" : ((body ~ /LockVariant\.real/) ? "false" : "?")
+        line = line " " ih
       }
-      !live { if (inrun) finish(); next }
-      inrun && (/^[[:space:]]*$/ || /^--/ || /^\/-/ || /^#/) { finish() }
-      inrun { body = body " " $0; next }
-      want == "guard" {
-        want = ""
-        if ($0 ~ /^#guard_msgs( .*)? in$/) { want = "check"; next }
-        print "ERRMSG " file " " start " the pinned message is not on a live #guard_msgs ... in"
-        verdict = ""
-      }
-      want == "check" {
-        want = ""
-        if ($0 !~ /^#model_check([[:space:]]|$)/) {
-          print "ERRMSG " file " " start " the #guard_msgs does not wrap a live #model_check"
-          verdict = ""
-        }
-      }
-      /^\/-- info: ✅ No violation \(explored [0-9]+ states\) -\/$/ {
-        if (verdict != "") print "ERRMSG " file " " start " the pinned message has no #model_check"
-        msg = $0; sub(/.*explored /, "", msg); sub(/ states.*/, "", msg)
-        verdict = "ok"; detail = msg; start = NR; want = "guard"; next
-      }
-      /^\/-- error: ❌ Violation: safety_failure \(violates: .*\) -\/$/ {
-        if (verdict != "") print "ERRMSG " file " " start " the pinned message has no #model_check"
-        msg = $0; sub(/.*violates: /, "", msg); sub(/\) -\/$/, "", msg); gsub(/ /, "", msg)
-        verdict = "fail"; detail = msg; start = NR; want = "guard"; next
-      }
-      /#model_check/ {
-        cmd = NR
-        if (verdict == "") { print "ERR " file " " NR " the #model_check has no pinned message"; next }
-        inrun = 1; body = $0; next
-      }
-      END {
-        if (inrun) finish()
-        if (verdict != "") print "ERRMSG " file " " start " the pinned message has no #model_check"
-      }
-    ' "$vf"
-  done
-)
+      line = line " " v
+    }
+    print line
+  }')
 
-# Exactly one run, or one error, per `#model_check`, so a run commented out fails here.
+# Exactly one run, or one error, per occurrence of `#model_check`, so a run inside a comment or a
+# string literal fails here.
 for vf in $VEIL_FILES; do
   vf_commands=$(grep -c '#model_check' "$vf" || true)
   vf_runs=$(printf '%s\n' "$runs" | awk -v f="$vf" '$1 == f || ($1 == "ERR" && $2 == f)' | wc -l | tr -d ' ')
@@ -167,14 +131,14 @@ for vf in $VEIL_FILES; do
     fail "$vf has $vf_commands #model_check commands but $vf_runs parsed runs"
   fi
 done
-errs=$(printf '%s\n' "$runs" | grep -E '^ERR(MSG)? ' || true)
+errs=$(printf '%s\n' "$runs" | grep -E '^ERR ' || true)
 if [ -n "$errs" ]; then
   while read -r _ e_file e_line e_reason; do
     fail "$e_file:$e_line: $e_reason"
   done <<ERRS
 $errs
 ERRS
-  runs=$(printf '%s\n' "$runs" | grep -vE '^ERR(MSG)? ' || true)
+  runs=$(printf '%s\n' "$runs" | grep -vE '^ERR ' || true)
 fi
 
 if [ -z "$runs" ]; then

@@ -704,9 +704,10 @@ package root, and the quoted lines are from those files.
   that only TLC would violate, in a state Veil does not reach, is not detected. Deadlocks follow Veil's policy (`termination [quiet]`): TLC's
   own deadlock check is off, and the invariant `quiet_at_deadlock` requires a state with no
   successor to be quiet. No symmetry or view reduction is used. The script reads exactly one run
-  per `#model_check` and fails on any command or pinned message it cannot pair; only live Lean
-  text counts, so a run inside a comment fails it, and each pinned message must sit on a live
-  `#guard_msgs ... in` that wraps the `#model_check`. It pins
+  per `#model_check` and fails on any command or pinned message it cannot pair. It reads the runs
+  with Lean's parser (`scripts/ReadModelChecks.lean`, no elaboration): comments and string
+  literals are not live commands, so a run inside one fails the count, and each pinned message
+  must belong to a `#guard_msgs ... in` that wraps the `#model_check` directly. It pins
   `LeanPi/Lock.lean`, both Veil files, `LeanPiSpec/LockModel.lean` (which gives the Veil runs
   `configStep`) and the TLA+ file by checksum. `lake build LeanPiSpec` checks each pinned message
   against Veil (`#guard_msgs`); the script checks the same messages against TLC. It is not part of
