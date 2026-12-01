@@ -105,25 +105,28 @@ STAGE_D_ROWS='K8 K9'
 LEDGER_ROWS="$STAGE_A_ROWS $STAGE_B_ROWS $STAGE_C_ROWS $STAGE_D_ROWS"
 
 # Stage D's tagged checks, pinned by checksum as K7's boundary runs are, so that a weakened
-# replay or a pin replaced by another command fails here and not only in the build: one line per
-# tag, "row part file checksum size", where the last two fields are `cksum` of the lines from the
-# one after the tag up to the first blank line. Every stage-D tag must match a line and every line
-# a tag. After an edit to one of these checks, re-read it, then update its line.
+# replay, an edited schedule or a pin replaced by another command fails here and not only in the
+# build: one line per tag, "row part file checksum size", where the last two fields are `cksum` of
+# `tagged_block`'s text (the definitions since the previous tag and the whole tagged command).
+# Every stage-D tag must match a line and every line a tag. After an edit to one of these checks
+# or to the definitions above it, re-read it, then update its line. The system the replays run
+# (`step`) and the theorems are checked by `lake build LeanPiSpec`, not here: fv-check builds only
+# `LeanPi`, as `tests/run.sh` runs it.
 STAGE_D_PINS='
-K8 canary LeanPi/LockTraces.lean 3480131572 688
-K8 mutant LeanPi/LockTraces.lean 2356955538 221
-K8 verdict LeanPi/Verified.lean 2001184597 152
-K8 verdict LeanPi/Verified.lean 2086227369 152
-K8 verdict LeanPi/Verified.lean 2434548701 154
-K8 verdict LeanPi/Verified.lean 26285195 146
-K8 verdict LeanPi/Verified.lean 2724403351 140
-K8 verdict LeanPi/Verified.lean 796779048 160
-K9 canary LeanPiSpec/ConfigLockKernel.lean 1022340411 356
-K9 canary LeanPiSpec/ConfigLockKernel.lean 1434919192 141
-K9 canary LeanPiSpec/ConfigLockKernel.lean 1635665761 372
-K9 canary LeanPiSpec/ConfigLockKernel.lean 2164039226 271
-K9 mutant LeanPiSpec/ConfigLockKernel.lean 3351177373 207
-K9 verdict LeanPiSpec/ConfigLockKernel.lean 3325809938 169
+K8 canary LeanPi/LockTraces.lean 2145061721 828
+K8 mutant LeanPi/LockTraces.lean 949138736 1050
+K8 verdict LeanPi/Verified.lean 1132337039 296
+K8 verdict LeanPi/Verified.lean 118784089 316
+K8 verdict LeanPi/Verified.lean 2824681861 294
+K8 verdict LeanPi/Verified.lean 2963165653 308
+K8 verdict LeanPi/Verified.lean 4094875138 302
+K8 verdict LeanPi/Verified.lean 538514194 300
+K9 canary LeanPiSpec/ConfigLockKernel.lean 1160292996 1959
+K9 canary LeanPiSpec/ConfigLockKernel.lean 2121135528 1752
+K9 canary LeanPiSpec/ConfigLockKernel.lean 3338979506 1087
+K9 canary LeanPiSpec/ConfigLockKernel.lean 996768802 808
+K9 mutant LeanPiSpec/ConfigLockKernel.lean 2610637378 1033
+K9 verdict LeanPiSpec/ConfigLockKernel.lean 3276783317 170
 '
 
 # Spans of this repository that a model follows by hand: "file first last checksum size", where
@@ -619,9 +622,28 @@ $ct_hits
 HITS
 }
 
-# The text of a tagged check: the lines after the tag up to the first blank line.
+# The text of a stage-D tagged check: the lines after the previous ledger tag in the file (the
+# definitions the check uses, such as a replay's schedule), then the tagged command through its
+# last line. The command ends at the next line that starts a declaration, a command or a tag at
+# the left margin, so a continuation after a blank line, indented or not, is part of it.
 tagged_block() {
-  awk -v tag="$2" 'NR <= tag { next } /^[[:space:]]*$/ || /^-- ledger:/ { exit } { print }' "$1"
+  awk -v tag="$2" '
+    NR < tag {
+      if ($0 ~ /^-- ledger:/) { n = 0; have = 1; next }
+      if (have) pre[++n] = $0
+      next
+    }
+    NR == tag { for (i = 1; i <= n; i++) print pre[i]; next }
+    !main {
+      print
+      if ($0 ~ /^#(guard|print|eval|model_check|check)([[:space:]]|$)/ ||
+          $0 ~ /^#guard_msgs.*[[:space:]]in[[:space:]]+#(guard|print|eval|model_check|check)([[:space:]]|$)/) main = 1
+      next
+    }
+    /^-- ledger:/ { exit }
+    /^(\/--|\/-!|#|@\[|def |theorem |lemma |abbrev |instance |structure |inductive |class |namespace |section|end( |$)|open |set_option |example|private |protected |noncomputable |omit |variable |attribute |local |scoped |universe |mutual|opaque |macro|syntax|elab|notation|infix)/ { exit }
+    { print }
+  ' "$1"
 }
 
 # Stage D's tagged checks match STAGE_D_PINS one for one.

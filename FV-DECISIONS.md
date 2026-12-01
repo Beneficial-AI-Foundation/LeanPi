@@ -580,3 +580,19 @@ package root, and the quoted lines are from those files.
   defaults passes. `Veil/Frontend/DSL/Module/Elaborators/Verification.lean:246-252` logs failed
   conditions as an error only while `veil.violationIsError` is `true`.
 - **Flip.** Delete the `weakening` check.
+
+## D42. What fv-check checks of stage D's replays
+
+- **Question.** `fv-check.sh` builds only `LeanPi`, and `tests/run.sh` runs it on macOS. How does
+  it catch a stage-D replay that was weakened, when the replays run only in
+  `lake build LeanPiSpec`?
+- **Default.** `STAGE_D_PINS` pins each stage-D tag by checksum of the definitions since the
+  previous ledger tag in the file (a replay's schedule and settings) and of the whole tagged
+  command, which ends at the next declaration, command or tag at the left margin, so a
+  continuation after a blank line is covered. fv-check stays free of Veil builds: building
+  `LeanPiSpec.ConfigLockKernel` would build Veil, cvc5's bindings and `ConfigLockAll` in every
+  `tests/run.sh` run. The system the replays run (`step`) and the theorems are checked by
+  `lake build LeanPiSpec`, which the completion check runs.
+- **Evidence.** Removing `.clock1 2` from `gapTakeover`, or continuing the K9 mutant's `#guard`
+  after a blank line with `|| true`, now fails fv-check with "changed or is not pinned".
+- **Flip.** Add `lake build LeanPiSpec.ConfigLockKernel` to `check_build`.
