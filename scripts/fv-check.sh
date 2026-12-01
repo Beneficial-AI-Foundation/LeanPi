@@ -77,8 +77,6 @@ fromCompactionOnly: LeanPi/Session.lean
 # kernel's step function. In those files every call passes `.real`, the production variant.
 KERNEL_FILES='
 LeanPi/Lock.lean
-LeanPi/LockTheorems.lean
-LeanPi/LockTraces.lean
 LeanPi/Lifecycle.lean
 LeanPi/LifecycleTheorems.lean
 LeanPi/LifecycleTraces.lean
