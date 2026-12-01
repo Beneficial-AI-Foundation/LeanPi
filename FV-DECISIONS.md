@@ -708,6 +708,7 @@ package root, and the quoted lines are from those files.
 - **Evidence.** Each of these edits fails fv-check: removing `.clock1 2` from `gapTakeover`;
   continuing the K9 mutant's `#guard` after a blank line with `|| true`; the same after a
   `-- ledger: separator` comment below the K8 mutant; `#guard_msgs (drop all) in` before the K9
-  verdict's tag. A script outside the repository applies each edit to a scratch clone and
-  expects the failure.
+  verdict's tag; `#guard_msgs (drop all) in` before the K11 passing tag; `-- ledger: ignored`
+  and `|| true` after the K11 mutant. A script outside the repository applies each edit to a
+  scratch clone and expects the failure.
 - **Flip.** Add `lake build LeanPiSpec.ConfigLockKernel` to `check_build`.
