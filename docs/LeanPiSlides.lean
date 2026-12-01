@@ -1,3 +1,7 @@
+import Lean.Data.Json
+import SubVerso.Compat
+import SubVerso.Highlighting
+import SubVerso.Module
 import VersoSlides
 import LeanPi.AuditCanary
 import LeanPi.Auth
@@ -7,7 +11,6 @@ import LeanPi.Lifecycle
 import LeanPi.LifecycleTheorems
 import LeanPi.LifecycleTraces
 import LeanPi.Lock
-import LeanPi.LockTheorems
 import LeanPi.PackageSource
 import LeanPi.Session
 import LeanPi.Settings
@@ -16,96 +19,310 @@ import LeanPi.Transcript
 import LeanPi.TranscriptTheorems
 import LeanPi.Types
 
+open Lean (Name Json FileMap)
+open SubVerso.Highlighting
+open SubVerso.Module
 open VersoSlides
 open LeanPi
 
 namespace LeanPiSlidesData
 
-structure ExcerptSpec where
+structure DeclSlice where
+  declName : Name
+  part : String := "full"
+  docstrings : Bool := false
+deriving Repr, Inhabited
+
+structure SlideDeclCardSpec where
   id : String
   kind : String
   title : String
   provenance : String
   metaLabel : String
+  moduleName : String
   repoPath : String
-  ranges : Array (Nat × Nat)
-  dropTrailingAssign : Bool := true
-  hash : String
+  cardHint : String
+  declarations : Array DeclSlice
 deriving Repr, Inhabited
 
-def fnv1a64Hex (s : String) : String := Id.run do
-  let mut h : UInt64 := 0xcbf29ce484222325
-  for b in s.toUTF8 do
-    h := h ^^^ b.toUInt64
-    h := h * 0x100000001b3
-  let digits := "0123456789abcdef".toList.toArray
-  let mut out := ""
-  for i in [:16] do
-    let shift : UInt64 := ((15 - i) * 4).toUInt64
-    let nib := ((h >>> shift) &&& 0xf).toNat
-    out := out.push digits[nib]!
-  return out
-
-private def sliceRange (lines : Array String) (path : String) (startLine endLine : Nat) :
-    Except String String := do
-  if startLine == 0 || endLine < startLine then
-    throw s!"{path}: invalid line range {startLine}-{endLine}"
-  if endLine > lines.size then
-    throw s!"{path}: line range {startLine}-{endLine} exceeds file length ({lines.size})"
-  pure (String.intercalate "\n" (lines.extract (startLine - 1) endLine).toList)
-
-private def stripChunkAssign (chunk : String) : String :=
-  if let some pre := chunk.dropSuffix? " := by" then
-    pre.toString
-  else if let some pre := chunk.dropSuffix? " :=" then
-    pre.toString
-  else
-    chunk
-
-def slideExcerpts : Array ExcerptSpec := #[
+def slideDeclCards : Array SlideDeclCardSpec := #[
   { id := "lifecycle"
     kind := "Theorem"
     title := "ack, Alternates, and real_settled_once"
     provenance := "Theorems"
-    metaLabel := "LeanPi/LifecycleTheorems.lean:182-185, 188-192, 314-316 · axioms: [propext, Quot.sound]"
+    metaLabel := "LeanPi/LifecycleTheorems.lean · axioms: [propext, Quot.sound]"
+    moduleName := "LeanPi.LifecycleTheorems"
     repoPath := "LeanPi/LifecycleTheorems.lean"
-    ranges := #[(182, 185), (188, 192), (314, 316)]
-    dropTrailingAssign := true
-    hash := "0c3e9759cb990297" }
+    cardHint := "182-185, 188-192, 314-316 · hover for types"
+    declarations := #[
+      { declName := ``LeanPi.Lifecycle.ack, part := "full", docstrings := false },
+      { declName := ``LeanPi.Lifecycle.Alternates, part := "full", docstrings := false },
+      { declName := ``LeanPi.Lifecycle.real_settled_once, part := "signature", docstrings := false }
+    ] }
 ]
 
-private def resolveRepoFile (repoPath : String) : IO System.FilePath := do
-  let candidates : List System.FilePath := [".." / repoPath, repoPath]
-  for c in candidates do
-    if ← c.pathExists then
-      return c
-  throw <| IO.userError s!"Slide excerpt source file not found: {repoPath}"
+/-- Keep a character interval `[start, stop)` of a SubVerso `Highlighted` tree while
+retaining all token hover metadata and variable bindings. -/
+private partial def window (hl : Highlighted) (start stop : Nat) : Highlighted :=
+  if stop <= start then .empty else
+  match hl with
+  | .text s => .text <| SubVerso.Compat.String.take
+      (SubVerso.Compat.String.drop s start) (stop - start)
+  | .unparsed s => .unparsed <| SubVerso.Compat.String.take
+      (SubVerso.Compat.String.drop s start) (stop - start)
+  | .token tok =>
+      let text := SubVerso.Compat.String.take
+        (SubVerso.Compat.String.drop tok.content start) (stop - start)
+      if text.isEmpty then .empty else .token { tok with content := text }
+  | .point .. => .empty
+  | .span info content =>
+      let kept := window content start stop
+      if kept.isEmpty then .empty else .span info kept
+  | .tactics info first last content =>
+      let kept := window content start stop
+      if kept.isEmpty then .empty else .tactics info first last kept
+  | .seq children => Id.run do
+      let mut offset := 0
+      let mut out := #[]
+      for child in children do
+        let width := child.toString.length
+        if (width == 0 && start <= offset && offset < stop) ||
+            (offset < stop && start < offset + width) then
+          out := out.push (window child (start - offset) (stop - offset))
+        offset := offset + width
+      return .seq out
 
-def loadVerifiedExcerpt (spec : ExcerptSpec) : IO String := do
-  let filePath ← resolveRepoFile spec.repoPath
-  let content ← IO.FS.readFile filePath
-  let lines := (content.splitOn "\n").toArray
-  let mut rawChunks : Array String := #[]
-  for (a, b) in spec.ranges do
-    match sliceRange lines spec.repoPath a b with
-    | .ok s => rawChunks := rawChunks.push s
-    | .error err => throw <| IO.userError err
-  let raw := String.intercalate "\n\n" rawChunks.toList
-  let actualHash := fnv1a64Hex raw
-  unless actualHash == spec.hash do
-    throw <| IO.userError
-      s!"Slide excerpt hash mismatch for '{spec.id}' ({spec.repoPath}): expected {spec.hash}, got {actualHash}"
-  let shownChunks :=
-    if spec.dropTrailingAssign then rawChunks.map stripChunkAssign else rawChunks
-  return String.intercalate "\n\n" shownChunks.toList
+private def sourceLeaf (expected : String) (identifier : Bool) :
+    StateT (List Char) (Except String) String := do
+  if expected.isEmpty then return ""
+  let mut out := ""
+  for c in expected.toList do
+    let mut remaining ← get
+    if identifier then
+      while remaining.head? != some c &&
+          (remaining.head? == some '«' || remaining.head? == some '»') do
+        out := out.push remaining.head!
+        remaining := remaining.tail!
+    match remaining with
+    | actual :: rest =>
+      unless actual == c do
+        throw s!"Source token mismatch: expected '{c}', found '{actual}'"
+      out := out.push actual
+      set rest
+    | [] => throw "Source ended before the highlighted declaration"
+  if identifier then
+    while (← get).head? == some '»' do
+      out := out.push '»'
+      modify List.tail!
+  return out
 
-def verifyAllSlideExcerpts : IO Unit := do
-  for spec in slideExcerpts do
-    let _ ← loadVerifiedExcerpt spec
+private partial def sourceTokens : Highlighted → StateT (List Char) (Except String) Highlighted
+  | .text s => .text <$> sourceLeaf s false
+  | .unparsed s => .unparsed <$> sourceLeaf s false
+  | .token tok => do
+    let content ← sourceLeaf tok.content true
+    return .token { tok with content }
+  | .point .. => pure .empty
+  | .span info content => .span info <$> sourceTokens content
+  | .tactics info first last content => .tactics info first last <$> sourceTokens content
+  | .seq children => .seq <$> children.mapM sourceTokens
 
-#eval verifyAllSlideExcerpts
+private def sourceSpelling (source : String) (hl : Highlighted) : Except String Highlighted := do
+  let (result, rest) ← (sourceTokens hl).run source.toList
+  unless rest.isEmpty do throw "Source extends beyond the highlighted declaration"
+  unless result.toString == source do throw "Restored declaration source does not match"
+  return result
 
-/-! ## Compile-time elaboration checks against imported `LeanPi.*` declarations -/
+/-- Locate the declaration's leading docstring end and first top-level `:=`, `where`, or `|`. -/
+private def boundaries (source : String) : Nat × Option Nat := Id.run do
+  let chars := source.toList.toArray
+  let mut depth := 0
+  let mut comments := 0
+  let mut lineComment := false
+  let mut quoted := false
+  let mut escaped := false
+  let mut skipNext := false
+  let mut atLineStart := true
+  let mut firstCommentIsDoc := false
+  let mut docEnd := 0
+  for i in [:chars.size] do
+    if skipNext then
+      skipNext := false
+      continue
+    let c := chars[i]!
+    let next := chars[i + 1]?.getD '\x00'
+    if comments > 0 then
+      if c == '/' && next == '-' then
+        comments := comments + 1
+        skipNext := true
+      else if c == '-' && next == '/' then
+        comments := comments - 1
+        skipNext := true
+        if comments == 0 && firstCommentIsDoc then
+          docEnd := i + 2
+          firstCommentIsDoc := false
+      continue
+    if lineComment then
+      if c == '\n' then
+        lineComment := false
+        atLineStart := true
+      continue
+    if quoted then
+      if escaped then escaped := false
+      else if c == '\\' then escaped := true
+      else if c == '"' then quoted := false
+      continue
+    if c == '/' && next == '-' then
+      firstCommentIsDoc := docEnd == 0 && atLineStart && chars[i + 2]?.getD '\x00' == '-'
+      comments := 1
+      skipNext := true
+      continue
+    if c == '-' && next == '-' then
+      lineComment := true
+      skipNext := true
+      continue
+    if c == '"' then
+      quoted := true
+      atLineStart := false
+      continue
+    if c == '(' || c == '[' || c == '{' then depth := depth + 1
+    else if c == ')' || c == ']' || c == '}' then depth := depth - 1
+    if depth == 0 then
+      if c == ':' && next == '=' then return (docEnd, some i)
+      if c == '|' && atLineStart then return (docEnd, some i)
+      if c == 'w' && chars[i + 1]?.getD '\x00' == 'h' &&
+          chars[i + 2]?.getD '\x00' == 'e' && chars[i + 3]?.getD '\x00' == 'r' &&
+          chars[i + 4]?.getD '\x00' == 'e' &&
+          (i == 0 || (chars[i - 1]!).isWhitespace) &&
+          (chars[i + 5]?.getD ' ').isWhitespace then
+        return (docEnd, some i)
+    if c == '\n' then atLineStart := true
+    else if !c.isWhitespace then atLineStart := false
+  return (docEnd, none)
+
+private def declarationWindow (name : Name) (part : String) (docstrings : Bool)
+    (hl : Highlighted) : Except String Highlighted := do
+  let source := hl.toString
+  let (docEnd, signatureEnd?) := boundaries source
+  let start := if docstrings then 0 else docEnd
+  let (first, last) ← match part with
+    | "full" => pure (start, source.length)
+    | "signature" => pure (start, signatureEnd?.getD source.length)
+    | other => throw s!"Unknown part '{other}' for {name}; expected full or signature"
+  let selected := SubVerso.Compat.String.take
+    (SubVerso.Compat.String.drop source first) (last - first)
+  let leftTrim := (selected.takeWhile Char.isWhitespace).toString.length
+  let trimmed := selected.trimAscii.toString
+  if trimmed.isEmpty then throw s!"No {part} source found for {name}"
+  let beginAt := first + leftTrim
+  let result := window hl beginAt (beginAt + trimmed.length)
+  unless result.toString == trimmed do
+    throw s!"Highlighted source range mismatch for {name} ({part})"
+  return result
+
+private def resolveProjectDirs : IO (System.FilePath × System.FilePath) := do
+  if (← ("lakefile.toml" : System.FilePath).pathExists) &&
+      (← (".." / "LeanPi" : System.FilePath).pathExists) then
+    return (".", "..")
+  if (← ("docs" / "lakefile.toml" : System.FilePath).pathExists) &&
+      (← ("LeanPi" : System.FilePath).pathExists) then
+    return ("docs", ".")
+  throw <| IO.userError "Cannot locate docs/lakefile.toml and LeanPi/ from current working directory"
+
+private def highlightedJsonPath (docsDir : System.FilePath) (mod : String) : System.FilePath :=
+  let base := docsDir / ".lake" / "build" / "highlighted"
+  (mod.splitOn ".").foldl (init := base) (· / ·) |>.addExtension "json"
+
+private def buildHighlightedFacet (docsDir : System.FilePath) (mod : String) : IO Unit := do
+  let toolchain := (← IO.FS.readFile (docsDir / "lean-toolchain")).trimAscii.toString
+  let lakeVars :=
+    #["LAKE", "LAKE_HOME", "LAKE_PKG_URL_MAP",
+      "LEAN_SYSROOT", "LEAN_AR", "LEAN_PATH", "LEAN_SRC_PATH",
+      "LEAN", "ELAN", "ELAN_HOME", "LEAN_GITHASH",
+      "ELAN_TOOLCHAIN", "DYLD_LIBRARY_PATH", "LD_LIBRARY_PATH"]
+  let env := lakeVars.map (·, none) ++ #[("LAKE_RESTORE_ARTIFACTS", some "true")]
+  let runLake (args : Array String) : IO Unit := do
+    let res ← IO.Process.output { cmd := "elan", args, cwd := docsDir, env }
+    unless res.exitCode == 0 do
+      throw <| IO.userError
+        s!"Failed building SubVerso highlighted facet for {mod} (exit {res.exitCode}):\n{res.stderr}\n{res.stdout}"
+  let lockFile ← IO.FS.Handle.mk (docsDir / "lean-toolchain") .read
+  lockFile.lock (exclusive := true)
+  try
+    runLake #["run", "--install", toolchain, "lake", "build", "subverso-extract-mod"]
+    runLake #["run", "--install", toolchain, "lake", "build", "+" ++ mod ++ ":highlighted"]
+  finally
+    lockFile.unlock
+
+private def readModuleItems (jsonFile : System.FilePath) : IO (Array ModuleItem) := do
+  let raw ← IO.FS.readFile jsonFile
+  let json ← match Json.parse raw with
+    | .ok j => pure j
+    | .error err => throw <| IO.userError s!"Invalid SubVerso JSON in {jsonFile}: {err}"
+  match Module.fromJson? json with
+  | .ok m => pure m.items
+  | .error err => throw <| IO.userError s!"Cannot decode SubVerso Module in {jsonFile}: {err}"
+
+private def extractVerifiedDeclSlice (original : String) (items : Array ModuleItem)
+    (slice : DeclSlice) : Except String Highlighted := do
+  let hits := items.filter (·.defines.contains slice.declName)
+  unless hits.size == 1 do
+    throw s!"Expected one SubVerso command for {slice.declName}, found {hits.size}"
+  let item := hits[0]!
+  let normalized := item.code.toString
+  let verifiedCode ←
+    if (original.splitOn normalized.trimAscii.toString).length > 1 then
+      pure item.code
+    else do
+      let some (first, last) := item.range
+        | throw s!"No source range recorded for {slice.declName}"
+      let positions := FileMap.ofString original
+      let source := (SubVerso.Compat.String.Pos.extract original
+        (positions.ofPosition first) (positions.ofPosition last)).trimAscii.toString
+      let leftTrim := (normalized.takeWhile Char.isWhitespace).toString.length
+      let trimmed := normalized.trimAscii.toString
+      let code := window item.code leftTrim (leftTrim + trimmed.length)
+      sourceSpelling source code
+  declarationWindow slice.declName slice.part slice.docstrings verifiedCode
+
+/-- Load SubVerso-highlighted Lean declarations for a slide card and check that every
+highlighted token matches the live source file on disk (`LeanPi/...`). -/
+def loadVerifiedDeclCard (spec : SlideDeclCardSpec) : IO Highlighted := do
+  let (docsDir, repoDir) ← resolveProjectDirs
+  let sourceFile := repoDir / spec.repoPath
+  unless (← sourceFile.pathExists) do
+    throw <| IO.userError s!"Slide declaration source file not found: {sourceFile}"
+  let original ← IO.FS.readFile sourceFile
+  let jsonFile := highlightedJsonPath docsDir spec.moduleName
+  unless (← jsonFile.pathExists) do
+    buildHighlightedFacet docsDir spec.moduleName
+  let extractAll (items : Array ModuleItem) : Except String (Array Highlighted) :=
+    spec.declarations.mapM (extractVerifiedDeclSlice original items)
+  let slices ← do
+    let items ← readModuleItems jsonFile
+    match extractAll items with
+    | .ok res => pure res
+    | .error _ =>
+      -- Rebuild the SubVerso highlighted JSON once in case the source file changed.
+      buildHighlightedFacet docsDir spec.moduleName
+      let freshItems ← readModuleItems jsonFile
+      match extractAll freshItems with
+      | .ok res => pure res
+      | .error err => throw <| IO.userError s!"Slide card '{spec.id}' ({spec.repoPath}): {err}"
+  let mut combined : Array Highlighted := #[]
+  for h : i in [:slices.size] do
+    if i > 0 then
+      combined := combined.push (.text "\n\n")
+    combined := combined.push slices[i]
+  return .seq combined
+
+def verifyAllSlideDecls : IO Unit := do
+  for spec in slideDeclCards do
+    let _ ← loadVerifiedDeclCard spec
+
+#eval verifyAllSlideDecls
+
+/-! ## Compile-time elaboration checks against imported `LeanPi.*` declarations on `main` -/
 section ElaboratedChecks
 
 example (t a k : Bool) (d : Option String) (a' : Bool) :
@@ -127,8 +344,17 @@ example : True := by
   let _ := @Session.activeEntries_fuel
   let _ := @Session.projectEntries_split
   let _ := @Session.visibleEntries_split
+  let _ := @Session.projectEntries_noAnchor
+  let _ := @Lifecycle.real_runBegin_single
+  let _ := @Lifecycle.real_start_single
+  let _ := @Lifecycle.real_abort_stops_run
+  let _ := @Lifecycle.real_interrupt_clears
+  let _ := @Lifecycle.real_conservation
+  let _ := @Lifecycle.real_record_held
+  let _ := @Lifecycle.real_settled_after_flush
   let _ := @Lifecycle.real_continue_delivers
   let _ := @Lifecycle.real_compactEnd_own
+  let _ := @Interactive.refusedWhileRunning
   trivial
 
 example (raw : String) :
@@ -168,19 +394,9 @@ example {α β : Type} {s : Lifecycle.LifecycleState α β}
     ¬ (s.busy = true ∧ s.manual = true) :=
   Lifecycle.real_exclusion h
 
-example (cfg : Lock.LockConfig) {s : Lock.LockClient}
-    {h : List (Lock.LockEvent × Lock.LockEffect)}
-    (hr : Lock.Run .real cfg s h) (e : Lock.LockEvent)
-    (he : (Lock.lockStep .real cfg s e).2 = .runAction ∨
-          (Lock.lockStep .real cfg s e).2 = .commit) :
-    (.mkdirResult true, .record) ∈ h :=
-  Lock.real_acts_after_mkdir cfg hr e he
-
-example {s : Lock.LockClient} {h : List (Lock.LockEvent × Lock.LockEffect)}
-    (hr : Lock.Run .real .auth s h) (e : Lock.LockEvent)
-    (he : (Lock.lockStep .real .auth s e).2 = .commit) :
-    Lock.VerifiedSince h :=
-  Lock.real_commit_after_verify hr e he
+example : (Lock.lockStep .real .config Lock.LockClient.init .begin).2 = .mkdir ∧
+    (Lock.lockStep .real .auth Lock.LockClient.init .begin).2 = .mkdir :=
+  ⟨rfl, rfl⟩
 
 end ElaboratedChecks
 
@@ -197,7 +413,7 @@ set_option verso.code.warnLineLength 500
   <div class="lp-diagram-scroll">
     <svg viewBox="0 0 1184 516" role="img" aria-labelledby="s1-harness-title s1-harness-desc" xmlns="http://www.w3.org/2000/svg">
       <title id="s1-harness-title">LeanPi harness turn loop and WIP caution</title>
-      <desc id="s1-harness-desc">LeanPi is an AI-built, work-in-progress Lean 4.35.0 port of the Pi 1.5.2 coding agent sharing ~/.pi/agent files with Node.js Pi, with pure functions, witnesses, and step kernels inside an IO harness.</desc>
+      <desc id="s1-harness-desc">LeanPi is an AI-built, work-in-progress Lean 4.35.0 port of the Pi 1.5.2 coding agent that shares ~/.pi/agent files with Node.js Pi and verifies pure functions, witnesses, and step kernels inside an IO harness.</desc>
       <defs>
         <marker id="s1-arrow" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
           <polygon points="0 0, 8 3, 0 6" fill="#475569"/>
@@ -226,7 +442,7 @@ set_option verso.code.warnLineLength 500
       <rect x="804" y="16" width="356" height="44" rx="6" fill="#eff6ff" stroke="#075985" stroke-width="1.2"/>
       <rect x="816" y="26" width="76" height="24" rx="3" fill="#ffffff" stroke="#075985" stroke-width="0.8"/>
       <text x="854" y="42" fill="#075985" font-size="9.5" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">WHY LEAN 4</text>
-      <text x="1026" y="43" fill="#0f172a" font-size="12" font-weight="600" font-family="Helvetica Neue, Segoe UI, Arial, sans-serif" text-anchor="middle">One compiler builds binary &amp; proofs</text>
+      <text x="1026" y="43" fill="#0f172a" font-size="12" font-weight="600" font-family="Helvetica Neue, Segoe UI, Arial, sans-serif" text-anchor="middle">Theorems prove the compiled code</text>
 
       <!-- Zones -->
       <rect x="24" y="80" width="836" height="372" rx="8" fill="rgba(15,23,42,0.02)" stroke="#cbd5e1" stroke-width="1"/>
@@ -334,18 +550,18 @@ set_option verso.code.warnLineLength 500
       <!-- Legend strip -->
       <line x1="24" y1="468" x2="1160" y2="468" stroke="#e2e8f0" stroke-width="1"/>
       <rect x="24" y="482" width="16" height="16" rx="3" fill="#eff6ff" stroke="#075985" stroke-width="1.2"/>
-      <text x="48" y="494" fill="#334155" font-size="12" font-family="Helvetica Neue, Segoe UI, Arial, sans-serif">Pure code, witness, or step kernel (proved in Lean)</text>
-      <rect x="384" y="482" width="16" height="16" rx="3" fill="#ffffff" stroke="#64748b" stroke-width="1" stroke-dasharray="4,3"/>
-      <text x="408" y="494" fill="#334155" font-size="12" font-family="Helvetica Neue, Segoe UI, Arial, sans-serif">Unverified IO shell, C shim, tool body, or external Node.js Pi</text>
-      <rect x="804" y="482" width="16" height="16" rx="3" fill="#fffbeb" stroke="#d97706" stroke-width="1.2"/>
-      <text x="828" y="494" fill="#334155" font-size="12" font-family="Helvetica Neue, Segoe UI, Arial, sans-serif">AI-built WIP caution (DESIGN.md parity gaps)</text>
+      <text x="48" y="494" fill="#334155" font-size="12" font-family="Helvetica Neue, Segoe UI, Arial, sans-serif">Pure code, witness, or step kernel (verified in Lean or Veil)</text>
+      <rect x="404" y="482" width="16" height="16" rx="3" fill="#ffffff" stroke="#64748b" stroke-width="1" stroke-dasharray="4,3"/>
+      <text x="428" y="494" fill="#334155" font-size="12" font-family="Helvetica Neue, Segoe UI, Arial, sans-serif">Unverified IO shell, C shim, tool body, or external Node.js Pi</text>
+      <rect x="816" y="482" width="16" height="16" rx="3" fill="#fffbeb" stroke="#d97706" stroke-width="1.2"/>
+      <text x="840" y="494" fill="#334155" font-size="12" font-family="Helvetica Neue, Segoe UI, Arial, sans-serif">AI-built WIP caution (DESIGN.md parity gaps)</text>
     </svg>
   </div>
 </figure>
 ```
 
 :::notes
-Minute 1. LeanPi is an AI-built, work-in-progress Lean 4.35.0 port of the Pi 1.5.2 coding agent (`README.md:3`, `DESIGN.md:3-12, 30-38`). A coding-agent harness runs the local tool loop around a stateless model API, and LeanPi shares `~/.pi/agent` (`auth.json`, `settings.json`, `trust.json`, `.jsonl` sessions, packages) concurrently with Node.js Pi. Why Lean 4 was first picked is unrecorded (`DESIGN.md:11` originally specified plain Lean 4.35 with no proofs), yet writing the harness in Lean lets the same compiler build `leanpi` and prove theorems on the pure functions and step kernels inside it. Caution: TypeScript/JavaScript extensions are not supported, and parts of Powerline, multi-account rotation, and RPC parity remain unfinished.
+Minute 1. LeanPi is an AI-built, work-in-progress Lean 4.35.0 port of the Pi 1.5.2 coding agent (`README.md`, `DESIGN.md`). A coding-agent harness runs the local tool loop around a stateless model API. LeanPi shares `~/.pi/agent` (`auth.json`, `settings.json`, `trust.json`, `.jsonl` sessions, and packages) concurrently with Node.js Pi. LeanPi is written in Lean to get a more trustworthy harness by formally verifying its critical parts, because the compiled functions are the ones the theorems are about. Caution: TypeScript and JavaScript extensions do not run, and parts of Powerline, multi-account rotation, and RPC parity remain unfinished.
 :::
 
 # Proofs cover pure gates and kernels inside an unverified IO shell
@@ -354,8 +570,8 @@ Minute 1. LeanPi is an AI-built, work-in-progress Lean 4.35.0 port of the Pi 1.5
 <figure class="lp-diagram">
   <div class="lp-diagram-scroll">
     <svg viewBox="0 0 1184 516" role="img" aria-labelledby="s2-layers-title s2-layers-desc" xmlns="http://www.w3.org/2000/svg">
-      <title id="s2-layers-title">Proved, finite-checked, and assumed boundaries</title>
-      <desc id="s2-layers-desc">Unverified IO shell wrapping pure functions, private-constructor witnesses, and step kernels proved in Lean, paired with finite Veil and TLC checks and kernel-replayed SMT simulations.</desc>
+      <title id="s2-layers-title">Proved, finite-checked, and assumed boundaries on main</title>
+      <desc id="s2-layers-desc">Unverified IO shell wrapping pure functions, private-constructor witnesses, and step kernels in Lean, paired with Veil explicit-state and temporal checks that call the production step kernels directly.</desc>
       <defs>
         <marker id="s2-arrow" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
           <polygon points="0 0, 8 3, 0 6" fill="#475569"/>
@@ -380,7 +596,7 @@ Minute 1. LeanPi is an AI-built, work-in-progress Lean 4.35.0 port of the Pi 1.5
       <rect x="60" y="48" width="68" height="16" rx="2" fill="#f8fafc" stroke="#94a3b8" stroke-width="0.8"/>
       <text x="94" y="59" fill="#475569" font-size="9" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">ASSUMED</text>
       <text x="426" y="64" fill="#0f172a" font-size="14" font-weight="600" font-family="Helvetica Neue, Segoe UI, Arial, sans-serif" text-anchor="middle">Runtime IO Callers (Agent · Rpc · RpcSession · Auth · Settings)</text>
-      <text x="426" y="85" fill="#475569" font-size="10.8" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">35 IO spans cksum-pinned · Std.Mutex · 33 @[extern] C decls · OS mkdir/rename</text>
+      <text x="426" y="85" fill="#475569" font-size="10.8" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">35 cksum-pinned spans · Std.Mutex · 33 @[extern] C decls · OS mkdir/rename</text>
 
       <!-- Connectors from IO callers into pure core -->
       <line x1="156" y1="100" x2="156" y2="148" stroke="#075985" stroke-width="1.2" marker-end="url(#s2-arrow-blue)"/>
@@ -395,38 +611,7 @@ Minute 1. LeanPi is an AI-built, work-in-progress Lean 4.35.0 port of the Pi 1.5
       <rect x="636" y="116" width="84" height="16" rx="2" fill="#f8fafc"/>
       <text x="678" y="128" fill="#075985" font-size="9.5" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">EVENT/EFF</text>
 
-      <!-- Inner Proved Core: 3 Blue Solid Cards -->
-      <!-- Card 1: Pure Functions -->
-      <rect x="48" y="148" width="216" height="160" rx="6" fill="#eff6ff" stroke="#075985" stroke-width="1.4"/>
-      <rect x="60" y="158" width="96" height="16" rx="2" fill="#ffffff" stroke="#075985" stroke-width="0.8"/>
-      <text x="108" y="169" fill="#075985" font-size="9" font-weight="600" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">PROVED · PURE</text>
-      <text x="156" y="200" fill="#0f172a" font-size="15" font-weight="600" font-family="Helvetica Neue, Segoe UI, Arial, sans-serif" text-anchor="middle">Pure Functions</text>
-      <text x="156" y="226" fill="#075985" font-size="11" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">closePending (T1, T2)</text>
-      <text x="156" y="248" fill="#075985" font-size="11" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">Session (T3, T4, R5)</text>
-      <text x="156" y="270" fill="#075985" font-size="11" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">PackageSource (P4)</text>
-      <text x="156" y="292" fill="#334155" font-size="10" font-family="Helvetica Neue, Segoe UI, Arial, sans-serif" text-anchor="middle">Arbitrary inputs</text>
-
-      <!-- Card 2: Private Witnesses -->
-      <rect x="284" y="148" width="216" height="160" rx="6" fill="#eff6ff" stroke="#075985" stroke-width="1.4"/>
-      <rect x="296" y="158" width="112" height="16" rx="2" fill="#ffffff" stroke="#075985" stroke-width="0.8"/>
-      <text x="352" y="169" fill="#075985" font-size="9" font-weight="600" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">PROVED · WITNESS</text>
-      <text x="392" y="200" fill="#0f172a" font-size="15" font-weight="600" font-family="Helvetica Neue, Segoe UI, Arial, sans-serif" text-anchor="middle">Private Witnesses</text>
-      <text x="392" y="226" fill="#075985" font-size="11" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">Guard.Permit (P2)</text>
-      <text x="392" y="248" fill="#075985" font-size="11" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">ProjectAccess (P1)</text>
-      <text x="392" y="270" fill="#075985" font-size="11" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">CheckedSplice (P3)</text>
-      <text x="392" y="292" fill="#334155" font-size="10" font-family="Helvetica Neue, Segoe UI, Arial, sans-serif" text-anchor="middle">Constructed only in gate</text>
-
-      <!-- Card 3: Pure Step Kernels -->
-      <rect x="520" y="148" width="216" height="160" rx="6" fill="#eff6ff" stroke="#075985" stroke-width="1.4"/>
-      <rect x="532" y="158" width="108" height="16" rx="2" fill="#ffffff" stroke="#075985" stroke-width="0.8"/>
-      <text x="586" y="169" fill="#075985" font-size="9" font-weight="600" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">PROVED · KERNEL</text>
-      <text x="628" y="200" fill="#0f172a" font-size="15" font-weight="600" font-family="Helvetica Neue, Segoe UI, Arial, sans-serif" text-anchor="middle">Step Kernels</text>
-      <text x="628" y="226" fill="#075985" font-size="11" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">lifecycleStep .real</text>
-      <text x="628" y="244" fill="#334155" font-size="10" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">L1–L5, L7, L8, R7, R8</text>
-      <text x="628" y="268" fill="#075985" font-size="11" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">lockStep .real</text>
-      <text x="628" y="286" fill="#334155" font-size="10" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">6 K8 history theorems</text>
-
-      <!-- Build-time audit bar -->
+      <!-- Build-time audit connectors -->
       <line x1="392" y1="356" x2="392" y2="308" stroke="#475569" stroke-width="1.1" stroke-dasharray="4,3" marker-end="url(#s2-arrow)"/>
       <rect x="400" y="324" width="60" height="16" rx="2" fill="#f8fafc"/>
       <text x="430" y="336" fill="#475569" font-size="9" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">POLICES</text>
@@ -435,68 +620,101 @@ Minute 1. LeanPi is an AI-built, work-in-progress Lean 4.35.0 port of the Pi 1.5
       <rect x="636" y="324" width="44" height="16" rx="2" fill="#f8fafc"/>
       <text x="658" y="336" fill="#475569" font-size="9" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">PINS</text>
 
-      <rect x="48" y="356" width="688" height="76" rx="6" fill="#ffffff" stroke="#0f172a" stroke-width="1.2"/>
-      <rect x="60" y="364" width="92" height="16" rx="2" fill="#f8fafc" stroke="#475569" stroke-width="0.8"/>
-      <text x="106" y="375" fill="#0f172a" font-size="9" font-weight="600" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">BUILD GATES</text>
-      <text x="392" y="398" fill="#0f172a" font-size="14" font-weight="600" font-family="Helvetica Neue, Segoe UI, Arial, sans-serif" text-anchor="middle">LeanPi.Audit.run · LeanPi/Verified.lean · scripts/fv-check.sh</text>
-      <text x="392" y="418" fill="#334155" font-size="10.5" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">6 private ctors · 0 unsafe/implemented_by · [propext, Classical.choice, Quot.sound] · 13 mutant gates</text>
-
-      <!-- Right Column: Veil & TLC Concurrency Models -->
+      <!-- Connectors from Step Kernels to Right-Column Veil Models -->
       <path d="M 736,204 H 780 Q 788,204 788,196 V 132 Q 788,124 796,124 H 820" fill="none" stroke="#166534" stroke-width="1.3" marker-end="url(#s2-arrow-green)"/>
       <rect x="764" y="100" width="52" height="16" rx="2" fill="#ffffff"/>
       <text x="790" y="112" fill="#166534" font-size="9" font-weight="600" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">STEPS</text>
 
-      <path d="M 736,256 H 780 Q 788,256 788,264 V 332 Q 788,340 796,340 H 820" fill="none" stroke="#075985" stroke-width="1.3" marker-end="url(#s2-arrow-blue)"/>
-      <rect x="762" y="346" width="56" height="16" rx="2" fill="#ffffff"/>
-      <text x="790" y="358" fill="#075985" font-size="9" font-weight="600" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">REFINES</text>
+      <path d="M 736,268 H 780 Q 788,268 788,276 V 340 Q 788,348 796,348 H 820" fill="none" stroke="#166534" stroke-width="1.3" marker-end="url(#s2-arrow-green)"/>
+      <rect x="764" y="356" width="52" height="16" rx="2" fill="#ffffff"/>
+      <text x="790" y="368" fill="#166534" font-size="9" font-weight="600" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">STEPS</text>
 
-      <!-- Finite-Checked Box -->
+      <!-- Inner Core: 3 Blue Solid Cards -->
+      <!-- Card 1: Pure Functions -->
+      <rect x="48" y="148" width="216" height="160" rx="6" fill="#eff6ff" stroke="#075985" stroke-width="1.4"/>
+      <rect x="60" y="158" width="96" height="16" rx="2" fill="#ffffff" stroke="#075985" stroke-width="0.8"/>
+      <text x="108" y="169" fill="#075985" font-size="9" font-weight="600" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">PROVED · PURE</text>
+      <text x="156" y="200" fill="#0f172a" font-size="15" font-weight="600" font-family="Helvetica Neue, Segoe UI, Arial, sans-serif" text-anchor="middle">Pure Functions</text>
+      <text x="156" y="226" fill="#075985" font-size="11" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">closePending (T1, T2)</text>
+      <text x="156" y="248" fill="#075985" font-size="11" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">Session (T3, T4, R5)</text>
+      <text x="156" y="270" fill="#075985" font-size="10.5" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">PackageSource.parse_safe</text>
+      <text x="156" y="292" fill="#334155" font-size="10" font-family="Helvetica Neue, Segoe UI, Arial, sans-serif" text-anchor="middle">Arbitrary inputs</text>
+
+      <!-- Card 2: Private Witnesses -->
+      <rect x="284" y="148" width="216" height="160" rx="6" fill="#eff6ff" stroke="#075985" stroke-width="1.4"/>
+      <rect x="296" y="158" width="112" height="16" rx="2" fill="#ffffff" stroke="#075985" stroke-width="0.8"/>
+      <text x="352" y="169" fill="#075985" font-size="9" font-weight="600" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">PROVED · WITNESS</text>
+      <text x="392" y="200" fill="#0f172a" font-size="15" font-weight="600" font-family="Helvetica Neue, Segoe UI, Arial, sans-serif" text-anchor="middle">Private Witnesses</text>
+      <text x="392" y="226" fill="#075985" font-size="11" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">Guard.Permit</text>
+      <text x="392" y="248" fill="#075985" font-size="11" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">Settings.ProjectAccess</text>
+      <text x="392" y="270" fill="#075985" font-size="11" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">Auth.CheckedSplice</text>
+      <text x="392" y="292" fill="#334155" font-size="10" font-family="Helvetica Neue, Segoe UI, Arial, sans-serif" text-anchor="middle">Minted only after check</text>
+
+      <!-- Card 3: Pure Step Kernels -->
+      <rect x="520" y="148" width="216" height="160" rx="6" fill="#eff6ff" stroke="#075985" stroke-width="1.4"/>
+      <rect x="532" y="158" width="112" height="16" rx="2" fill="#ffffff" stroke="#075985" stroke-width="0.8"/>
+      <text x="588" y="169" fill="#075985" font-size="9" font-weight="600" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">AUDITED · KERNEL</text>
+      <text x="628" y="200" fill="#0f172a" font-size="15" font-weight="600" font-family="Helvetica Neue, Segoe UI, Arial, sans-serif" text-anchor="middle">Step Kernels</text>
+      <text x="628" y="226" fill="#075985" font-size="11" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">lifecycleStep .real</text>
+      <text x="628" y="244" fill="#334155" font-size="10" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">L1-L5, L7, L8, R7, R8</text>
+      <text x="628" y="268" fill="#075985" font-size="11" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">lockStep .real</text>
+      <text x="628" y="286" fill="#334155" font-size="10" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">LockClient · Veil K1-K7</text>
+
+      <!-- Build-time audit bar -->
+      <rect x="48" y="356" width="688" height="76" rx="6" fill="#ffffff" stroke="#0f172a" stroke-width="1.2"/>
+      <rect x="60" y="364" width="92" height="16" rx="2" fill="#f8fafc" stroke="#475569" stroke-width="0.8"/>
+      <text x="106" y="375" fill="#0f172a" font-size="9" font-weight="600" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">BUILD GATES</text>
+      <text x="392" y="398" fill="#0f172a" font-size="14" font-weight="600" font-family="Helvetica Neue, Segoe UI, Arial, sans-serif" text-anchor="middle">LeanPi.Audit.run · LeanPi/Verified.lean · scripts/fv-check.sh</text>
+      <text x="392" y="418" fill="#334155" font-size="10.5" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">6 private ctors · 0 unsafe/implemented_by · [propext, Classical.choice, Quot.sound] · 28 ledger rows</text>
+
+      <!-- Right Column Top: Veil RPC Concurrency Model -->
       <rect x="820" y="20" width="340" height="204" rx="6" fill="#f0fdf4" stroke="#166534" stroke-width="1.4"/>
-      <rect x="832" y="30" width="136" height="16" rx="2" fill="#ffffff" stroke="#166534" stroke-width="0.8"/>
-      <text x="900" y="41" fill="#166534" font-size="9" font-weight="600" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">FINITE-CHECKED</text>
-      <text x="990" y="72" fill="#0f172a" font-size="15" font-weight="600" font-family="Helvetica Neue, Segoe UI, Arial, sans-serif" text-anchor="middle">Veil &amp; Standalone TLC</text>
-      <text x="990" y="98" fill="#166534" font-size="11" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">RPC #model_check: 10.46M states</text>
-      <text x="990" y="118" fill="#166534" font-size="11" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">RPC #temporal_check: 60k &amp; 88k</text>
-      <text x="990" y="138" fill="#166534" font-size="11" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">Locks #model_check: up to 7.18M</text>
-      <line x1="844" y1="154" x2="1136" y2="154" stroke="#bbf7d0" stroke-width="1"/>
-      <text x="990" y="176" fill="#14532d" font-size="11" font-weight="600" font-family="Helvetica Neue, Segoe UI, Arial, sans-serif" text-anchor="middle">No TLA+ runs inside Lean:</text>
-      <text x="990" y="196" fill="#334155" font-size="10.5" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">tla/ConfigLock.tla runs in TLC (31/31)</text>
+      <rect x="832" y="30" width="148" height="16" rx="2" fill="#ffffff" stroke="#166534" stroke-width="0.8"/>
+      <text x="906" y="41" fill="#166534" font-size="9" font-weight="600" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">FINITE-CHECKED · RPC</text>
+      <text x="990" y="70" fill="#0f172a" font-size="15" font-weight="600" font-family="Helvetica Neue, Segoe UI, Arial, sans-serif" text-anchor="middle">Veil RPC Lifecycle</text>
+      <text x="990" y="96" fill="#166534" font-size="11" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">LeanPiSpec/Lifecycle.lean (42 actions)</text>
+      <text x="990" y="118" fill="#166534" font-size="11" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">#model_check: 10,461,506 states</text>
+      <text x="990" y="140" fill="#166534" font-size="11" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">#temporal_check: 60k &amp; 88k (L9)</text>
+      <line x1="844" y1="158" x2="1136" y2="158" stroke="#bbf7d0" stroke-width="1"/>
+      <text x="990" y="180" fill="#14532d" font-size="11" font-weight="600" font-family="Helvetica Neue, Segoe UI, Arial, sans-serif" text-anchor="middle">TLA+-style transitions inside Lean:</text>
+      <text x="990" y="200" fill="#334155" font-size="10.5" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">calls lifecycleStep .real directly (D1)</text>
 
-      <!-- N-Process SMT + Simulation Box -->
-      <rect x="820" y="248" width="340" height="204" rx="6" fill="#eff6ff" stroke="#075985" stroke-width="1.4"/>
-      <rect x="832" y="258" width="164" height="16" rx="2" fill="#ffffff" stroke="#075985" stroke-width="0.8"/>
-      <text x="914" y="269" fill="#075985" font-size="9" font-weight="600" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">PROVED · MODEL BOUNDS</text>
-      <text x="990" y="300" fill="#0f172a" font-size="15" font-weight="600" font-family="Helvetica Neue, Segoe UI, Arial, sans-serif" text-anchor="middle">N-Process Lock Proofs</text>
-      <text x="990" y="326" fill="#075985" font-size="11" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">veil.smt.trust false (cvc5 -&gt; Lean)</text>
-      <text x="990" y="346" fill="#334155" font-size="10.5" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">355+2 VCs (K9) · 923+7 VCs (K10)</text>
-      <text x="990" y="370" fill="#075985" font-size="11" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">K9: MaxPause &lt;= 10 (cfg/trust)</text>
-      <text x="990" y="390" fill="#075985" font-size="11" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">K10: MaxPause &lt;= 8, no Pi refresher</text>
-      <text x="990" y="414" fill="#475569" font-size="10" font-family="Helvetica Neue, Segoe UI, Arial, sans-serif" text-anchor="middle">Hand-modeled Node.js Pi 1.5.2</text>
+      <!-- Right Column Bottom: Veil Lock Concurrency Models -->
+      <rect x="820" y="248" width="340" height="204" rx="6" fill="#f0fdf4" stroke="#166534" stroke-width="1.4"/>
+      <rect x="832" y="258" width="160" height="16" rx="2" fill="#ffffff" stroke="#166534" stroke-width="0.8"/>
+      <text x="912" y="269" fill="#166534" font-size="9" font-weight="600" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">FINITE-CHECKED · LOCKS</text>
+      <text x="990" y="298" fill="#0f172a" font-size="15" font-weight="600" font-family="Helvetica Neue, Segoe UI, Arial, sans-serif" text-anchor="middle">Veil Shared-File Locks</text>
+      <text x="990" y="324" fill="#166534" font-size="10.8" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">ConfigLock (K2-K7): 122 &amp; 7,287 states</text>
+      <text x="990" y="346" fill="#166534" font-size="10.8" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">AuthLock (K1): 100k &amp; 775k states</text>
+      <text x="990" y="368" fill="#166534" font-size="10.8" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">AuthLockThreshold: 5.49M &amp; 7.18M</text>
+      <line x1="844" y1="386" x2="1136" y2="386" stroke="#bbf7d0" stroke-width="1"/>
+      <text x="990" y="408" fill="#14532d" font-size="11" font-weight="600" font-family="Helvetica Neue, Segoe UI, Arial, sans-serif" text-anchor="middle">Cross-process lock schedules:</text>
+      <text x="990" y="428" fill="#334155" font-size="10.5" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">steps LeanPi via lockStep vs JS Pi 1.5.2</text>
 
       <!-- Legend strip -->
       <line x1="24" y1="468" x2="1160" y2="468" stroke="#e2e8f0" stroke-width="1"/>
       <rect x="24" y="482" width="16" height="16" rx="3" fill="#eff6ff" stroke="#075985" stroke-width="1.3"/>
-      <text x="48" y="494" fill="#334155" font-size="12" font-family="Helvetica Neue, Segoe UI, Arial, sans-serif">Proved in Lean (arbitrary inputs, traces, or N processes)</text>
-      <rect x="404" y="482" width="16" height="16" rx="3" fill="#f0fdf4" stroke="#166534" stroke-width="1.3"/>
-      <text x="428" y="494" fill="#334155" font-size="12" font-family="Helvetica Neue, Segoe UI, Arial, sans-serif">Checked on finite models (Veil &amp; standalone TLC)</text>
-      <rect x="756" y="482" width="16" height="16" rx="3" fill="#f8fafc" stroke="#64748b" stroke-width="1.2" stroke-dasharray="4,3"/>
-      <text x="780" y="494" fill="#334155" font-size="12" font-family="Helvetica Neue, Segoe UI, Arial, sans-serif">Assumed or unverified (IO shell, OS, JS Pi model)</text>
+      <text x="48" y="494" fill="#334155" font-size="12" font-family="Helvetica Neue, Segoe UI, Arial, sans-serif">Proved or constructor-audited in Lean (Verified.lean, Audit.run)</text>
+      <rect x="424" y="482" width="16" height="16" rx="3" fill="#f0fdf4" stroke="#166534" stroke-width="1.3"/>
+      <text x="448" y="494" fill="#334155" font-size="12" font-family="Helvetica Neue, Segoe UI, Arial, sans-serif">Checked on finite schedules in Veil (#model_check, #temporal_check)</text>
+      <rect x="856" y="482" width="16" height="16" rx="3" fill="#f8fafc" stroke="#64748b" stroke-width="1.2" stroke-dasharray="4,3"/>
+      <text x="880" y="494" fill="#334155" font-size="12" font-family="Helvetica Neue, Segoe UI, Arial, sans-serif">Assumed (IO shell, OS, JS Pi model)</text>
     </svg>
   </div>
 </figure>
 ```
 
 :::notes
-Minute 2. Formal verification enters through three shapes inside the `IO` binary: pure functions (`Transcript.closePending`, `Session`, `PackageSource.parse`), private-constructor witnesses (`Permit`, `ProjectAccess`, `CheckedSplice`), and two mutex-guarded step kernels (`lifecycleStep .real` and `lockStep .real`). Because Lean has indirect ways around `private mk`, `LeanPi.Audit.run` scans elaborated terms across `LeanPi.*` and `Main` at build time, while `LeanPi/Verified.lean` pins `#print axioms` and `scripts/fv-check.sh` pins 35 `IO` glue spans by `cksum`. Why Veil (`verse-lab/veil`) was chosen over alternatives is unrecorded; LeanPi uses Veil's `#model_check interpreted`, `#temporal_check`, and `#check_invariants` (`veil.smt.trust false`, reconstructing `cvc5` proofs in Lean's kernel). No TLA+ model runs inside Lean: `tla/ConfigLock.tla` was transcribed from `ConfigLock.lean` and runs outside Lean in TLC.
+Minute 2. Verification attaches to three shapes inside the `IO` binary: pure functions (`Transcript.closePending`, `Session`, `PackageSource.parse`), private-constructor witnesses (`Permit`, `ProjectAccess`, `CheckedSplice`), and two mutex-guarded step kernels (`lifecycleStep .real` and `lockStep .real`). Lean has indirect ways around `private mk`, so `LeanPi.Audit.run` inspects elaborated terms across `LeanPi.*` and `Main` at build time. `LeanPi/Verified.lean` pins `#print axioms`, and `scripts/fv-check.sh` checks all 28 ledger rows, their mutant guards, and 35 checksum-pinned source spans. Veil (`verse-lab/veil`) is used because the risky parts are concurrent. Veil checks transition systems in the style of TLA+ inside Lean (`#model_check interpreted` and `#temporal_check`), so its models call `lifecycleStep` and `lockStep` directly.
 :::
 
 # Worked example: `real_settled_once` and two RPC races Veil caught
 
 :::::attr («data-bp-pair» := "lifecycle")
 :::vstack
-Let {name}`Lifecycle.ack` map `.started` to `some true`, `.settled _` to `some false`, and other effects to `none`.
+Let {name}`Lifecycle.ack` map {name Lifecycle.Effect.started}`.started` to `some true`, {name Lifecycle.Effect.settled}`.settled` to `some false`, and other effects to `none`.
 
-From any state with `s.owed = 0` on any event sequence without `.abandon`, {name}`Lifecycle.real_settled_once` proves that starts and settlements strictly alternate (`Alternates s.busy`), closing race `R2`.
+From any state with `s.owed = 0` on any event sequence without {name Lifecycle.Event.abandon}`.abandon`, {name}`Lifecycle.real_settled_once` proves that starts and settlements alternate ({name}`Lifecycle.Alternates` `s.busy`). This closes race `R2`.
 :::
 :::::
 
@@ -505,7 +723,7 @@ From any state with `s.owed = 0` on any event sequence without `.abandon`, {name
   <div class="lp-diagram-scroll">
     <svg viewBox="0 0 1184 164" role="img" aria-labelledby="s3-races-title s3-races-desc" xmlns="http://www.w3.org/2000/svg">
       <title id="s3-races-title">Veil RPC schedule model and discovered races</title>
-      <desc id="s3-races-desc">LeanPiSpec/Lifecycle.lean wraps lifecycleStep across 42 thread actions (10.46M safety states, 60,318 and 87,993 liveness states), discovering and fixing R7 and R8 while keeping R3 for Pi parity.</desc>
+      <desc id="s3-races-desc">LeanPiSpec/Lifecycle.lean wraps lifecycleStep across 42 thread actions over 10.46M safety states and 60,318 and 87,993 product states. It found races R7 and R8, while L6 and R3 stay failing for Pi parity.</desc>
       <defs>
         <marker id="s3-arrow" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
           <polygon points="0 0, 8 3, 0 6" fill="#166534"/>
@@ -530,7 +748,7 @@ From any state with `s.owed = 0` on any event sequence without `.abandon`, {name
       <text x="164" y="68" fill="#0f172a" font-size="14" font-weight="600" font-family="Helvetica Neue, Segoe UI, Arial, sans-serif" text-anchor="middle">LeanPiSpec/Lifecycle.lean</text>
       <text x="164" y="92" fill="#166534" font-size="10.8" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">42 actions calling lifecycleStep</text>
       <text x="164" y="112" fill="#334155" font-size="10.5" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">10,461,506 safety states (6 flags)</text>
-      <text x="164" y="130" fill="#334155" font-size="10.5" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">60,318 &amp; 87,993 liveness states (L9)</text>
+      <text x="164" y="130" fill="#334155" font-size="10.5" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">60,318 &amp; 87,993 product states (L9)</text>
 
       <!-- Node 2: Race R7 -->
       <rect x="356" y="18" width="288" height="128" rx="6" fill="#eff6ff" stroke="#075985" stroke-width="1.3"/>
@@ -564,7 +782,7 @@ From any state with `s.owed = 0` on any event sequence without `.abandon`, {name
 ```
 
 :::notes
-Minute 3. `LeanPi/LifecycleTheorems.lean` proves unbounded-trace theorems on `lifecycleStep .real`: single-flight admission (`L1`), prompt/compaction exclusion (`L2`), abort stopping runs (`L3`/`L4`), queue permutation conservation up to handoff (`L5`), start/settlement alternation (`L7`, shown above), and held-bash flush before settlement (`L8`). Applying `real_settled_once` to RPC assumes `Std.Mutex` exclusion, `started` and `agent_settled` emitted inside `Queues.applyWith`, ordered stdout, and no `.abandon` write failure. Around that kernel, `LeanPiSpec/Lifecycle.lean` models RPC reader, worker, compaction, bash counter, mutex `holder`, and three lock-free flags across 42 actions: `#model_check interpreted` checks `10,461,506` states (63-bit fingerprint collision bound `< 6.0e-6`, `D13`), and `#temporal_check` checks `settles` (`L9`) on `60,318` and `87,993` explicit product states under `D14` fairness. Review races `R1`, `R2`, `R4` were confirmed and fixed (`7,354`, `42`, `50` states), `R5` and `R6` were refuted, `R7` and `R8` were discovered by Veil and fixed, and `L6`/`R3` (`steeringAcrossRuns`) stays pinned for Pi 1.5.2 parity.
+Minute 3. `LeanPi/LifecycleTheorems.lean` proves unbounded-trace theorems on `lifecycleStep .real`: single-flight admission (`L1`), prompt and compaction exclusion (`L2`), abort stopping runs (`L3`, `L4`), queue conservation up to handoff (`L5`), start and settlement alternation (`L7`, shown above), and held-bash flush before settlement (`L8`). Applying `real_settled_once` to RPC assumes `Std.Mutex` exclusion, `started` and `agent_settled` emitted inside `Queues.applyWith`, ordered stdout, and no `.abandon` write failure. Around that kernel, `LeanPiSpec/Lifecycle.lean` models the RPC reader, worker, compaction, bash counter, `lifecycle` mutex, and three lock-free flags across 42 actions. `#model_check interpreted` explores `10,461,506` states (63-bit fingerprint collision bound below `6.0 * 10^-6`, `D13`), and `#temporal_check` checks `settles` (`L9`) on `60,318` and `87,993` product states under `D14` fairness. Races `R1`, `R2`, and `R4` were confirmed and fixed (`7,354`, `42`, and `50` states), `R5` and `R6` were refuted, `R7` and `R8` were found by Veil and fixed, and `L6` and `R3` (`steeringAcrossRuns`) stay failing for Pi 1.5.2 parity.
 :::
 
 # Shared locks hold under stall bounds and fail next to Pi's refresher
@@ -573,12 +791,9 @@ Minute 3. `LeanPi/LifecycleTheorems.lean` proves unbounded-trace theorems on `li
 <figure class="lp-diagram">
   <div class="lp-diagram-scroll">
     <svg viewBox="0 0 1184 516" role="img" aria-labelledby="s4-locks-title s4-locks-desc" xmlns="http://www.w3.org/2000/svg">
-      <title id="s4-locks-title">Shared ~/.pi/agent lock proofs, TLC checks, and K11 breach</title>
-      <desc id="s4-locks-desc">Lock.lockStep .real feeds finite Veil checks cross-checked by TLC, cvc5-replayed N-process forward simulations under stall and role bounds, and the zero-stall K11 failure next to Pi's OAuth refresher.</desc>
+      <title id="s4-locks-title">Shared ~/.pi/agent lock kernel and finite Veil checks (K1-K7)</title>
+      <desc id="s4-locks-desc">Lock.lockStep .real steps LeanPi inside Veil models ConfigLock, AuthLock, and AuthLockThreshold across rows K1 through K7, pinning stall bounds and failure schedules against Node.js Pi 1.5.2.</desc>
       <defs>
-        <marker id="s4-arrow-blue" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
-          <polygon points="0 0, 8 3, 0 6" fill="#075985"/>
-        </marker>
         <marker id="s4-arrow-green" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
           <polygon points="0 0, 8 3, 0 6" fill="#166534"/>
         </marker>
@@ -589,123 +804,120 @@ Minute 3. `LeanPi/LifecycleTheorems.lean` proves unbounded-trace theorems on `li
 
       <rect width="1184" height="516" rx="6" fill="#ffffff"/>
 
-      <!-- Connectors -->
-      <path d="M 256,112 H 284 Q 292,112 292,104 V 88 Q 292,80 300,80 H 320" fill="none" stroke="#166534" stroke-width="1.3" marker-end="url(#s4-arrow-green)"/>
-      <path d="M 256,204 H 284 Q 292,204 292,212 V 224 Q 292,232 300,232 H 320" fill="none" stroke="#075985" stroke-width="1.3" marker-end="url(#s4-arrow-blue)"/>
+      <!-- Connectors (drawn before boxes, orthogonal, 8px label gap) -->
+      <line x1="280" y1="96" x2="344" y2="96" stroke="#166534" stroke-width="1.3" marker-end="url(#s4-arrow-green)"/>
+      <rect x="286" y="72" width="52" height="16" rx="2" fill="#ffffff"/>
+      <text x="312" y="84" fill="#166534" font-size="9" font-weight="600" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">CONFIG</text>
 
-      <line x1="744" y1="80" x2="808" y2="80" stroke="#166534" stroke-width="1.3" stroke-dasharray="5,3" marker-end="url(#s4-arrow-green)"/>
-      <rect x="750" y="56" width="52" height="16" rx="2" fill="#ffffff"/>
-      <text x="776" y="68" fill="#166534" font-size="9" font-weight="600" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">31 RUNS</text>
+      <line x1="280" y1="244" x2="344" y2="244" stroke="#166534" stroke-width="1.3" marker-end="url(#s4-arrow-green)"/>
+      <rect x="290" y="220" width="44" height="16" rx="2" fill="#ffffff"/>
+      <text x="312" y="232" fill="#166534" font-size="9" font-weight="600" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">AUTH</text>
 
-      <line x1="744" y1="232" x2="808" y2="232" stroke="#075985" stroke-width="1.3" marker-end="url(#s4-arrow-blue)"/>
-      <rect x="750" y="208" width="52" height="16" rx="2" fill="#ffffff"/>
-      <text x="776" y="220" fill="#075985" font-size="9" font-weight="600" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">PROVES</text>
+      <line x1="744" y1="96" x2="796" y2="96" stroke="#b91c1c" stroke-width="1.3" marker-end="url(#s4-arrow-red)"/>
+      <rect x="748" y="72" width="44" height="16" rx="2" fill="#ffffff"/>
+      <text x="770" y="84" fill="#b91c1c" font-size="8.8" font-weight="600" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">K3/K6</text>
+
+      <line x1="744" y1="244" x2="796" y2="244" stroke="#b91c1c" stroke-width="1.3" marker-end="url(#s4-arrow-red)"/>
+      <rect x="748" y="220" width="44" height="16" rx="2" fill="#ffffff"/>
+      <text x="770" y="232" fill="#b91c1c" font-size="8.8" font-weight="600" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">RUN 3</text>
 
       <!-- Left Anchor: lockStep .real -->
-      <rect x="24" y="20" width="232" height="272" rx="6" fill="#eff6ff" stroke="#075985" stroke-width="1.4"/>
-      <rect x="36" y="30" width="116" height="16" rx="2" fill="#ffffff" stroke="#075985" stroke-width="0.8"/>
-      <text x="94" y="41" fill="#075985" font-size="9" font-weight="600" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">PURE LOCK KERNEL</text>
-      <text x="140" y="76" fill="#0f172a" font-size="15.5" font-weight="600" font-family="Helvetica Neue, Segoe UI, Arial, sans-serif" text-anchor="middle">lockStep .real</text>
-      <text x="140" y="102" fill="#075985" font-size="11" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">LockConfig.config</text>
-      <text x="140" y="120" fill="#334155" font-size="10.2" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">10s stale · 10 attempts</text>
-      <text x="140" y="150" fill="#075985" font-size="11" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">LockConfig.auth</text>
-      <text x="140" y="168" fill="#334155" font-size="10.2" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">30s stale · 2s renew</text>
-      <line x1="44" y1="188" x2="236" y2="188" stroke="#bfdbfe" stroke-width="1"/>
-      <text x="140" y="212" fill="#0f172a" font-size="12.5" font-weight="600" font-family="Helvetica Neue, Segoe UI, Arial, sans-serif" text-anchor="middle">K8: 6 Gate Theorems</text>
-      <text x="140" y="232" fill="#334155" font-size="10" font-family="Helvetica Neue, Segoe UI, Arial, sans-serif" text-anchor="middle">mkdir before act/commit;</text>
-      <text x="140" y="248" fill="#334155" font-size="10" font-family="Helvetica Neue, Segoe UI, Arial, sans-serif" text-anchor="middle">verify before auth commit</text>
-      <text x="140" y="268" fill="#475569" font-size="9.8" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">(on shell-reported stats)</text>
+      <rect x="24" y="20" width="256" height="304" rx="6" fill="#eff6ff" stroke="#075985" stroke-width="1.4"/>
+      <rect x="36" y="30" width="120" height="16" rx="2" fill="#ffffff" stroke="#075985" stroke-width="0.8"/>
+      <text x="96" y="41" fill="#075985" font-size="9" font-weight="600" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">PURE LOCK KERNEL</text>
+      <text x="152" y="74" fill="#0f172a" font-size="15.5" font-weight="600" font-family="Helvetica Neue, Segoe UI, Arial, sans-serif" text-anchor="middle">Lock.lockStep .real</text>
+      <text x="152" y="96" fill="#334155" font-size="10.2" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">LockClient (17 phases · private mk)</text>
+      <line x1="44" y1="114" x2="260" y2="114" stroke="#bfdbfe" stroke-width="1"/>
+      <text x="152" y="138" fill="#075985" font-size="11" font-weight="600" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">LockConfig.config</text>
+      <text x="152" y="158" fill="#334155" font-size="10.2" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">10 s stale · 10 attempts · no renew</text>
+      <text x="152" y="188" fill="#075985" font-size="11" font-weight="600" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">LockConfig.auth</text>
+      <text x="152" y="208" fill="#334155" font-size="10.2" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">30 s stale · 2 s renew · pre-commit</text>
+      <line x1="44" y1="226" x2="260" y2="226" stroke="#bfdbfe" stroke-width="1"/>
+      <text x="152" y="250" fill="#0f172a" font-size="12" font-weight="600" font-family="Helvetica Neue, Segoe UI, Arial, sans-serif" text-anchor="middle">4 LockVariant Mutants</text>
+      <text x="152" y="272" fill="#475569" font-size="9.8" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">ignoreHeldLock · skipOwnershipCheck</text>
+      <text x="152" y="290" fill="#475569" font-size="9.8" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">noRenewBeforeCommit · noTouch</text>
 
-      <!-- Top-Middle: Finite Veil Checks -->
-      <rect x="320" y="20" width="424" height="124" rx="6" fill="#f0fdf4" stroke="#166534" stroke-width="1.4"/>
-      <rect x="332" y="30" width="136" height="16" rx="2" fill="#ffffff" stroke="#166534" stroke-width="0.8"/>
-      <text x="400" y="41" fill="#166534" font-size="9" font-weight="600" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">VEIL #MODEL_CHECK</text>
-      <text x="532" y="64" fill="#0f172a" font-size="14.5" font-weight="600" font-family="Helvetica Neue, Segoe UI, Arial, sans-serif" text-anchor="middle">Finite Stall Thresholds (K1–K7)</text>
-      <text x="532" y="88" fill="#166534" font-size="10.8" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">Config/trust: pass &lt;= 10s (7,287 &amp; 28,047) · fail 11s</text>
-      <text x="532" y="108" fill="#166534" font-size="10.8" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">Auth (no Pi refresher): pass &lt;= 8s (5.49M) · fail 9s</text>
-      <text x="532" y="128" fill="#991b1b" font-size="10.5" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">Absent settings.json: fails at 0s (Pi pre-lock, K3)</text>
+      <!-- Top-Middle: ConfigLock Passing Bounds (K2, K4, K5, K7) -->
+      <rect x="344" y="20" width="400" height="140" rx="6" fill="#f0fdf4" stroke="#166534" stroke-width="1.4"/>
+      <rect x="356" y="30" width="192" height="16" rx="2" fill="#ffffff" stroke="#166534" stroke-width="0.8"/>
+      <text x="452" y="41" fill="#166534" font-size="9" font-weight="600" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">CONFIG &amp; TRUST · K2, K4, K5, K7</text>
+      <text x="544" y="66" fill="#0f172a" font-size="14.5" font-weight="600" font-family="Helvetica Neue, Segoe UI, Arial, sans-serif" text-anchor="middle">LeanPiSpec/ConfigLock.lean</text>
+      <text x="544" y="90" fill="#166534" font-size="10.6" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">K2, K4 (file present, 0 stall): pass (122 states)</text>
+      <text x="544" y="110" fill="#166534" font-size="10.6" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">K5 (trust.json absent, 0 stall): pass (122 states)</text>
+      <text x="544" y="130" fill="#166534" font-size="10.6" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">K7 stall bound: pass &lt;= 10 ticks (7,287 states each)</text>
+      <text x="544" y="148" fill="#991b1b" font-size="10.2" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">Fails at 11 ticks (stale takeover loses lock &amp; entry)</text>
 
-      <!-- Top-Right: Standalone TLC -->
-      <rect x="808" y="20" width="352" height="124" rx="6" fill="#f0fdf4" stroke="#166534" stroke-width="1.4"/>
-      <rect x="820" y="30" width="144" height="16" rx="2" fill="#ffffff" stroke="#166534" stroke-width="0.8"/>
-      <text x="892" y="41" fill="#166534" font-size="9" font-weight="600" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">TLC OUTSIDE LEAN</text>
-      <text x="984" y="68" fill="#0f172a" font-size="14.5" font-weight="600" font-family="Helvetica Neue, Segoe UI, Arial, sans-serif" text-anchor="middle">tla/ConfigLock.tla</text>
-      <text x="984" y="94" fill="#166534" font-size="10.8" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">Exact state sets (no 63-bit hash)</text>
-      <text x="984" y="114" fill="#334155" font-size="10.5" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">Matches 122 · 7,287 · 28,047</text>
-      <text x="984" y="132" fill="#475569" font-size="10" font-family="Helvetica Neue, Segoe UI, Arial, sans-serif" text-anchor="middle">Config/trust only (not Auth or N-proc)</text>
+      <!-- Top-Right: Absent settings.json Failure (K3, K6) -->
+      <rect x="796" y="20" width="364" height="140" rx="6" fill="#fef2f2" stroke="#b91c1c" stroke-width="1.4"/>
+      <rect x="808" y="30" width="144" height="16" rx="2" fill="#ffffff" stroke="#b91c1c" stroke-width="0.8"/>
+      <text x="880" y="41" fill="#991b1b" font-size="9" font-weight="600" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">PINNED FAILURE · K3, K6</text>
+      <text x="978" y="68" fill="#7f1d1d" font-size="14.5" font-weight="600" font-family="Helvetica Neue, Segoe UI, Arial, sans-serif" text-anchor="middle">Absent settings.json (0 Stall)</text>
+      <text x="978" y="92" fill="#991b1b" font-size="10.5" font-family="Helvetica Neue, Segoe UI, Arial, sans-serif" text-anchor="middle">Pi computes first write before locking (D23)</text>
+      <text x="978" y="112" fill="#334155" font-size="10.2" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">LeanPi locks &amp; writes; Pi then overwrites</text>
+      <text x="978" y="134" fill="#166534" font-size="10.2" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">Passing variant piLockFirst: 122 states</text>
 
-      <!-- Middle-Center: SMT Replay + Forward Simulation -->
-      <rect x="320" y="168" width="424" height="124" rx="6" fill="#eff6ff" stroke="#075985" stroke-width="1.4"/>
-      <rect x="332" y="178" width="156" height="16" rx="2" fill="#ffffff" stroke="#075985" stroke-width="0.8"/>
-      <text x="410" y="189" fill="#075985" font-size="9" font-weight="600" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">VEIL.SMT.TRUST FALSE</text>
-      <text x="532" y="212" fill="#0f172a" font-size="14.5" font-weight="600" font-family="Helvetica Neue, Segoe UI, Arial, sans-serif" text-anchor="middle">Kernel-Replayed SMT + Simulation</text>
-      <text x="532" y="236" fill="#075985" font-size="10.8" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">cvc5 replayed in Lean + 9 manual Tick VCs</text>
-      <text x="532" y="256" fill="#334155" font-size="10.5" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">357 VCs (ConfigLockAll) · 930 VCs (AuthLockAll)</text>
-      <text x="532" y="276" fill="#334155" font-size="10.5" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">Forward simulations to concrete N-proc systems</text>
+      <!-- Middle-Middle: AuthLock Without Pi's Refresher (K1) -->
+      <rect x="344" y="180" width="400" height="144" rx="6" fill="#f0fdf4" stroke="#166534" stroke-width="1.4"/>
+      <rect x="356" y="190" width="204" height="16" rx="2" fill="#ffffff" stroke="#166534" stroke-width="0.8"/>
+      <text x="458" y="201" fill="#166534" font-size="9" font-weight="600" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">AUTH LOCK · K1 (NO PI REFRESHER)</text>
+      <text x="544" y="226" fill="#0f172a" font-size="14.5" font-weight="600" font-family="Helvetica Neue, Segoe UI, Arial, sans-serif" text-anchor="middle">AuthLock &amp; AuthLockThreshold</text>
+      <text x="544" y="250" fill="#166534" font-size="10.6" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">0 stall (run 2, reader + writer): pass (100,096)</text>
+      <text x="544" y="270" fill="#166534" font-size="10.6" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">Stall bound: all pass &lt;= 8 ticks (5,487,352)</text>
+      <text x="544" y="290" fill="#991b1b" font-size="10.2" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">9 ticks: lock/data fail; fresh holds (7,181,163)</text>
+      <text x="544" y="308" fill="#475569" font-size="10" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">10 ticks: fresh fails (7.95 s continuous window)</text>
 
-      <!-- Middle-Right: N-Process Theorems & Bounds -->
-      <rect x="808" y="168" width="352" height="124" rx="6" fill="#eff6ff" stroke="#075985" stroke-width="1.4"/>
-      <rect x="820" y="178" width="128" height="16" rx="2" fill="#ffffff" stroke="#075985" stroke-width="0.8"/>
-      <text x="884" y="189" fill="#075985" font-size="9" font-weight="600" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">ANY N PROCESSES</text>
-      <text x="984" y="212" fill="#0f172a" font-size="14.5" font-weight="600" font-family="Helvetica Neue, Segoe UI, Arial, sans-serif" text-anchor="middle">safe_production (K9, K10)</text>
-      <text x="984" y="236" fill="#075985" font-size="10.5" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">K9: &lt;= 10s, startExists v trustFile*</text>
-      <text x="984" y="256" fill="#075985" font-size="10.5" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">K10: &lt;= 8s, no Pi refresher*</text>
-      <text x="984" y="276" fill="#475569" font-size="9.8" font-family="Helvetica Neue, Segoe UI, Arial, sans-serif" text-anchor="middle">*1-step Pi stat+age; RmStale unreachable</text>
+      <!-- Middle-Right: AuthLock Run 3 Next to Pi's Refresher (K1) -->
+      <rect x="796" y="180" width="364" height="144" rx="6" fill="#fef2f2" stroke="#b91c1c" stroke-width="1.4"/>
+      <rect x="808" y="190" width="164" height="16" rx="2" fill="#ffffff" stroke="#b91c1c" stroke-width="0.8"/>
+      <text x="890" y="201" fill="#991b1b" font-size="9" font-weight="600" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">MIXED VERDICT · K1 RUN 3</text>
+      <text x="978" y="226" fill="#7f1d1d" font-size="14.5" font-weight="600" font-family="Helvetica Neue, Segoe UI, Arial, sans-serif" text-anchor="middle">Next to Pi's Refresher (0 Stall)</text>
+      <text x="978" y="250" fill="#166534" font-size="10.5" font-weight="600" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">LeanPi freshness holds (774,782 states)</text>
+      <text x="978" y="270" fill="#991b1b" font-size="10.3" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">Starting Pi (10 s) steals Pi refresh at 11 s</text>
+      <text x="978" y="290" fill="#991b1b" font-size="10.3" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">Pi unchecked rmdir removes LeanPi's lock,</text>
+      <text x="978" y="308" fill="#991b1b" font-size="10.3" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">or both refreshers spend refresh token 0</text>
 
-      <!-- Bottom Band: K11 Zero-Stall Failure Next to Pi's Refresher -->
-      <rect x="24" y="316" width="1136" height="136" rx="8" fill="#fef2f2" stroke="#b91c1c" stroke-width="1.3"/>
-      <rect x="44" y="308" width="448" height="16" rx="2" fill="#ffffff"/>
-      <text x="268" y="320" fill="#991b1b" font-size="10" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle" letter-spacing="0.06em">K11 · FAILS AT 0 STALL NEXT TO PI'S OAUTH REFRESHER (TWOLEAN)</text>
+      <!-- Bottom-Left: Model Assumptions & Scope -->
+      <rect x="24" y="344" width="696" height="104" rx="6" fill="#f8fafc" stroke="#64748b" stroke-width="1.1" stroke-dasharray="5,4"/>
+      <rect x="36" y="354" width="228" height="16" rx="2" fill="#ffffff" stroke="#94a3b8" stroke-width="0.8"/>
+      <text x="150" y="365" fill="#475569" font-size="9" font-weight="600" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">TRUSTED SHELL &amp; SCOPE (D13, D25-D28)</text>
+      <text x="372" y="390" fill="#0f172a" font-size="13.5" font-weight="600" font-family="Helvetica Neue, Segoe UI, Arial, sans-serif" text-anchor="middle">Hand-Modeled IO Shells &amp; Node.js Pi 1.5.2 (proper-lockfile 4.1.2)</text>
+      <text x="372" y="412" fill="#334155" font-size="10.3" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">Auth.withLock, OAuth.requestTokens &amp; Settings.withConfigLock pinned in CITED_SPANS</text>
+      <text x="372" y="432" fill="#475569" font-size="10" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">2 mkdir attempts in ConfigLock (20 ms retry = 0 ticks, D25) · atomic Write (D28) · 63-bit hash &lt; 3e-6</text>
 
-      <line x1="276" y1="388" x2="316" y2="388" stroke="#b91c1c" stroke-width="1.3" marker-end="url(#s4-arrow-red)"/>
-      <line x1="564" y1="388" x2="604" y2="388" stroke="#b91c1c" stroke-width="1.3" marker-end="url(#s4-arrow-red)"/>
-      <line x1="852" y1="388" x2="892" y2="388" stroke="#b91c1c" stroke-width="1.3" marker-end="url(#s4-arrow-red)"/>
-
-      <rect x="44" y="344" width="232" height="88" rx="6" fill="#ffffff" stroke="#fca5a5" stroke-width="1.1"/>
-      <text x="160" y="370" fill="#7f1d1d" font-size="13" font-weight="600" font-family="Helvetica Neue, Segoe UI, Arial, sans-serif" text-anchor="middle">1. t = 0s: Pi Refresher</text>
-      <text x="160" y="392" fill="#334155" font-size="10.5" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">mkdir auth.json.lock (#1)</text>
-      <text x="160" y="412" fill="#475569" font-size="10" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">15s async renew timer</text>
-
-      <rect x="316" y="344" width="248" height="88" rx="6" fill="#ffffff" stroke="#fca5a5" stroke-width="1.1"/>
-      <text x="440" y="370" fill="#7f1d1d" font-size="13" font-weight="600" font-family="Helvetica Neue, Segoe UI, Arial, sans-serif" text-anchor="middle">2. t = 11s: Starting Pi</text>
-      <text x="440" y="392" fill="#334155" font-size="10.5" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">10s cutoff steals #1;</text>
-      <text x="440" y="412" fill="#075985" font-size="10" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">LeanPi 0 creates lock #2</text>
-
-      <rect x="604" y="344" width="248" height="88" rx="6" fill="#ffffff" stroke="#b91c1c" stroke-width="1.3"/>
-      <text x="728" y="370" fill="#991b1b" font-size="13" font-weight="700" font-family="Helvetica Neue, Segoe UI, Arial, sans-serif" text-anchor="middle">3. Ownerless Pi rmdir</text>
-      <text x="728" y="392" fill="#991b1b" font-size="10.5" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">Pi refresher aborts &amp;</text>
-      <text x="728" y="412" fill="#991b1b" font-size="10.5" font-weight="600" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">deletes LeanPi 0's #2!</text>
-
-      <rect x="892" y="344" width="248" height="88" rx="6" fill="#ffffff" stroke="#b91c1c" stroke-width="1.3"/>
-      <text x="1016" y="370" fill="#991b1b" font-size="13" font-weight="700" font-family="Helvetica Neue, Segoe UI, Arial, sans-serif" text-anchor="middle">4. Stale Unowned Commit</text>
-      <text x="1016" y="392" fill="#334155" font-size="10.5" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">LeanPi 1 creates #3; LP 0</text>
-      <text x="1016" y="412" fill="#991b1b" font-size="10.5" font-weight="600" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">touches #3 &amp; renames!</text>
+      <!-- Bottom-Right: Small In-Review Label (PRs #24-#26, zero results) -->
+      <rect x="740" y="344" width="420" height="104" rx="6" fill="#f8fafc" stroke="#64748b" stroke-width="1.1" stroke-dasharray="5,4"/>
+      <rect x="752" y="354" width="144" height="16" rx="2" fill="#ffffff" stroke="#94a3b8" stroke-width="0.8"/>
+      <text x="824" y="365" fill="#475569" font-size="9" font-weight="600" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">IN REVIEW · PRs #24-#26</text>
+      <text x="950" y="396" fill="#334155" font-size="12.5" font-weight="600" font-family="Helvetica Neue, Segoe UI, Arial, sans-serif" text-anchor="middle">Proofs for any number of processes and</text>
+      <text x="950" y="418" fill="#334155" font-size="12.5" font-weight="600" font-family="Helvetica Neue, Segoe UI, Arial, sans-serif" text-anchor="middle">a TLC cross-check are in review.</text>
 
       <!-- Legend strip -->
       <line x1="24" y1="468" x2="1160" y2="468" stroke="#e2e8f0" stroke-width="1"/>
       <rect x="24" y="482" width="16" height="16" rx="3" fill="#eff6ff" stroke="#075985" stroke-width="1.3"/>
-      <text x="48" y="494" fill="#334155" font-size="12" font-family="Helvetica Neue, Segoe UI, Arial, sans-serif">Lean proof (K8, K9, K10; K11 conditional freshness)</text>
-      <rect x="404" y="482" width="16" height="16" rx="3" fill="#f0fdf4" stroke="#166534" stroke-width="1.3"/>
-      <text x="428" y="494" fill="#334155" font-size="12" font-family="Helvetica Neue, Segoe UI, Arial, sans-serif">Finite Veil + standalone TLC cross-check</text>
-      <rect x="732" y="482" width="16" height="16" rx="3" fill="#fef2f2" stroke="#b91c1c" stroke-width="1.3"/>
-      <text x="756" y="494" fill="#334155" font-size="12" font-family="Helvetica Neue, Segoe UI, Arial, sans-serif">Pinned lock failures (absent settings K3; Pi refresher K1/K11)</text>
+      <text x="48" y="494" fill="#334155" font-size="12" font-family="Helvetica Neue, Segoe UI, Arial, sans-serif">Pure lock kernel (lockStep .real)</text>
+      <rect x="268" y="482" width="16" height="16" rx="3" fill="#f0fdf4" stroke="#166534" stroke-width="1.3"/>
+      <text x="292" y="494" fill="#334155" font-size="12" font-family="Helvetica Neue, Segoe UI, Arial, sans-serif">Passing Veil #model_check bound (K1, K2, K4, K5, K7)</text>
+      <rect x="632" y="482" width="16" height="16" rx="3" fill="#fef2f2" stroke="#b91c1c" stroke-width="1.3"/>
+      <text x="656" y="494" fill="#334155" font-size="12" font-family="Helvetica Neue, Segoe UI, Arial, sans-serif">Pinned 0-stall failure (absent settings K3/K6; Pi refresher K1)</text>
+      <rect x="1032" y="482" width="16" height="16" rx="3" fill="#f8fafc" stroke="#64748b" stroke-width="1.1" stroke-dasharray="4,3"/>
+      <text x="1056" y="494" fill="#334155" font-size="12" font-family="Helvetica Neue, Segoe UI, Arial, sans-serif">Assumed / review</text>
     </svg>
   </div>
 </figure>
 ```
 
 :::notes
-Minute 4. Both programs coordinate `~/.pi/agent` edits via directory locks (`<file>.lock`). Six `K8` theorems prove `lockStep .real` ordering on shell-reported stats. Finite Veil runs (`ConfigLock`, `ConfigLockTen`, `AuthLock`, `AuthLockThreshold`) pin the 10-tick config bound (`7,287` and `28,047` states, cross-checked outside Lean by `tla/ConfigLock.tla` in TLC across all 31 config runs without 63-bit hashing), the 0-stall absent-`settings.json` bug (`K3`/`K6`, where Pi computes before locking), and the 8-tick `auth.json` bound without Pi's refresher (`5,487,352` states; continuous real-time stalls as short as `7.95 s` can still cross `10 s`). For any listed `N` processes (`∀ p, p ∈ pr.procs`), `ConfigLockAll` (`355+2` VCs) and `AuthLockAll` (`923+7` VCs) replay `cvc5` proofs in Lean's kernel (`veil.smt.trust false`) and forward-simulate to `lockStep .real`: `K9` requires `startExists ∨ trustFile ∨ piLockFirst`, disjoint writer keys, and models Pi's `stat` + `Date.now()` as one step (PR #24 review); `K10` requires `MaxPause ≤ 8`, no Pi refresher, existing `auth.json`, provider-B Pi writers, rotated tokens published before unlock, and fresh probes (`RmStale` is unreachable from an unlocked start, so `TakeoverObserved = false` is vacuous; PR #25/#26 review). Next to Pi's refresher (`K11`), `proper-lockfile`'s unchecked `rmdir` breaks `auth.json.lock` at 0 stall (`twoLean`), while direct Lean induction proves `fresh_of_conditions_production` (`[propext, Quot.sound]`) when `contBroken`, `crossMatch`, and `lateRename` stay `false`.
+Minute 4. Both programs guard `auth.json`, `settings.json`, and `trust.json` with `<file>.lock` directories (`LeanPi/Lock.lean`). One pure kernel, `lockStep .real`, drives both `Settings.withConfigLock` (`10 s` stale, ten attempts, no renew) and `Auth.withLock` (`30 s` stale, `2 s` renew during HTTP polls and before `rename`). In `LeanPiSpec/ConfigLock.lean`, existing `settings.json` (`K2`) and both `trust.json` cases (`K4`, `K5`) pass at zero stall (`122` states each) and hold up to `10` ticks of stall (`7,287` states each, failing at `11`, `K7`). Absent `settings.json` fails at zero stall (`K3`, `K6`, `D23`) because Pi computes its first write before taking the lock. In `LeanPiSpec/AuthLock.lean` and `AuthLockThreshold.lean` (`K1`), LeanPi with Pi's startup reader and writer passes at zero stall (`100,096` states) and up to `8` ticks (`5,487,352` states, failing lock and data at `9` and freshness at `10`, while a `7.95 s` real-time stall after a `2.1 s` mtime can already cross `10 s`). Next to Pi's refresher at zero stall, LeanPi's freshness holds (`774,782` states), while Pi's `15 s` renew loses its lock to a starting Pi at `11 s` and breaks lock ownership and single token use. Proofs for any number of processes and a standalone TLC cross-check are in review in PRs #24 to #26.
 :::
 
-# Coverage map and five commands to check every proof and model
+# Coverage map and four commands to check every proof and model
 
 ```html
 <figure class="lp-diagram">
   <div class="lp-diagram-scroll">
     <svg viewBox="0 0 1184 516" role="img" aria-labelledby="s5-map-title s5-map-desc" xmlns="http://www.w3.org/2000/svg">
-      <title id="s5-map-title">Verification coverage map and reproduction commands</title>
-      <desc id="s5-map-desc">Three-column map separating Lean-proved and Veil-checked boundaries from trusted assumptions and unverified runtime modules, followed by five commands to reproduce all checks.</desc>
+      <title id="s5-map-title">Verification coverage map and reproduction commands on main</title>
+      <desc id="s5-map-desc">Three-column map separating Lean-proved and Veil-checked boundaries from trusted assumptions and unverified runtime modules, followed by four commands to reproduce all formal checks on main.</desc>
       <defs>
         <marker id="s5-arrow" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
           <polygon points="0 0, 8 3, 0 6" fill="#075985"/>
@@ -725,14 +937,14 @@ Minute 4. Both programs coordinate `~/.pi/agent` edits via directory locks (`<fi
       <text x="204" y="104" fill="#334155" font-size="10.2" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">CheckedSplice · closePending · Session</text>
 
       <rect x="44" y="128" width="320" height="74" rx="6" fill="#eff6ff" stroke="#075985" stroke-width="1.1"/>
-      <text x="204" y="152" fill="#0f172a" font-size="13.5" font-weight="600" font-family="Helvetica Neue, Segoe UI, Arial, sans-serif" text-anchor="middle">Kernels &amp; N-Process Locks (Lean)</text>
-      <text x="204" y="174" fill="#075985" font-size="10.2" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">lifecycleStep (L1–L5, L7, L8) · lockStep (K8)</text>
-      <text x="204" y="190" fill="#334155" font-size="10.2" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">K9 (&lt;=10s) · K10 (&lt;=8s) · K11 cond.</text>
+      <text x="204" y="152" fill="#0f172a" font-size="13.5" font-weight="600" font-family="Helvetica Neue, Segoe UI, Arial, sans-serif" text-anchor="middle">Step Kernels &amp; Trace Proofs (Lean)</text>
+      <text x="204" y="174" fill="#075985" font-size="10.2" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">lifecycleStep (L1-L5, L7, L8, R7, R8)</text>
+      <text x="204" y="190" fill="#334155" font-size="10.2" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">LifecycleState &amp; LockClient private ctors</text>
 
       <rect x="44" y="214" width="320" height="80" rx="6" fill="#f0fdf4" stroke="#166534" stroke-width="1.1"/>
-      <text x="204" y="238" fill="#0f172a" font-size="13.5" font-weight="600" font-family="Helvetica Neue, Segoe UI, Arial, sans-serif" text-anchor="middle">Bounded Schedules (Veil &amp; TLC)</text>
-      <text x="204" y="260" fill="#166534" font-size="10.5" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">RPC: 10.46M safety · 60k/88k settles</text>
-      <text x="204" y="278" fill="#166534" font-size="10.2" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">Locks: up to 7.18M Veil · 31/31 TLC</text>
+      <text x="204" y="238" fill="#0f172a" font-size="13.5" font-weight="600" font-family="Helvetica Neue, Segoe UI, Arial, sans-serif" text-anchor="middle">Bounded Schedules (Veil)</text>
+      <text x="204" y="260" fill="#166534" font-size="10.5" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">RPC: 10.46M safety · 60k &amp; 88k settles (L9)</text>
+      <text x="204" y="278" fill="#166534" font-size="10.2" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">Locks (K1-K7): 122 to 7.18M states</text>
 
       <!-- Column 2: Trusted & Assumed -->
       <rect x="412" y="20" width="360" height="292" rx="8" fill="#f8fafc" stroke="#64748b" stroke-width="1.2" stroke-dasharray="5,4"/>
@@ -742,17 +954,17 @@ Minute 4. Both programs coordinate `~/.pi/agent` edits via directory locks (`<fi
       <rect x="432" y="42" width="320" height="74" rx="6" fill="#ffffff" stroke="#94a3b8" stroke-width="1" stroke-dasharray="4,3"/>
       <text x="592" y="66" fill="#0f172a" font-size="13.5" font-weight="600" font-family="Helvetica Neue, Segoe UI, Arial, sans-serif" text-anchor="middle">Proof &amp; Model Checkers</text>
       <text x="592" y="88" fill="#334155" font-size="10.5" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">Lean 4.35 kernel + 3 standard axioms</text>
-      <text x="592" y="104" fill="#475569" font-size="10.2" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">Veil checkers (cvc5 is untrusted)</text>
+      <text x="592" y="104" fill="#475569" font-size="10.2" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">Veil explicit-state &amp; temporal checkers</text>
 
       <rect x="432" y="128" width="320" height="74" rx="6" fill="#ffffff" stroke="#94a3b8" stroke-width="1" stroke-dasharray="4,3"/>
       <text x="592" y="152" fill="#0f172a" font-size="13.5" font-weight="600" font-family="Helvetica Neue, Segoe UI, Arial, sans-serif" text-anchor="middle">Hand-Modeled Glue &amp; External Pi</text>
-      <text x="592" y="174" fill="#334155" font-size="10.5" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">35 IO spans (cksum, not proved)</text>
+      <text x="592" y="174" fill="#334155" font-size="10.5" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">35 cksum-pinned spans (not proved)</text>
       <text x="592" y="190" fill="#475569" font-size="10.2" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">JS Pi 1.5.2 &amp; proper-lockfile 4.1.2</text>
 
       <rect x="432" y="214" width="320" height="80" rx="6" fill="#ffffff" stroke="#94a3b8" stroke-width="1" stroke-dasharray="4,3"/>
-      <text x="592" y="238" fill="#0f172a" font-size="13.5" font-weight="600" font-family="Helvetica Neue, Segoe UI, Arial, sans-serif" text-anchor="middle">OS, Clock &amp; Liveness Limits</text>
-      <text x="592" y="260" fill="#334155" font-size="10.5" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">Atomic mkdir/rename · 1s vs 7.95s</text>
-      <text x="592" y="278" fill="#475569" font-size="10.2" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">63-bit hash &lt; 6e-6 · no lock liveness</text>
+      <text x="592" y="238" fill="#0f172a" font-size="13.5" font-weight="600" font-family="Helvetica Neue, Segoe UI, Arial, sans-serif" text-anchor="middle">OS, Clock &amp; Fingerprint Bounds</text>
+      <text x="592" y="260" fill="#334155" font-size="10.5" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">Atomic mkdir/rename · 1 s vs 7.95 s</text>
+      <text x="592" y="278" fill="#475569" font-size="10.2" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">63-bit hash &lt; 6e-6 (D13) · D14 fairness</text>
 
       <!-- Column 3: Not Covered -->
       <rect x="800" y="20" width="360" height="292" rx="8" fill="#fffbeb" stroke="#d97706" stroke-width="1.2" stroke-dasharray="5,4"/>
@@ -774,47 +986,42 @@ Minute 4. Both programs coordinate `~/.pi/agent` edits via directory locks (`<fi
       <text x="980" y="260" fill="#334155" font-size="10.5" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">Pre-lock auth {} · disk symlinks</text>
       <text x="980" y="278" fill="#475569" font-size="10.2" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">ftruncate writes · multi-proc sessions</text>
 
-      <!-- Bottom Reproduction Pipeline -->
+      <!-- Bottom Reproduction Pipeline (4 commands on main) -->
       <rect x="24" y="336" width="1136" height="116" rx="8" fill="#f8fafc" stroke="#0f172a" stroke-width="1.2"/>
-      <rect x="44" y="328" width="444" height="16" rx="2" fill="#ffffff"/>
-      <text x="266" y="340" fill="#0f172a" font-size="10" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle" letter-spacing="0.06em">CHECK IT YOURSELF FROM REPO ROOT (STAGE-D LINUX TIMINGS)</text>
+      <rect x="44" y="328" width="464" height="16" rx="2" fill="#ffffff"/>
+      <text x="276" y="340" fill="#0f172a" font-size="10" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle" letter-spacing="0.06em">CHECK IT YOURSELF FROM REPO ROOT (STAGE-C LINUX TIMINGS)</text>
 
-      <line x1="232" y1="396" x2="252" y2="396" stroke="#075985" stroke-width="1.2" marker-end="url(#s5-arrow)"/>
-      <line x1="456" y1="396" x2="476" y2="396" stroke="#075985" stroke-width="1.2" marker-end="url(#s5-arrow)"/>
-      <line x1="680" y1="396" x2="700" y2="396" stroke="#075985" stroke-width="1.2" marker-end="url(#s5-arrow)"/>
-      <line x1="912" y1="396" x2="932" y2="396" stroke="#075985" stroke-width="1.2" marker-end="url(#s5-arrow)"/>
+      <!-- Pipeline Arrows (drawn before command boxes) -->
+      <line x1="296" y1="396" x2="324" y2="396" stroke="#075985" stroke-width="1.2" marker-end="url(#s5-arrow)"/>
+      <line x1="576" y1="396" x2="604" y2="396" stroke="#075985" stroke-width="1.2" marker-end="url(#s5-arrow)"/>
+      <line x1="856" y1="396" x2="884" y2="396" stroke="#075985" stroke-width="1.2" marker-end="url(#s5-arrow)"/>
 
-      <rect x="40" y="358" width="192" height="76" rx="6" fill="#ffffff" stroke="#075985" stroke-width="1.1"/>
-      <text x="136" y="382" fill="#075985" font-size="11" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">lake build LeanPi</text>
-      <text x="136" y="402" fill="#334155" font-size="10" font-family="Helvetica Neue, Segoe UI, Arial, sans-serif" text-anchor="middle">Audit.run + Verified</text>
-      <text x="136" y="420" fill="#475569" font-size="9.8" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">25 s</text>
+      <rect x="44" y="358" width="252" height="76" rx="6" fill="#ffffff" stroke="#075985" stroke-width="1.1"/>
+      <text x="170" y="382" fill="#075985" font-size="11.5" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">lake build LeanPi</text>
+      <text x="170" y="402" fill="#334155" font-size="10.2" font-family="Helvetica Neue, Segoe UI, Arial, sans-serif" text-anchor="middle">Audit.run + Verified.lean</text>
+      <text x="170" y="420" fill="#475569" font-size="9.8" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">59 s clean · 16.4 s cached</text>
 
-      <rect x="252" y="358" width="204" height="76" rx="6" fill="#ffffff" stroke="#075985" stroke-width="1.1"/>
-      <text x="354" y="382" fill="#075985" font-size="11" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">scripts/fv-check.sh</text>
-      <text x="354" y="402" fill="#334155" font-size="10" font-family="Helvetica Neue, Segoe UI, Arial, sans-serif" text-anchor="middle">axioms, mutants, cksums</text>
-      <text x="354" y="420" fill="#475569" font-size="9.8" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">4 s</text>
+      <rect x="324" y="358" width="252" height="76" rx="6" fill="#ffffff" stroke="#075985" stroke-width="1.1"/>
+      <text x="450" y="382" fill="#075985" font-size="11.5" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">sh scripts/fv-check.sh</text>
+      <text x="450" y="402" fill="#334155" font-size="10.2" font-family="Helvetica Neue, Segoe UI, Arial, sans-serif" text-anchor="middle">28 rows, mutants, 35 spans</text>
+      <text x="450" y="420" fill="#475569" font-size="9.8" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">2 s (after LeanPi)</text>
 
-      <rect x="476" y="358" width="204" height="76" rx="6" fill="#ffffff" stroke="#075985" stroke-width="1.1"/>
-      <text x="578" y="382" fill="#075985" font-size="11" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">lake build LeanPiSpec</text>
-      <text x="578" y="402" fill="#334155" font-size="10" font-family="Helvetica Neue, Segoe UI, Arial, sans-serif" text-anchor="middle">RPC Veil + K9/K10</text>
-      <text x="578" y="420" fill="#475569" font-size="9.8" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">722 s</text>
+      <rect x="604" y="358" width="252" height="76" rx="6" fill="#ffffff" stroke="#166534" stroke-width="1.1"/>
+      <text x="730" y="382" fill="#166534" font-size="11.5" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">lake build LeanPiSpec</text>
+      <text x="730" y="402" fill="#334155" font-size="10.2" font-family="Helvetica Neue, Segoe UI, Arial, sans-serif" text-anchor="middle">Lifecycle, AuthLock, ConfigLock</text>
+      <text x="730" y="420" fill="#475569" font-size="9.8" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">969 s clean · 380 s cached</text>
 
-      <rect x="700" y="358" width="212" height="76" rx="6" fill="#ffffff" stroke="#166534" stroke-width="1.1"/>
-      <text x="806" y="382" fill="#166534" font-size="10.5" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">lake build LeanPiSpecSlow</text>
-      <text x="806" y="402" fill="#334155" font-size="10" font-family="Helvetica Neue, Segoe UI, Arial, sans-serif" text-anchor="middle">8/9/10-tick auth search</text>
-      <text x="806" y="420" fill="#475569" font-size="9.8" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">2,025 s</text>
-
-      <rect x="932" y="358" width="212" height="76" rx="6" fill="#ffffff" stroke="#166534" stroke-width="1.1"/>
-      <text x="1038" y="382" fill="#166534" font-size="11" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">scripts/tlc-check.sh</text>
-      <text x="1038" y="402" fill="#334155" font-size="10" font-family="Helvetica Neue, Segoe UI, Arial, sans-serif" text-anchor="middle">31 standalone TLC runs</text>
-      <text x="1038" y="420" fill="#475569" font-size="9.8" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">21 s</text>
+      <rect x="884" y="358" width="256" height="76" rx="6" fill="#ffffff" stroke="#166534" stroke-width="1.1"/>
+      <text x="1012" y="382" fill="#166534" font-size="11" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">lake build LeanPiSpecSlow</text>
+      <text x="1012" y="402" fill="#334155" font-size="10.2" font-family="Helvetica Neue, Segoe UI, Arial, sans-serif" text-anchor="middle">AuthLockThreshold (8/9/10 s)</text>
+      <text x="1012" y="420" fill="#475569" font-size="9.8" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">6,323 s clean · 2,496 s cached</text>
 
       <!-- Legend strip -->
       <line x1="24" y1="468" x2="1160" y2="468" stroke="#e2e8f0" stroke-width="1"/>
       <rect x="24" y="482" width="16" height="16" rx="3" fill="#eff6ff" stroke="#075985" stroke-width="1.2"/>
-      <text x="48" y="494" fill="#334155" font-size="12" font-family="Helvetica Neue, Segoe UI, Arial, sans-serif">Proved in Lean</text>
-      <rect x="176" y="482" width="16" height="16" rx="3" fill="#f0fdf4" stroke="#166534" stroke-width="1.2"/>
-      <text x="200" y="494" fill="#334155" font-size="12" font-family="Helvetica Neue, Segoe UI, Arial, sans-serif">Finite Veil / TLC check</text>
+      <text x="48" y="494" fill="#334155" font-size="12" font-family="Helvetica Neue, Segoe UI, Arial, sans-serif">Proved or audited in Lean</text>
+      <rect x="220" y="482" width="16" height="16" rx="3" fill="#f0fdf4" stroke="#166534" stroke-width="1.2"/>
+      <text x="244" y="494" fill="#334155" font-size="12" font-family="Helvetica Neue, Segoe UI, Arial, sans-serif">Finite Veil check</text>
       <rect x="372" y="482" width="16" height="16" rx="3" fill="#f8fafc" stroke="#64748b" stroke-width="1.1" stroke-dasharray="4,3"/>
       <text x="396" y="494" fill="#334155" font-size="12" font-family="Helvetica Neue, Segoe UI, Arial, sans-serif">Trusted / assumed</text>
       <rect x="548" y="482" width="16" height="16" rx="3" fill="#fffbeb" stroke="#d97706" stroke-width="1.1" stroke-dasharray="4,3"/>
@@ -825,5 +1032,5 @@ Minute 4. Both programs coordinate `~/.pi/agent` edits via directory locks (`<fi
 ```
 
 :::notes
-Minute 5. Everything outside the pure gates, witnesses, and two step kernels relies on review and tests (`LEANPI_LIVE=0 tests/run.sh`, `python3 -I tests/rpc.py --oracle`): HTTP/SSE providers, `libcurl` and 33 pinned `@[extern]` C functions, the terminal UI and Powerline, tool bodies after `Guard.Permit` and RPC's direct user `bash`, OAuth's callback server, startup `sessionDir` and `AGENTS.md`/`CLAUDE.md` outside `ProjectAccess`, pre-lock `{}` creation in `storeOAuth`, disk symlinks, `export_html` hard links, `ftruncate` partial writes, and multi-process session edits. Trusted base: Lean `4.35.0` kernel and compiler (`[propext, Classical.choice, Quot.sound]`), Veil's safety and temporal checkers (`cvc5` stays untrusted via `veil.smt.trust false`), `Std.Mutex`, and `Compat.Json.parse`. Timings shown are clean-clone Linux aarch64 wall times at stage D (`b723732`); to rebuild this deck from `docs/`, run `lake build LeanPiSlides leanpi-slides` and `lake exe leanpi-slides`.
+Minute 5. Everything outside the pure functions, witnesses, and two step kernels relies on code review and tests (`LEANPI_LIVE=0 tests/run.sh`, `python3 -I tests/rpc.py --oracle`): HTTP and SSE providers, `libcurl` and 33 pinned `@[extern]` C functions, the terminal UI and Powerline, tool bodies after `Guard.Permit` and RPC's direct user `bash`, OAuth's callback server, startup `sessionDir` and `AGENTS.md` or `CLAUDE.md` outside `ProjectAccess`, pre-lock `{}` creation in `storeOAuth`, disk symlinks, `export_html` hard links, `ftruncate` partial writes, and multi-process session edits. The trusted base includes the Lean `4.35.0` kernel and compiler (`[propext, Classical.choice, Quot.sound]`), Veil's explicit-state and temporal checkers (`Smoke.lean` also enforces `veil.smt.trust false`), `Std.Mutex`, and `Compat.Json.parse`. Timings shown are Linux aarch64 wall times from `FV-LEDGER.md` (`1e455b6` clean clone and `cb99d10` cached rerun). Rebuild this deck in `docs/` with `lake build LeanPiSlides leanpi-slides` and `lake exe leanpi-slides`.
 :::

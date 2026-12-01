@@ -1,128 +1,13 @@
+import SubVerso.Highlighting
 import VersoSlides
 import LeanPiSlides
 
+open SubVerso.Highlighting (Highlighted hlToExport)
 open Verso Doc Output Html
 open VersoSlides
 open LeanPiSlidesData
 
-private def leanKeywords : List String := [
-  "abbrev", "action", "after_init", "axiom", "by", "cases", "class", "def",
-  "deriving", "do", "else", "end", "enum", "example", "for", "fun", "if",
-  "immutable", "import", "in", "individual", "inductive", "instance",
-  "invariant", "lemma", "let", "match", "module", "mut", "namespace",
-  "noncomputable", "opaque", "open", "private", "procedure", "protected",
-  "public", "repeat", "require", "return", "safety", "set_option", "structure",
-  "temporal", "termination", "then", "theorem", "try", "type", "variable",
-  "veil", "where", "with"
-]
-
-private def leanSorts : List String := [
-  "Array", "Bool", "Char", "Except", "FilePath", "Fin", "IO", "Id", "Int",
-  "Json", "List", "Nat", "Option", "Prop", "String", "Type", "Unit"
-]
-
-private def leanConsts : List String := [
-  "False", "True", "false", "none", "ok", "error", "some", "true"
-]
-
-private def isIdentStart (c : Char) : Bool :=
-  c.isAlpha || c == '_' || c == '#'
-
-private def isIdentRest (c : Char) : Bool :=
-  c.isAlphanum || c == '_' || c == '\'' || c == '?' || c == '!'
-
-private def scanWhile (source : String) (start : String.Pos.Raw) (p : Char → Bool) :
-    String.Pos.Raw :=
-  Id.run do
-    let mut pos := start
-    while !pos.atEnd source do
-      if p (pos.get source) then pos := pos.next source else break
-    return pos
-
-private def scanLineComment (source : String) (start : String.Pos.Raw) : String.Pos.Raw :=
-  Id.run do
-    let mut pos := start
-    while !pos.atEnd source do
-      if pos.get source == '\n' then break
-      pos := pos.next source
-    return pos
-
-private def scanBlockComment (source : String) (start : String.Pos.Raw) : String.Pos.Raw :=
-  Id.run do
-    let mut pos := start.next source
-    if !pos.atEnd source then pos := pos.next source
-    let mut depth : Nat := 1
-    while !pos.atEnd source && depth > 0 do
-      let c := pos.get source
-      let next := pos.next source
-      if c == '/' && !next.atEnd source && next.get source == '-' then
-        depth := depth + 1
-        pos := next.next source
-      else if c == '-' && !next.atEnd source && next.get source == '/' then
-        depth := depth - 1
-        pos := next.next source
-      else
-        pos := next
-    return pos
-
-private def scanString (source : String) (start : String.Pos.Raw) : String.Pos.Raw :=
-  Id.run do
-    let mut pos := start.next source
-    let mut escaped := false
-    while !pos.atEnd source do
-      let c := pos.get source
-      pos := pos.next source
-      if escaped then escaped := false
-      else if c == '\\' then escaped := true
-      else if c == '"' then break
-    return pos
-
-private def highlightSource (source : String) : Html :=
-  Id.run do
-    let mut pos : String.Pos.Raw := 0
-    let mut out : Array Html := #[]
-    while !pos.atEnd source do
-      let c := pos.get source
-      let nextPos := pos.next source
-      if c == '-' && !nextPos.atEnd source && nextPos.get source == '-' then
-        let stop := scanLineComment source pos
-        out := out.push <| tag "span" #[("class", "comment")] (.text true (pos.extract source stop))
-        pos := stop
-      else if c == '/' && !nextPos.atEnd source && nextPos.get source == '-' then
-        let stop := scanBlockComment source pos
-        out := out.push <| tag "span" #[("class", "comment")] (.text true (pos.extract source stop))
-        pos := stop
-      else if c == '"' then
-        let stop := scanString source pos
-        out := out.push <| tag "span" #[("class", "literal string")] (.text true (pos.extract source stop))
-        pos := stop
-      else if isIdentStart c then
-        let stop := scanWhile source nextPos isIdentRest
-        let txt := pos.extract source stop
-        let cls :=
-          if txt.startsWith "#" || leanKeywords.contains txt then "keyword"
-          else if leanSorts.contains txt then "sort"
-          else if leanConsts.contains txt then "const"
-          else ""
-        if cls.isEmpty then
-          out := out.push (.text true txt)
-        else
-          out := out.push <| tag "span" #[("class", cls)] (.text true txt)
-        pos := stop
-      else if c.isDigit then
-        let stop := scanWhile source nextPos fun ch => ch.isDigit || ch == '_'
-        out := out.push <| tag "span" #[("class", "literal")] (.text true (pos.extract source stop))
-        pos := stop
-      else
-        out := out.push (.text true (pos.extract source nextPos))
-        pos := nextPos
-    return tag "code" #[("class", "hl lean block lp-source-code")] (.seq out)
-
-private def formatRanges (ranges : Array (Nat × Nat)) : String :=
-  String.intercalate ", " <| ranges.toList.map fun (a, b) =>
-    if a == b then s!"{a}" else s!"{a}-{b}"
-
-private def renderBpHeading (spec : ExcerptSpec) : Html :=
+private def renderBpHeading (spec : SlideDeclCardSpec) : Html :=
   tag "div" #[("class", "lp-bp-heading")] (.seq #[
     tag "div" #[("class", "lp-bp-heading-left")] (.seq #[
       tag "span" #[("class", "lp-bp-kind")] (.text true spec.kind),
@@ -132,17 +17,21 @@ private def renderBpHeading (spec : ExcerptSpec) : Html :=
     tag "span" #[("class", "lp-bp-meta")] (.text true spec.metaLabel)
   ])
 
-private def renderDeclarationCard (spec : ExcerptSpec) (code : String) : Html :=
-  let lineSummary := s!"lines {formatRanges spec.ranges}"
+private def renderDeclarationCardHeader (spec : SlideDeclCardSpec) : Html :=
   let shortFile := (spec.repoPath.splitOn "/").getLast!
-  tag "div" #[("class", "bp_declaration_card"), ("data-provenance", spec.provenance)] (.seq #[
-    tag "div" #[("class", "bp_declaration_card_header")] (.seq #[
-      tag "span" #[("class", "bp_declaration_card_pill")] (.text true spec.provenance),
-      tag "code" #[("class", "bp_declaration_card_name")] (.text true shortFile),
-      tag "span" #[("class", "bp_declaration_card_hint")] (.text true lineSummary)
-    ]),
-    tag "div" #[("class", "bp_declaration_card_body")] (highlightSource code)
+  tag "div" #[("class", "bp_declaration_card_header")] (.seq #[
+    tag "span" #[("class", "bp_declaration_card_pill")] (.text true spec.provenance),
+    tag "code" #[("class", "bp_declaration_card_name")] (.text true shortFile),
+    tag "span" #[("class", "bp_declaration_card_hint")] (.text true spec.cardHint)
   ])
+
+private def renderDeclarationCardBlock (spec : SlideDeclCardSpec) (hl : Highlighted) : Block Slides :=
+  let header : Block Slides := Block.other (BlockExt.ofHtml (renderDeclarationCardHeader spec)) #[]
+  let codeBlock : Block Slides := Block.other (BlockExt.leanCode (hlToExport hl) false) #[]
+  let body : Block Slides := Block.other (BlockExt.wrap #[("class", "bp_declaration_card_body")]) #[codeBlock]
+  Block.other
+    (BlockExt.wrap #[("class", "bp_declaration_card"), ("data-provenance", spec.provenance)])
+    #[header, body]
 
 private partial def expandBlocks (b : Block Slides) :
     StateT (Std.HashSet String) IO (Block Slides) :=
@@ -153,14 +42,14 @@ private partial def expandBlocks (b : Block Slides) :
       | .attr attrs =>
         match attrs.find? (·.1 == "data-bp-pair") with
         | some (_, id) =>
-          let some spec := slideExcerpts.find? (·.id == id)
-            | throw <| IO.userError s!"Unknown data-bp-pair excerpt id: {id}"
+          let some spec := slideDeclCards.find? (·.id == id)
+            | throw <| IO.userError s!"Unknown data-bp-pair card id: {id}"
           modify (·.insert id)
-          let code ← liftM (loadVerifiedExcerpt spec)
+          let hl ← liftM (loadVerifiedDeclCard spec)
           let proseChildren ← children.mapM goB
           let heading : Block Slides := Block.other (BlockExt.ofHtml (renderBpHeading spec)) #[]
           let leftCol : Block Slides := Block.other (BlockExt.wrap #[("class", "lp-pair-prose")]) proseChildren
-          let rightCol : Block Slides := Block.other (BlockExt.ofHtml (renderDeclarationCard spec code)) #[]
+          let rightCol : Block Slides := renderDeclarationCardBlock spec hl
           let grid : Block Slides := Block.other (BlockExt.wrap #[("class", "lp-spec-grid")]) #[leftCol, rightCol]
           pure <| Block.other (BlockExt.wrap #[("class", "lp-bp-wrapper")]) #[heading, grid]
         | none =>
@@ -174,11 +63,11 @@ private partial def expandPart (p : Part Slides) :
   let subParts ← p.subParts.mapM expandPart
   pure { p with content, subParts }
 
-private def hydrateSlideExcerpts (doc : Part Slides) : IO (Part Slides) := do
+private def hydrateSlideDecls (doc : Part Slides) : IO (Part Slides) := do
   let (doc', seen) ← (expandPart doc).run {}
-  for spec in slideExcerpts do
+  for spec in slideDeclCards do
     unless seen.contains spec.id do
-      throw <| IO.userError s!"Unused slide excerpt specification: {spec.id}"
+      throw <| IO.userError s!"Unused slide declaration card specification: {spec.id}"
   return doc'
 
 def slidesExtraCss : CssFile where
@@ -225,11 +114,13 @@ def slidesExtraCss : CssFile where
 
 /* Override VersoSlides' dark-slide defaults in lib/slides-highlight.css (loaded later). */
 .reveal-viewport .reveal,
-.reveal-viewport .reveal .slides section {
-  --verso-code-keyword-color: #8839a0;
+.reveal-viewport .reveal .slides section,
+.reveal-viewport .reveal .slides section.slide-light-bg,
+html body .tippy-box {
+  --verso-code-keyword-color: #7e22ce;
   --verso-code-const-color: #075985;
   --verso-code-var-color: #0f766e;
-  --verso-code-comment-color: #64748b;
+  --verso-code-comment-color: #475569;
   --verso-code-color: #0f172a;
   --verso-tooltip-bg-color: #ffffff;
   --verso-tooltip-color: #0f172a;
@@ -296,7 +187,7 @@ def slidesExtraCss : CssFile where
 }
 
 .reveal .slides section code.hl.lean.inline {
-  background: #eff6ff;
+  background: #eff6ff !important;
   color: #0f172a;
   border: 1px solid #bfdbfe;
   border-radius: 3px;
@@ -370,7 +261,7 @@ def slidesExtraCss : CssFile where
 
 .lp-spec-grid {
   display: grid;
-  grid-template-columns: minmax(0, 0.95fr) minmax(0, 1.05fr);
+  grid-template-columns: minmax(0, 0.82fr) minmax(0, 1.18fr);
   gap: 16px;
   align-items: start;
   width: 100%;
@@ -381,11 +272,11 @@ def slidesExtraCss : CssFile where
 }
 
 .lp-pair-prose {
-  border-left: 2px solid var(--bp-color-text-muted);
-  padding-left: 13px;
+  border-left: 1px solid var(--bp-color-border);
+  padding-left: 14px;
   font-family: Georgia, "Times New Roman", serif;
   font-size: 15px;
-  line-height: 1.44;
+  line-height: 1.46;
   color: var(--bp-color-text);
 }
 
@@ -399,25 +290,11 @@ def slidesExtraCss : CssFile where
 .lp-pair-prose p {
   font-family: Georgia, "Times New Roman", serif;
   font-size: 15px;
-  line-height: 1.44;
-  margin: 0 0 8px 0;
+  line-height: 1.46;
+  margin: 0 0 9px 0;
 }
 
-.lp-pair-prose ul {
-  display: block;
-  margin: 4px 0 0 1.05em;
-  padding: 0;
-  list-style-type: disc;
-}
-
-.lp-pair-prose li {
-  font-family: Georgia, "Times New Roman", serif;
-  font-size: 14.5px;
-  line-height: 1.42;
-  margin-bottom: 6px;
-}
-
-.lp-pair-prose li:last-child {
+.lp-pair-prose p:last-child {
   margin-bottom: 0;
 }
 
@@ -426,7 +303,7 @@ def slidesExtraCss : CssFile where
   color: #164e63;
 }
 
-/* Declaration card matching Neon's LeanPiDocs/Code.lean */
+/* Declaration card matching LeanPiDocs/Code.lean, holding live SubVerso code */
 .bp_declaration_card {
   min-width: 0;
   border: 1px solid var(--bp-color-border);
@@ -489,7 +366,8 @@ def slidesExtraCss : CssFile where
   margin-left: auto;
   font-family: var(--verso-code-font-family);
   color: var(--bp-color-text-subtle);
-  font-size: 11.5px;
+  font-size: 11px;
+  white-space: nowrap;
 }
 
 .bp_declaration_card_body {
@@ -497,7 +375,7 @@ def slidesExtraCss : CssFile where
   background: var(--bp-color-surface);
 }
 
-.bp_declaration_card_body > code.hl.lean.block.lp-source-code {
+.reveal .slides section .bp_declaration_card_body > code.hl.lean.block {
   display: block;
   width: 100% !important;
   max-width: 100% !important;
@@ -508,67 +386,86 @@ def slidesExtraCss : CssFile where
   background: #ffffff !important;
   color: var(--bp-color-text-strong) !important;
   font-family: var(--verso-code-font-family);
-  font-size: 12.2px;
-  line-height: 1.42;
+  font-size: 11.7px !important;
+  line-height: 1.44 !important;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
 
-.bp_declaration_card_body .keyword {
-  color: #8839a0 !important;
-  font-weight: 700;
+.reveal .slides section .hl.lean .token[data-verso-hover] {
+  cursor: help;
 }
 
-.bp_declaration_card_body .sort {
-  color: #075985 !important;
-  font-weight: 600;
+.reveal .slides section code.hl.lean.inline .token[data-verso-hover] {
+  cursor: pointer;
 }
 
-.bp_declaration_card_body .const {
-  color: #1a5fb4 !important;
+.reveal .slides section .hl.lean .token.binding-hl,
+.reveal .slides section .hl.lean .token[data-verso-hover]:hover {
+  background-color: rgba(7, 89, 133, 0.12) !important;
+  border-radius: 2px;
 }
 
-.bp_declaration_card_body .literal {
-  color: #9a3412 !important;
+/* Tippy hover tooltips (appended to document.body by highlighting.js) */
+html body .tippy-box {
+  background-color: #ffffff !important;
+  color: #0f172a !important;
+  border: 1px solid #cbd5e1 !important;
+  border-radius: 6px !important;
+  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.14) !important;
+  font-family: var(--verso-text-font-family);
+  font-size: 12.5px !important;
+  line-height: 1.45 !important;
+  max-width: 540px !important;
 }
 
-.bp_declaration_card_body .comment {
-  color: #64748b !important;
-  font-style: italic;
+html body .tippy-box > .tippy-content {
+  padding: 8px 11px !important;
+  max-height: 320px !important;
+  overflow-y: auto !important;
 }
 
-/* Short-list ledger panel (Slides 4, 10, 14) */
-.reveal .r-vstack.lp-ledger-list {
-  display: block !important;
-  text-align: left !important;
-  align-items: stretch !important;
-  box-sizing: border-box;
-  width: 100%;
-  background: var(--bp-color-surface);
-  border: 1px solid var(--bp-color-border);
-  border-radius: 6px;
-  padding: 4px 18px;
+html body .tippy-box[data-placement^="top"] > .tippy-arrow::before {
+  border-top-color: #ffffff !important;
 }
 
-.reveal .r-vstack.lp-ledger-list > ul {
-  display: block;
-  width: 100%;
-  margin: 0;
-  padding: 0;
-  list-style: none;
+html body .tippy-box[data-placement^="bottom"] > .tippy-arrow::before {
+  border-bottom-color: #ffffff !important;
 }
 
-.reveal .r-vstack.lp-ledger-list > ul > li {
-  padding: 11px 0;
-  margin: 0;
-  border-bottom: 1px solid var(--bp-color-border-soft);
-  font-size: 15.2px;
-  line-height: 1.45;
-  color: var(--bp-color-text);
+html body .tippy-box[data-placement^="left"] > .tippy-arrow::before {
+  border-left-color: #ffffff !important;
 }
 
-.reveal .r-vstack.lp-ledger-list > ul > li:last-child {
-  border-bottom: 0;
+html body .tippy-box[data-placement^="right"] > .tippy-arrow::before {
+  border-right-color: #ffffff !important;
+}
+
+html body .tippy-box .hl.lean,
+html body .tippy-box .hover-info > code {
+  font-family: var(--verso-code-font-family) !important;
+  font-size: 12.2px !important;
+  line-height: 1.42 !important;
+  color: #0f172a !important;
+  white-space: pre-wrap !important;
+}
+
+html body .tippy-box .docstring {
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px solid #e2e8f0;
+  font-family: var(--verso-text-font-family);
+  font-size: 12.5px;
+  line-height: 1.42;
+  color: #334155;
+}
+
+html body .tippy-box .docstring p {
+  margin: 0.25em 0;
+}
+
+html body .tippy-box .sep {
+  display: none;
 }
 
 /* Diagram slides */
@@ -598,13 +495,6 @@ figure.lp-diagram {
   height: auto;
 }
 
-figure.lp-diagram figcaption {
-  margin-top: 8px;
-  font-size: 13.5px;
-  line-height: 1.4;
-  color: var(--bp-color-text-muted);
-}
-
 @media print {
   .lp-diagram-scroll {
     overflow-x: visible;
@@ -631,7 +521,7 @@ figure.lp-diagram figcaption {
 "#⟩
 
 public def main : IO UInt32 := do
-  let doc ← hydrateSlideExcerpts (%doc LeanPiSlides)
+  let doc ← hydrateSlideDecls (%doc LeanPiSlides)
   slidesMain
     (config := {
       theme := "white"
