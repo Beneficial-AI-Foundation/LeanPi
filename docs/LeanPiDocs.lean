@@ -18,11 +18,12 @@ open Informal
 
 #doc (Manual) "LeanPi verification" =>
 
-LeanPi is a Lean 4.35.0 port of the Pi 1.5.2 coding agent.
-This manual explains what LeanPi does, how Lean theorems and Veil transition-system checks attach to the binary, what each verified boundary proves or checks, and what remains assumed or unverified.
+LeanPi is an AI-built work in progress: a Lean 4.35.0 port of the Pi 1.5.2 coding agent.
+This manual explains what LeanPi does, why it is written in Lean and checked with Veil, what each verified boundary proves or checks on `main`, and what stays assumed or unverified.
 
-Every definition and theorem box in this book pairs a plain-English statement on the left with the Lean declaration, model excerpt, or build check on the right.
-Where a property carries hypotheses, runtime assumptions, or a known failure on production, the text states them directly.
+Every definition and theorem box in this book pairs a plain-English statement on the left with live, syntax-highlighted Lean code on the right.
+Hover any name in a code box to inspect its type, signature, and docstring.
+Where a property depends on hypotheses, runtime assumptions, or a known failure on production, the text states them directly.
 
 {include 0 LeanPiDocs.Chapters.Overview}
 

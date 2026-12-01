@@ -10,7 +10,7 @@ open Verso.Output.Html
 namespace LeanPiDocs
 
 /-- The commit of LeanPi that source links name when `source-revision` does not exist. -/
-def defaultSourceRevision : String := "b0579f758e121cb7902bb003b3a5c172a2d653f1"
+def defaultSourceRevision : String := "55d63c96e4e0ab67b0a783becbc02b803719c0f4"
 
 /-- Placeholder replaced at render time by `sourceRevision`, so a compiled book never
 hardcodes a stale commit. -/
@@ -348,6 +348,10 @@ private def declarationCardCss : String := r#"
   min-width: 0;
   padding: 0.9rem 1rem;
 }
+.bp_declaration_card > .bp_source_link {
+  display: inline-block;
+  padding: 0 1rem 0.7rem;
+}
 .bp_declaration_card_body > code.hl.lean.block {
   max-width: 100%;
   overflow-x: auto;
@@ -371,12 +375,6 @@ private def declarationCardCss : String := r#"
 .bp_declaration_card[data-provenance="Lean spec"] .bp_declaration_card_pill {
   background: #e0e7ff; color: #3730a3;
 }
-.bp_declaration_card[data-provenance="TLA+ model"] .bp_declaration_card_pill {
-  background: #ccfbf1; color: #115e59;
-}
-.bp_declaration_card[data-provenance="Script"] .bp_declaration_card_pill {
-  background: #f1f5f9; color: #334155;
-}
 .bp_declaration_card[data-provenance="LeanPi"] .bp_declaration_card_pill {
   background: #dbeafe; color: #1e40af;
 }
@@ -391,12 +389,7 @@ private def declarationCardCss : String := r#"
 "#
 
 private def provenanceForSource (sourcePath : String) : String :=
-  if (sourcePath.splitOn "/tla/").length > 1 then "TLA+ model"
-  else if (sourcePath.splitOn "/scripts/").length > 1 then "Script"
-  else if (sourcePath.splitOn "/LeanPiSpec/ConfigLockKernel.lean").length > 1 ||
-      (sourcePath.splitOn "/LeanPiSpec/AuthLockKernel.lean").length > 1 ||
-      (sourcePath.splitOn "/LeanPiSpec/AuthLockRefines.lean").length > 1 ||
-      (sourcePath.splitOn "/LeanPiSpec/LockModel.lean").length > 1 then "Lean spec"
+  if (sourcePath.splitOn "/LeanPiSpec/LockModel.lean").length > 1 then "Lean spec"
   else if (sourcePath.splitOn "/LeanPiSpec").length > 1 then "Veil model"
   else if (sourcePath.splitOn "Theorems.lean").length > 1 then "Theorems"
   else if (sourcePath.splitOn "Traces.lean").length > 1 then "Traces"
@@ -530,121 +523,15 @@ def pair : DirectiveExpanderOf DeclarationConfig
     let prose ← contents.mapM elabBlock
     ``(Verso.Doc.Block.other Block.mathCode #[ $source, $[$prose],* ])
 
-/-! ## Verbatim source fallback for Veil specs (without re-running `#model_check`)
+/-! ## Live SubVerso highlighting for line ranges and Veil specifications
 
-`LeanPiSpec/Lifecycle.lean` runs `#model_check` and `#temporal_check` commands at elaboration
-time (~4 minutes including a 10.46M-state run), so highlighting it with `subverso-extract-mod`
-would re-run those checks on every docs build. `sourcePair` renders verbatim source slices in
-the exact same `.bp_math_code` + `.bp_declaration_card` box without importing `LeanPiSpec`. -/
-
-private def veilKeywords : List String := [
-  "abbrev", "action", "after_init", "axiom", "by", "cases", "class", "def",
-  "deriving", "do", "else", "end", "enum", "example", "for", "fun", "if",
-  "immutable", "import", "in", "individual", "inductive", "instance",
-  "invariant", "lemma", "let", "match", "module", "mut", "namespace",
-  "noncomputable", "opaque", "open", "private", "procedure", "protected",
-  "public", "repeat", "require", "return", "safety", "set_option", "structure",
-  "temporal", "termination", "then", "theorem", "try", "type", "variable",
-  "veil", "where", "with"
-]
-
-private def veilTypes : List String := [
-  "Bool", "Char", "IO", "Int", "List", "Nat", "Option", "Prop", "String",
-  "Type", "Unit"
-]
-
-private def isIdentStart (c : Char) : Bool :=
-  c.isAlpha || c == '_' || c == '#'
-
-private def isIdentRest (c : Char) : Bool :=
-  c.isAlphanum || c == '_' || c == '\'' || c == '?' || c == '!'
-
-private def scanWhile (source : String) (start : String.Pos.Raw) (p : Char → Bool) :
-    String.Pos.Raw :=
-  Id.run do
-    let mut pos := start
-    while !pos.atEnd source do
-      if p (pos.get source) then pos := pos.next source else break
-    return pos
-
-private def scanLineComment (source : String) (start : String.Pos.Raw) : String.Pos.Raw :=
-  Id.run do
-    let mut pos := start
-    while !pos.atEnd source do
-      if pos.get source == '\n' then break
-      pos := pos.next source
-    return pos
-
-private def scanBlockComment (source : String) (start : String.Pos.Raw) : String.Pos.Raw :=
-  Id.run do
-    let mut pos := start.next source
-    if !pos.atEnd source then pos := pos.next source
-    let mut depth : Nat := 1
-    while !pos.atEnd source && depth > 0 do
-      let c := pos.get source
-      let next := pos.next source
-      if c == '/' && !next.atEnd source && next.get source == '-' then
-        depth := depth + 1
-        pos := next.next source
-      else if c == '-' && !next.atEnd source && next.get source == '/' then
-        depth := depth - 1
-        pos := next.next source
-      else
-        pos := next
-    return pos
-
-private def scanString (source : String) (start : String.Pos.Raw) : String.Pos.Raw :=
-  Id.run do
-    let mut pos := start.next source
-    let mut escaped := false
-    while !pos.atEnd source do
-      let c := pos.get source
-      pos := pos.next source
-      if escaped then escaped := false
-      else if c == '\\' then escaped := true
-      else if c == '"' then break
-    return pos
-
-private def highlightVerbatim (source : String) : Verso.Output.Html :=
-  Id.run do
-    let mut pos : String.Pos.Raw := 0
-    let mut out : Array Verso.Output.Html := #[]
-    while !pos.atEnd source do
-      let c := pos.get source
-      let nextPos := pos.next source
-      if c == '-' && !nextPos.atEnd source && nextPos.get source == '-' then
-        let stop := scanLineComment source pos
-        out := out.push <| tag "span" #[("class", "comment")] (.text true (pos.extract source stop))
-        pos := stop
-      else if c == '/' && !nextPos.atEnd source && nextPos.get source == '-' then
-        let stop := scanBlockComment source pos
-        out := out.push <| tag "span" #[("class", "comment")] (.text true (pos.extract source stop))
-        pos := stop
-      else if c == '"' then
-        let stop := scanString source pos
-        out := out.push <| tag "span" #[("class", "literal string")] (.text true (pos.extract source stop))
-        pos := stop
-      else if isIdentStart c then
-        let stop := scanWhile source nextPos isIdentRest
-        let txt := pos.extract source stop
-        let cls :=
-          if txt.startsWith "#" || veilKeywords.contains txt then "keyword"
-          else if veilTypes.contains txt then "sort"
-          else if txt == "true" || txt == "false" || txt == "none" || txt == "some" then "const"
-          else ""
-        if cls.isEmpty then
-          out := out.push (.text true txt)
-        else
-          out := out.push <| tag "span" #[("class", cls)] (.text true txt)
-        pos := stop
-      else if c.isDigit then
-        let stop := scanWhile source nextPos fun ch => ch.isDigit || ch == '_'
-        out := out.push <| tag "span" #[("class", "literal")] (.text true (pos.extract source stop))
-        pos := stop
-      else
-        out := out.push (.text true (pos.extract source nextPos))
-        pos := nextPos
-    return tag "code" #[("class", "hl lean block")] (.seq out)
+Every Lean snippet in the book (including private declarations, `#guard` and `#guard_msgs`
+pins, and Veil models in `LeanPiSpec`) uses SubVerso's `Highlighted` AST with live token
+hovers. Standard `LeanPi.*` and `LeanPiSpec.LockModel` modules load through Lake's
+`:highlighted` facet. Veil specification modules (`Smoke`, `Lifecycle`, `ConfigLock`,
+`AuthLock`) extract once with `cvc5`'s shared library loaded and cache the resulting
+SubVerso JSON under `docs/.lake/build/highlighted/` keyed on toolchain, manifests, and
+sources, so warm builds and cached CI runs never re-run model checking or SMT checks. -/
 
 private def sliceLines (content : String) (startLine endLine : Nat) : Except String String := do
   if startLine == 0 || endLine < startLine then
@@ -672,66 +559,221 @@ private def fnv1a64Hex (s : String) : String := Id.run do
 
 /-- Read and checksum-verify a repository-relative slice from `docs/`'s parent directory. -/
 private def readVerifiedSlice (repoPath : String) (startLine endLine : Nat) (expectedHash : String) :
-    IO String := do
+    IO (String × String) := do
   if repoPath.startsWith "/" || repoPath.startsWith "../" ||
       (repoPath.splitOn "/../").length > 1 || repoPath == ".." then
-    throw <| IO.userError s!"sourcePair: path must be repository-relative without '..': {repoPath}"
+    throw <| IO.userError s!"rangePair: path must be repository-relative without '..': {repoPath}"
   let filePath : System.FilePath := ".." / repoPath
   unless (← filePath.pathExists) do
-    throw <| IO.userError s!"sourcePair: repository file not found at {filePath}"
+    throw <| IO.userError s!"rangePair: repository file not found at {filePath}"
   let content ← IO.FS.readFile filePath
   let code ← match sliceLines content startLine endLine with
     | .ok s => pure s
-    | .error err => throw <| IO.userError s!"sourcePair ({repoPath}): {err}"
+    | .error err => throw <| IO.userError s!"rangePair ({repoPath}): {err}"
   let actualHash := fnv1a64Hex code
   unless actualHash == expectedHash do
     throw <| IO.userError
-      s!"sourcePair ({repoPath}:{startLine}-{endLine}): FNV-1a checksum mismatch (expected {expectedHash}, got {actualHash})"
-  return code
+      s!"rangePair ({repoPath}:{startLine}-{endLine}): FNV-1a checksum mismatch (expected {expectedHash}, got {actualHash})"
+  return (content, code)
 
-structure VerbatimCardData where
+private def repoPathToModule (repoPath : String) : Except String String := do
+  unless repoPath.endsWith ".lean" do
+    throw s!"Expected a .lean source file, got {repoPath}"
+  let stem := SubVerso.Compat.String.take repoPath (repoPath.length - 5)
+  pure (stem.replace "/" ".")
+
+private def isVeilSpecModule (modName : String) : Bool :=
+  modName == "LeanPiSpec.Smoke" ||
+  modName == "LeanPiSpec.Lifecycle" ||
+  modName == "LeanPiSpec.ConfigLock" ||
+  modName == "LeanPiSpec.AuthLock"
+
+private def veilSpecDepSources : String → List String
+  | "LeanPiSpec.Smoke" => []
+  | "LeanPiSpec.Lifecycle" => ["../LeanPi/Lifecycle.lean", "../LeanPi/LifecycleTheorems.lean"]
+  | "LeanPiSpec.ConfigLock" | "LeanPiSpec.AuthLock" =>
+      ["../LeanPi/Lock.lean", "../LeanPiSpec/LockModel.lean"]
+  | _ => []
+
+private def veilSpecDepTargets : String → Array String
+  | "LeanPiSpec.Smoke" => #["cvc5", "Veil"]
+  | "LeanPiSpec.Lifecycle" => #["cvc5", "Veil", "LeanPi.LifecycleTheorems"]
+  | "LeanPiSpec.ConfigLock" | "LeanPiSpec.AuthLock" => #["cvc5", "Veil", "LeanPiSpec.LockModel"]
+  | _ => #["cvc5", "Veil"]
+
+private def veilSpecCacheKey (modName repoPath : String) : IO String := do
+  let mut parts : Array String := #["v1", modName, repoPath]
+  let files :=
+    ["lean-toolchain", "lake-manifest.json", "../lake-manifest.json",
+     ".lake/packages/subverso/ExtractModule.lean", "../" ++ repoPath] ++
+    veilSpecDepSources modName
+  for f in files do
+    let content ← IO.FS.readFile (System.FilePath.mk f)
+    parts := parts.push s!"{f}:{content.utf8ByteSize}:{fnv1a64Hex content}"
+  return String.intercalate "\n" parts.toList
+
+private def hlJsonPath (modName : String) : System.FilePath :=
+  let parts := modName.splitOn "."
+  let base := parts.foldl (init := (".lake" : System.FilePath) / "build" / "highlighted") (· / ·)
+  base.addExtension "json"
+
+private def readHighlightedModuleFile (path : System.FilePath) : IO (Array SubVerso.Module.ModuleItem) := do
+  let raw ← IO.FS.readFile path
+  let json ← match Json.parse raw with
+    | .ok v => pure v
+    | .error err => throw <| IO.userError s!"Invalid SubVerso JSON in {path}: {err}"
+  match SubVerso.Module.Module.fromJson? json with
+  | .ok val => pure val.items
+  | .error err => throw <| IO.userError s!"Could not deserialize SubVerso JSON in {path}: {err}"
+
+private def runElanInDocs (toolchain : String) (args : Array String) : IO Unit := do
+  let lakeVars :=
+    #["LAKE", "LAKE_HOME", "LAKE_PKG_URL_MAP",
+      "LEAN_SYSROOT", "LEAN_AR", "LEAN_PATH", "LEAN_SRC_PATH",
+      "LEAN", "ELAN", "ELAN_HOME", "LEAN_GITHASH",
+      "ELAN_TOOLCHAIN", "DYLD_LIBRARY_PATH", "LD_LIBRARY_PATH"]
+  let res ← IO.Process.output {
+    cmd := "elan"
+    args := #["run", "--install", toolchain] ++ args
+    cwd := "."
+    env := lakeVars.map (·, none)
+  }
+  unless res.exitCode == 0 do
+    throw <| IO.userError
+      s!"SubVerso extraction command failed (exit {res.exitCode}): elan run --install {toolchain} {" ".intercalate args.toList}\nstdout:\n{res.stdout}\nstderr:\n{res.stderr}"
+
+private def extractVeilSpecCached (modName repoPath : String) :
+    IO (Array SubVerso.Module.ModuleItem) := do
+  let hlFile := hlJsonPath modName
+  let keyFile := hlFile.withExtension "spec-key"
+  let key ← veilSpecCacheKey modName repoPath
+  let cacheValid : IO Bool := do
+    if (← hlFile.pathExists) && (← keyFile.pathExists) then
+      return (← IO.FS.readFile keyFile).trimAscii.toString == key
+    else
+      return false
+  if ← cacheValid then
+    return ← readHighlightedModuleFile hlFile
+  let toolchainPath : System.FilePath := "lean-toolchain"
+  let toolchain := (← IO.FS.readFile toolchainPath).trimAscii.toString
+  let lockHandle ← IO.FS.Handle.mk toolchainPath .read
+  lockHandle.lock (exclusive := true)
+  try
+    if ← cacheValid then
+      return ← readHighlightedModuleFile hlFile
+    runElanInDocs toolchain (#["lake", "build"] ++ veilSpecDepTargets modName)
+    let cvc5Ext := if System.Platform.isOSX then "dylib" else "so"
+    let cvc5Lib : System.FilePath :=
+      ".lake" / "packages" / "cvc5" / ".lake" / "build" / "lib" / s!"libcvc5_cvc5.{cvc5Ext}"
+    let mut leanArgs : Array String := #["lake", "env", "lean"]
+    if ← cvc5Lib.pathExists then
+      leanArgs := leanArgs.push s!"--load-dynlib={cvc5Lib}"
+    if let some parent := hlFile.parent then
+      IO.FS.createDirAll parent
+    let tmpFile := hlFile.withExtension "json.tmp"
+    leanArgs := leanArgs ++ #["--run", ".lake/packages/subverso/ExtractModule.lean", modName, tmpFile.toString]
+    runElanInDocs toolchain leanArgs
+    IO.FS.rename tmpFile hlFile
+    IO.FS.writeFile keyFile (key ++ "\n")
+  finally
+    lockHandle.unlock
+  readHighlightedModuleFile hlFile
+
+private def loadModuleItemsForRange (modName repoPath : String) :
+    DocElabM (Array SubVerso.Module.ModuleItem) := do
+  if !isVeilSpecModule modName then
+    return ← loadModuleContent (Syntax.mkStrLit ".") modName
+  let modId := modName.toName
+  if let some ms := (loadedModulesExt.getState (← getEnv))["."]?.getD {} |>.find? modId then
+    if let some cached := ms[([] : List String)]? then
+      return cached
+  let items ← match ← liftM (m := IO) (extractVeilSpecCached modName repoPath).toBaseIO with
+    | .ok xs => pure xs
+    | .error err => throwError "{err}"
+  modifyEnv fun env =>
+    loadedModulesExt.modifyState env fun st =>
+      st.alter "." fun ms =>
+        let ms := ms.getD {}
+        let forMod := ms.find? modId |>.getD {}
+        some (ms.insert modId (forMod.insert ([] : List String) items))
+  return items
+
+/-- Extract the SubVerso `Highlighted` slice matching exact lines `[startLine, endLine]`,
+retaining all token hover metadata and verifying that the flattened text matches `expected`. -/
+private def highlightedLineSlice (items : Array SubVerso.Module.ModuleItem)
+    (startLine endLine : Nat) (expected : String) (label : String) :
+    Except String Highlighted := do
+  let mut selected : Array Highlighted := #[]
+  let mut prevEndLine : Nat := 1
+  for item in items do
+    match item.range with
+    | none =>
+      if startLine == 1 then
+        selected := selected.push item.code
+    | some (_, stopPos) =>
+      if stopPos.line >= startLine && prevEndLine <= endLine then
+        selected := selected.push item.code
+      prevEndLine := stopPos.line
+  if selected.isEmpty then
+    throw s!"{label}: no SubVerso items cover lines {startLine}-{endLine}"
+  let combined := Highlighted.seq selected
+  let combinedStr := combined.toString
+  match combinedStr.splitOn expected with
+  | [pre, _] =>
+    let startChar := pre.length
+    let hl := window combined startChar (startChar + expected.length)
+    unless hl.toString == expected do
+      throw s!"{label}: windowed SubVerso text does not match source slice"
+    pure hl
+  | pre :: _ :: _ :: _ =>
+    let startChar := pre.length
+    let hl := window combined startChar (startChar + expected.length)
+    unless hl.toString == expected do
+      throw s!"{label}: windowed SubVerso text does not match source slice"
+    pure hl
+  | _ =>
+    throw s!"{label}: source slice for lines {startLine}-{endLine} not found in SubVerso output"
+
+structure SliceCardData where
   name : String
   repoPath : String
   startLine : Nat
   endLine : Nat
   hash : String
-  code : String
 deriving Repr, Inhabited, ToJson, FromJson, Quote
 
-block_extension Block.verbatimCard (data : VerbatimCardData) where
+block_extension Block.sliceCard (data : SliceCardData) where
   data := toJson data
   traverse _ _ _ := pure none
   extraCss := [declarationCardCss]
   toTeX := none
-  toHtml := some <| fun _ _ _ json _ => do
-    match fromJson? (α := VerbatimCardData) json with
+  toHtml := some <| fun _ goB _ json blocks => do
+    match fromJson? (α := SliceCardData) json with
     | .error err =>
-      Verso.reportError s!"Malformed verbatimCard data: {err}"
+      Verso.reportError s!"Malformed sliceCard data: {err}"
       pure .empty
     | .ok d =>
-      let liveCode ← readVerifiedSlice d.repoPath d.startLine d.endLine d.hash
-      unless liveCode == d.code do
-        throw <| IO.userError
-          s!"sourcePair ({d.repoPath}:{d.startLine}-{d.endLine}): repository file changed after elaboration"
+      let _ ← readVerifiedSlice d.repoPath d.startLine d.endLine d.hash
       let provenance := provenanceForSource ("/" ++ d.repoPath)
       let rev ← sourceRevision
       let sourceUrl :=
         (repositorySourceUrl ++ d.repoPath).replace revisionPlaceholder rev ++
           s!"#L{d.startLine}-L{d.endLine}"
+      let code ← blocks.mapM goB
       pure <| tag "details" #[("class", "bp_declaration_card"), ("open", ""), ("data-provenance", provenance)]
         (.seq #[
           tag "summary" #[("title", s!"{d.repoPath}:{d.startLine}-{d.endLine}")] (.seq #[
             tag "span" #[("class", "bp_declaration_card_pill")] (.text true provenance),
             tag "code" #[("class", "bp_declaration_card_name")] (.text true d.name),
             tag "span" #[("class", "bp_declaration_card_hint")]
-              (.text true s!"source · lines {d.startLine}-{d.endLine}")
+              (.text true s!"lines {d.startLine}-{d.endLine} · hover names for types")
           ]),
-          tag "div" #[("class", "bp_declaration_card_body")] (highlightVerbatim d.code),
+          tag "div" #[("class", "bp_declaration_card_body")] (.seq code),
           tag "a" #[("class", "bp_source_link"), ("href", sourceUrl)]
             (.text true "Source file")
         ])
 
-structure SourcePairConfig where
+structure RangePairConfig where
   name : String
   path : String
   startLine : Nat
@@ -740,42 +782,49 @@ structure SourcePairConfig where
 deriving Inhabited
 
 instance {m : Type → Type} [Monad m] [MonadError m] [MonadLiftT CoreM m] :
-    Verso.ArgParse.FromArgs SourcePairConfig m where
-  fromArgs := SourcePairConfig.mk
+    Verso.ArgParse.FromArgs RangePairConfig m where
+  fromArgs := RangePairConfig.mk
      <$> .positional `name .string
      <*> .named `path .string false
      <*> .named `startLine .nat false
      <*> .named `endLine .nat false
      <*> .named `hash .string false
 
-private def loadVerbatimCard (cfg : SourcePairConfig) : DocElabM (TSyntax `term) := do
-  let code ← match ← liftM (m := IO) (readVerifiedSlice cfg.path cfg.startLine cfg.endLine cfg.hash).toBaseIO with
-    | .ok s => pure s
+private def loadHighlightedSliceCard (cfg : RangePairConfig) : DocElabM (TSyntax `term) := do
+  let (_, expected) ← match ← liftM (m := IO) (readVerifiedSlice cfg.path cfg.startLine cfg.endLine cfg.hash).toBaseIO with
+    | .ok res => pure res
     | .error err => throwError "{err}"
-  let d : VerbatimCardData := {
+  let modName ← match repoPathToModule cfg.path with
+    | .ok m => pure m
+    | .error err => throwError "{err}"
+  let items ← loadModuleItemsForRange modName cfg.path
+  let hl ← match highlightedLineSlice items cfg.startLine cfg.endLine expected s!"{cfg.name} ({cfg.path})" with
+    | .ok h => pure h
+    | .error err => throwError "{err}"
+  let source ← ``(ExternalCode.leanBlock (genre := Verso.Genre.Manual)
+    $(quote hl) $(quote ({} : CodeConfig)))
+  let d : SliceCardData := {
     name := cfg.name
     repoPath := cfg.path
     startLine := cfg.startLine
     endLine := cfg.endLine
     hash := cfg.hash
-    code
   }
-  ``(Verso.Doc.Block.other (Block.verbatimCard $(quote d)) #[])
+  ``(Verso.Doc.Block.other (Block.sliceCard $(quote d)) #[$source])
 
-/-- Pair prose with a verbatim source slice from an unimported file (such as a Veil spec),
-rendered in the exact same box style as `pair`. -/
+/-- Pair prose with a live, hover-enabled SubVerso slice of a repository Lean module
+(private declarations, `#guard` / `#guard_msgs` pins, or Veil models in `LeanPiSpec`). -/
 @[directive]
-def sourcePair : DirectiveExpanderOf SourcePairConfig
+def rangePair : DirectiveExpanderOf RangePairConfig
   | cfg, contents => do
-    let card ← loadVerbatimCard cfg
+    let card ← loadHighlightedSliceCard cfg
     let prose ← contents.mapM elabBlock
     ``(Verso.Doc.Block.other Block.mathCode #[ $card, $[$prose],* ])
 
-/-- Standalone verbatim source card (same `.bp_declaration_card` style), for extra excerpts
-such as a `#guard` check alongside a `pair`. -/
+/-- Standalone live SubVerso card for a line range in a repository Lean module. -/
 @[directive]
-def sourceCard : DirectiveExpanderOf SourcePairConfig
-  | cfg, _contents => loadVerbatimCard cfg
+def rangeCard : DirectiveExpanderOf RangePairConfig
+  | cfg, _contents => loadHighlightedSliceCard cfg
 
 /-! ## Run lifecycle state diagram -/
 

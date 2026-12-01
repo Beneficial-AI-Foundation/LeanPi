@@ -39,12 +39,15 @@ jobs:
           "$TMPDIR/elan-init" -y --default-toolchain "$TOOLCHAIN"
           echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
 
-      - name: Cache docs/.lake
+      - name: Cache Lake builds and extracted highlights
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: docs/.lake
-          key: ${{ runner.os }}-docs-lake-${{ hashFiles('docs/lake-manifest.json', 'docs/lean-toolchain') }}
+          path: |
+            .lake
+            docs/.lake
+          key: ${{ runner.os }}-docs-lake-${{ hashFiles('lean-toolchain', 'docs/lean-toolchain', 'lake-manifest.json', 'docs/lake-manifest.json') }}-${{ hashFiles('LeanPi/**/*.lean', 'LeanPiSpec/*.lean') }}
           restore-keys: |
+            ${{ runner.os }}-docs-lake-${{ hashFiles('lean-toolchain', 'docs/lean-toolchain', 'lake-manifest.json', 'docs/lake-manifest.json') }}-
             ${{ runner.os }}-docs-lake-
 
       - name: Build manual and slides

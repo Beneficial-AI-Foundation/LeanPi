@@ -20,27 +20,27 @@ The Veil introduction (`LeanPiSpec/Smoke.lean`) and the finite-state Veil model 
 
 # What Veil is and which parts LeanPi uses
 
-Veil (`verse-lab/veil`, pinned to `v4.35.0` at `00a1f980bd46bf3f039d355db141183d05797e9f`) is a Lean 4 framework for specifying, exploring, and proving properties of transition systems, especially distributed and concurrent protocols.
-The repository does not state why Veil was chosen over other model checkers or transition-system tools.
-It records three concrete capabilities that `LeanPiSpec/` and `LeanPiSpecSlow/` use:
+As Chapter 1 explains, LeanPi uses Veil (`verse-lab/veil`, pinned to `v4.35.0` at `00a1f980bd46bf3f039d355db141183d05797e9f`) so concurrent thread and lock models can call LeanPi's production step functions directly inside Lean (D1).
+On `main`, `LeanPiSpec/` and `LeanPiSpecSlow/` use three Veil features:
 
 1. *Finite explicit-state safety search (`#model_check interpreted`).*
    Veil explores all reachable states within fixed instance bounds, checks `safety` and `invariant` predicates, checks `termination` deadlock rules, and reports violations on reachability canaries and mutant variants.
-   LeanPi runs `#model_check` in `interpreted` mode instead of `compiled` mode so that ordinary non-`module` LeanPi kernels (`LeanPi.Lifecycle`, `LeanPi.Lock`) can be imported without bringing Veil into the `leanpi` binary, and because a compiled checker would link the package's C shims (`curl`, `libyaml`, D1).
-   Some finite model-checking files (`Lifecycle.lean`, `ConfigLock.lean`, and `ConfigLockTen.lean`) also set `set_option veil.deferVCGeneration true` because they do not run SMT verification conditions.
+   LeanPi runs `#model_check` in `interpreted` mode so ordinary non-`module` LeanPi kernels (`LeanPi.Lifecycle`, `LeanPi.Lock`) can be imported without bringing Veil into the `leanpi` binary, and because a compiled checker would link the package's C shims (`curl`, `libyaml`, D1).
+   `LeanPiSpec/Lifecycle.lean` and `LeanPiSpec/ConfigLock.lean` also set `set_option veil.deferVCGeneration true` because they do not run SMT verification conditions.
 2. *Finite temporal liveness checking (`#temporal_check`).*
-   Veil checks linear temporal logic properties with weak fairness (`𝒲ℱ`) over the finite product graph of system states and Büchi automaton states, used for eventual RPC prompt settlement (`L9`).
-3. *Unbounded-process inductive invariants (`#check_invariants` and `#gen_theorems`).*
-   With `set_option veil.smt.trust false` (enforced across all SMT-checked files by `scripts/CheckSmtTrust.lean`, D15 and D37), Veil sends per-action verification conditions to `cvc5` and reconstructs each solver answer as a Lean kernel proof.
-   Where automatic reconstruction does not discharge a goal (pointwise clock updates in `Tick`), `prove_veil_invariant_goal ... using wp by` supplies a hand-written Lean proof (D32).
-   LeanPi does not ship `#updr certify`: a three-action spike produced `ic3_safe`, yet relation-to-relation updates in the full lock models generate lambdas that the SMT translator rejects, so the shipped unbounded lock proofs compose per-action `#gen_theorems` lemmas directly into `reachable_invariants` (D31, Chapter 7).
+   Veil checks linear temporal logic properties with weak fairness (`𝒲ℱ`) over the finite product graph of system states and Büchi automaton states, used for eventual RPC prompt settlement (L9).
+3. *SMT-backed inductive invariants (`#check_invariants`).*
+   With `set_option veil.smt.trust false` (enforced by `scripts/CheckSmtTrust.lean`, D15), Veil sends per-action verification conditions to `cvc5` and replays each solver answer as a Lean kernel proof.
+   On `main`, `LeanPiSpec/Smoke.lean` exercises `#check_invariants` as a setup check; unbounded-process lock proofs using `#check_invariants` are in review in PRs #24 through #26.
 
 ## Reading a Veil module: the `Smoke` setup check
 
-`LeanPiSpec/Smoke.lean` is a 37-line two-action mutex that demonstrates Veil's DSL and runs both `#model_check interpreted` (on `Fin 2`) and `#check_invariants` (with `veil.smt.trust false` over an arbitrary `process` type: six invariant goals plus three nonthrowing goals) on every `lake build LeanPiSpec`.
+`LeanPiSpec/Smoke.lean` is a two-action mutex that demonstrates Veil's DSL and runs both `#model_check interpreted` (on `Fin 2`) and `#check_invariants` (with `veil.smt.trust false` over an arbitrary `process` type: six invariant goals plus three nonthrowing goals) on every `lake build LeanPiSpec`.
+
+In Veil's `safety` and `invariant` clauses, unbound uppercase names (`P`, `Q`) are implicitly universally quantified over the carrier type (`∀ P Q : process`), while action parameters (`p : process`) are bound explicitly in lowercase.
 
 ::::definition "veil_smoke" (parent := "lifecycle_veil")
-:::LeanPiDocs.sourcePair "veil module Smoke" (path := "LeanPiSpec/Smoke.lean") (startLine := 20) (endLine := 58) (hash := "8dcefe1de75fbab7")
+:::LeanPiDocs.rangePair "veil module Smoke" (path := "LeanPiSpec/Smoke.lean") (startLine := 20) (endLine := 58) (hash := "8dcefe1de75fbab7")
 A `veil module` declares uninterpreted carrier types (`type process`), mutable state (`individual locked`, `relation critical`), an initial state (`after_init`), guarded atomic transitions (`action enter`, `action leave`), target `safety` clauses (`mutex`), and strengthening `invariant` clauses (`locked_if_critical`).
 `#gen_state` and `#gen_spec` synthesize the relational transition system, `#model_check interpreted` searches all reachable states of the `Fin 2` instance, and `#check_invariants` proves inductiveness for any number of processes with `cvc5` answers replayed inside Lean's kernel.
 :::
@@ -56,16 +56,16 @@ The reader (`RPC`), active prompt worker (`WPC`), and latest `compact` task (`CP
 The shared mutex `holder` is one of `nobody`, `reader`, `worker`, or `basher`.
 
 ::::definition "veil_lifecycle_state" (parent := "lifecycle_veil") (uses := "lifecycle_state")
-:::LeanPiDocs.sourcePair "Lifecycle enums" (path := "LeanPiSpec/Lifecycle.lean") (startLine := 129) (endLine := 149) (hash := "19beaa5171f51b1c")
+:::LeanPiDocs.rangePair "Lifecycle enums" (path := "LeanPiSpec/Lifecycle.lean") (startLine := 129) (endLine := 149) (hash := "19beaa5171f51b1c")
 The Veil module `Lifecycle` declares enums for the single-command reader (`RPC`), the active prompt task (`WPC`), manual compaction tasks (`CPC`), provider outcomes (`final`, `tools`, `fails`, `throws`), mutex ownership (`owner`), and active task kind (`task`).
 :::
-:::LeanPiDocs.sourcePair "Lifecycle thread state" (path := "LeanPiSpec/Lifecycle.lean") (startLine := 178) (endLine := 192) (hash := "c939dec4fa0aa18e")
+:::LeanPiDocs.rangePair "Lifecycle thread state" (path := "LeanPiSpec/Lifecycle.lean") (startLine := 178) (endLine := 191) (hash := "94d7798ed5c56d80")
 State variables hold those program counters (`rpc`, `wpc`, `cpc`), the background shell counter `running`, displaced compaction tasks in `staleTasks`, and failed-prompt tails (`tail`).
 :::
 ::::
 
 ::::definition "veil_kernel_binding" (parent := "lifecycle_veil") (uses := "veil_lifecycle_state, lifecycle_step")
-:::LeanPiDocs.sourcePair "k, holder, flags" (path := "LeanPiSpec/Lifecycle.lean") (startLine := 172) (endLine := 177) (hash := "d2594daebe68a1ee")
+:::LeanPiDocs.rangePair "k, holder, flags" (path := "LeanPiSpec/Lifecycle.lean") (startLine := 172) (endLine := 176) (hash := "f2d0eee7af395350")
 The Veil state embeds the production `LifecycleState Nat Nat` directly as `k`, instantiating messages and bash records as `Nat` because `lifecycleStep` is polymorphic in `α` and `β` and never inspects their payloads.
 Alongside `k` and the mutex `holder`, the state tracks the three lock-free runtime flags (`rtCancelled`, `retrying`, `retryAborted`).
 :::
@@ -75,27 +75,27 @@ Every action that updates `k` after initialization calls `LeanPi.Lifecycle.lifec
 Each write to one of the three lock-free flags is its own action, exploring interleavings within the bounded instance.
 Inside `After` (`LeanPiSpec/Lifecycle.lean:619-632`), the cancellation poll and steering drain run in one action, leaving the in-turn window of D2 outside this model.
 
-:::LeanPiDocs.sourceCard "action After" (path := "LeanPiSpec/Lifecycle.lean") (startLine := 619) (endLine := 632) (hash := "1c4dfed939dc96f0")
+:::LeanPiDocs.rangeCard "action After" (path := "LeanPiSpec/Lifecycle.lean") (startLine := 619) (endLine := 632) (hash := "1c4dfed939dc96f0")
 :::
 
 Two further actions show how the Veil threads call `lifecycleStep` and record ghost observations.
 
 ::::definition "veil_action_start" (parent := "lifecycle_veil") (uses := "veil_kernel_binding")
-:::LeanPiDocs.sourcePair "action Start" (path := "LeanPiSpec/Lifecycle.lean") (startLine := 340) (endLine := 362) (hash := "0cf3eda561964d79")
+:::LeanPiDocs.rangePair "action Start" (path := "LeanPiSpec/Lifecycle.lean") (startLine := 340) (endLine := 362) (hash := "0cf3eda561964d79")
 In `Start`, the reader calls `lifecycleStep variant k .start` while holding the lifecycle mutex.
 If the effect is `.started`, it checks whether an earlier prompt is still unsettled (`orderBroken`) or a manual compaction is live (`overlapped`), starts the worker task at `WBegin`, and releases `holder`.
 :::
 ::::
 
 ::::definition "veil_action_settle" (parent := "lifecycle_veil") (uses := "veil_kernel_binding")
-:::LeanPiDocs.sourcePair "action Settle" (path := "LeanPiSpec/Lifecycle.lean") (startLine := 690) (endLine := 717) (hash := "8e53adc95df21c28")
+:::LeanPiDocs.rangePair "action Settle" (path := "LeanPiSpec/Lifecycle.lean") (startLine := 690) (endLine := 717) (hash := "8e53adc95df21c28")
 In `Settle`, the worker acquires `holder`, calls `lifecycleStep variant k (.settle false aborted .oneAtATime .oneAtATime)`, and branches on the returned effect: move to `WSettle2` if held bash records were flushed, call `EmitSettled` and return to `WOff` if settled, or move to `WCont` if continuing (setting `workAfterAbort` if the run was aborted).
 :::
 ::::
 
 # Race checks and how the model caught R7 and R8
 
-`LeanPiSpec/Lifecycle.lean:846-988` checks the six modelled RPC races: five pre-fix `Variant` switches (expected to fail) paired with `Variant.real` (expected to pass), plus `R3` where `Variant.real` fails and the alternative `failReportsQueued := true` passes:
+`LeanPiSpec/Lifecycle.lean:846-988` checks the six modelled RPC races: five pre-fix `Variant` switches (expected to fail) paired with `Variant.real` (expected to pass), plus R3 where `Variant.real` fails and the alternative `failReportsQueued := true` passes:
 
 - *R1 (`abortContinues := true` fails `abort_stops_run`; `Variant.real` passes in 7,354 states).*
   Recording kernel abort before setting `Runtime.cancelled` under the mutex stops settlement from claiming a queued follow-up.
@@ -119,7 +119,7 @@ Each safety property in `LeanPiSpec/Lifecycle.lean` asserts that a ghost violati
 The predicate `termination [quiet]` tells Veil that a state with no enabled outgoing action is allowed only when every thread is idle, no mutex is held, and no stale compaction or pending failure tail remains.
 
 ::::theorem "veil_properties_l9" (parent := "lifecycle_veil") (uses := "veil_action_start, veil_action_settle, thm_exclusion, thm_abort, thm_settled_once")
-:::LeanPiDocs.sourcePair "safety, settles, quiet" (path := "LeanPiSpec/Lifecycle.lean") (startLine := 808) (endLine := 839) (hash := "fc8771e0d7c1ea8c")
+:::LeanPiDocs.rangePair "safety, settles, quiet" (path := "LeanPiSpec/Lifecycle.lean") (startLine := 808) (endLine := 839) (hash := "fc8771e0d7c1ea8c")
 Under weak fairness (`𝒲ℱ`) on the 35 internal progress actions (every action except the 7 reader command arrivals), the temporal property `settles` (row L9) states that whenever `unsettled > 0` holds, `unsettled = 0` eventually holds:
 $$`\square\,(\textsf{unsettled} > 0 \;\to\; \lozenge\,(\textsf{unsettled} = 0)).`
 Together with the seven `safety` flags and the deadlock predicate `quiet`, these properties are checked by `#model_check` and `#temporal_check` on finite bounded instances of `Variant.real`.
@@ -127,7 +127,7 @@ Together with the seven `safety` flags and the deadlock predicate `quiet`, these
 ::::
 
 ::::theorem "veil_instance_runs" (parent := "lifecycle_veil") (uses := "veil_properties_l9")
-:::LeanPiDocs.sourcePair "#temporal_check & #model_check" (path := "LeanPiSpec/Lifecycle.lean") (startLine := 1085) (endLine := 1130) (hash := "25aa287d46fd6cc7")
+:::LeanPiDocs.rangePair "#temporal_check & #model_check" (path := "LeanPiSpec/Lifecycle.lean") (startLine := 1085) (endLine := 1130) (hash := "25aa287d46fd6cc7")
 Under the instance bounds pinned in `LeanPiSpec/Lifecycle.lean` with `variant := Variant.real`:
 
 - *Combined safety run (10,461,506 states).* With `maxPrompts := 2`, `maxQueued := 1`, `maxTurns := 1`, `maxBash := 1`, `maxCompacts := 1`, and `abort`, `clear_queue`, provider throw, and one retry enabled, six safety invariants hold with no violation: `settlement_order`, `abort_stops_run`, `bash_flushed`, `no_empty_turn`, `exclusion`, and `retry_cancelled`. (`checkQueued` is `false` because `continuations` fails on production.)

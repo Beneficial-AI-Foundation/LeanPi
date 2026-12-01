@@ -15,17 +15,17 @@ open LeanPiDocs
 
 Before multiple threads or competing processes enter, LeanPi enforces four single-call boundaries with pure Lean functions, private-constructor witnesses, and build-time theorems: tool-call authorization, untrusted repository isolation, package source parsing, and byte-exact `auth.json` edits.
 
-# Tool-call permits (P2)
+# Tool-call permits
 
-When a language model reply asks to run a tool, LeanPi checks five conditions before calling the tool body: the reply did not hit the output token limit (which could cut off JSON arguments), the run was not aborted before guards ran, the tool matches an active registered name with no namespace, every extension guard returned `none` without throwing, and (when all prior checks pass) the run was not aborted while the guards ran.
+When a language model reply asks to run a tool, LeanPi checks five conditions before calling the tool body: the reply did not hit the output token limit (which could cut off JSON arguments), the run was not aborted before guards ran, the tool matches an active registered name with no namespace, every extension guard returned `none` without throwing, and the run was not aborted while the guards ran.
 
-`LeanPi/Guard.lean` encodes that gate with an unforgeable `Permit` indexed by the specific `ToolCall`.
-Every built-in tool runner in `LeanPi/Tools.lean` and every extension tool `invoke` function requires a `Permit call` argument, and `LeanPi.Audit.run` checks that only `Guard.authorizeCall` can construct one.
+`LeanPi/Guard.lean` puts that gate behind a private-constructor witness `Permit` indexed by the specific `ToolCall`.
+Every built-in tool runner in `LeanPi/Tools.lean` and every extension tool `invoke` function requires a `Permit call` argument, and `LeanPi.Audit.run` checks that only `Guard.authorizeCall` constructs one.
 
 ::::definition "guard_permit" (lean := "LeanPi.Guard.Permit")
 :::LeanPiDocs.pair LeanPi.Guard.Permit -docstrings -comments
 For any `call : ToolCall`, `Permit call` is a zero-field structure whose constructor `mk` is `private`.
-Passing a `Permit call` proves that `authorizeCall` accepted that exact call, without carrying runtime data.
+`Permit` carries no proof fields: its guarantee comes from `private mk` and `LeanPi.Audit.run`, which ensure that any tool runner holding a `Permit call` received it from `authorizeCall`.
 :::
 ::::
 
@@ -37,14 +37,15 @@ Passing a `Permit call` proves that `authorizeCall` accepted that exact call, wi
 
 ::::definition "guard_first_denial" (lean := "LeanPi.Guard.firstDenial")
 :::LeanPiDocs.pair LeanPi.Guard.firstDenial -docstrings -comments
-`firstDenial` evaluates a list of monadic guard actions from left to right and returns the first `some reason` result, skipping all later guards.
-If every guard returns `none`, it returns `none`.
+`firstDenial` takes a list of monadic guard actions (in any monad `m`, such as `IO` at run time or `Id` in pure proofs) and evaluates them from left to right.
+On the first `some reason`, it returns that reason immediately without running later actions; if every guard returns `none`, it returns `none`.
 :::
 ::::
 
 ::::theorem "thm_first_denial_none" (lean := "LeanPi.Guard.firstDenial_none") (uses := "guard_first_denial")
 :::LeanPiDocs.pair LeanPi.Guard.firstDenial_none (part := "signature") -docstrings -comments
-For any list `os : List (Option String)` of already-obtained guard outcomes lifted into `Id`, `firstDenial` returns `none` if and only if every element of `os` is `none`.
+In Lean, `Id` is the identity monad (pure computation with no side effects), and `os.map pure` wraps a plain list `os : List (Option String)` of already-computed guard results as `Id` actions.
+On that pure instantiation, `firstDenial (m := Id) (os.map pure)` returns `none` if and only if every element of `os` is `none`.
 :::
 ::::
 
@@ -72,24 +73,23 @@ Exhaustive case analysis on the four booleans and `Option` (`cases t <;> cases a
 
 ::::definition "guard_authorize_call" (lean := "LeanPi.Guard.authorizeCall") (uses := "guard_permit, guard_first_denial, guard_check_gate")
 :::LeanPiDocs.pair LeanPi.Guard.authorizeCall -docstrings -comments
-`authorizeCall` is the sole function allowed to call `Permit.mk`.
+`authorizeCall` is the only function allowed to call `Permit.mk`.
 It skips the guards when the call is truncated, aborted, or unknown, and catches any exception thrown by an extension guard as `some "Extension <name> tool_call failed: <error>"`.
-If no guard denies the call, it re-reads the abort flag after the guards.
-It then maps `checkGate`'s `.ok ()` to `Permit.mk`.
+If no guard denies the call, it reads the abort flag again after the guards and maps `checkGate`'s `.ok ()` to `Permit.mk`.
 :::
 ::::
 
 `LeanPi/Verified.lean` pins `firstDenial_none` to `[propext, Quot.sound]`, `checkGate_ok` to `[propext]`, and `checkGate` itself to `[]`.
 In `Agent.execute`, a rejected call returns an error tool result, and a `.blocked` rejection skips `afterToolCall` hooks.
-Two boundaries sit outside these theorems: `authorizeCall` feeding real abort reads and guard results is checked by review and `tests/AgentTests.lean`, and RPC's direct user `bash` command (`LeanPi/Rpc.lean:287-304`) calls `Tools.executeBash` without a `Permit` because the user invokes it directly, not the model.
+Three boundaries sit outside these theorems: `firstDenial_none` covers only the pure `Id` instantiation (not `IO` short-circuiting), `authorizeCall` feeding real abort reads and guard results is checked by review and `tests/AgentTests.lean`, and RPC's direct user `bash` command (`LeanPi/Rpc.lean:287-304`) calls `Tools.executeBash` without a `Permit` because the user runs it directly.
 
-# Untrusted project isolation (P1)
+# Untrusted project isolation
 
-A cloned repository can contain a `.pi/settings.json` file specifying `shellPath`, `shellCommandPrefix`, `packages`, or `defaultTools`, as well as project skills, prompts, and themes.
+A cloned repository can contain a `.pi/settings.json` file that sets `shellPath`, `shellCommandPrefix`, `packages`, or `defaultTools`, along with project skills, prompts, and themes.
 Running LeanPi inside an untrusted checkout must not apply those project overrides.
 
-`LeanPi/Settings.lean` puts a repository root and its parsed `.pi/settings.json` object behind a private-constructor witness `ProjectAccess`.
-`Settings.load` hands `project.map (·.settings)` to `resolve`, and `LeanPi/Resources.lean` reads project resource roots only through `Option ProjectAccess`.
+`LeanPi/Settings.lean` places a repository root and its parsed `.pi/settings.json` object behind a private-constructor witness `ProjectAccess`.
+`Settings.load` passes `project.map (·.settings)` to `resolve`, and `LeanPi/Resources.lean` reads project resource roots only through `Option ProjectAccess`.
 
 ::::definition "settings_project_access" (lean := "LeanPi.Settings.ProjectAccess")
 :::LeanPiDocs.pair LeanPi.Settings.ProjectAccess -docstrings -comments
@@ -107,35 +107,29 @@ Given a trust decision `trusted`, a directory `root`, and the parse result `raw 
 ::::theorem "thm_project_inputs_untrusted" (lean := "LeanPi.Settings.projectInputs_untrusted") (uses := "settings_project_inputs")
 :::LeanPiDocs.pair LeanPi.Settings.projectInputs_untrusted (part := "signature") -docstrings -comments
 For every `root : FilePath` and every `raw : Except ε Json` (including a parse error), `projectInputs false root raw = .ok none`.
+This follows directly by definitional equality (`rfl`) on the `false` branch.
 :::
 ::::
 
-::::proof "thm_project_inputs_untrusted"
-Direct definitional equality (`rfl`) from the `false` branch of `projectInputs`.
-::::
-
 ::::definition "settings_mint_access" (uses := "settings_project_access, settings_project_inputs")
-:::LeanPiDocs.sourcePair "LeanPi.Settings.mintAccess" (path := "LeanPi/Settings.lean") (startLine := 213) (endLine := 216) (hash := "ae5d7bfbc2a7c754")
+:::LeanPiDocs.rangePair "LeanPi.Settings.mintAccess" (path := "LeanPi/Settings.lean") (startLine := 213) (endLine := 216) (hash := "ae5d7bfbc2a7c754")
 Private `mintAccess` maps the `Option (FilePath × Json)` produced by `projectInputs` through `ProjectAccess.mk`.
-Because `mintAccess` is private and pinned in `LeanPi.Audit.witnesses`, no other module can forge a `ProjectAccess`.
+Because `mintAccess` is private and pinned in `LeanPi.Audit.witnesses`, no other module can construct a `ProjectAccess`.
 :::
 ::::
 
 ::::theorem "thm_mint_access_untrusted" (lean := "LeanPi.Settings.mintAccess_untrusted") (uses := "settings_mint_access")
 :::LeanPiDocs.pair LeanPi.Settings.mintAccess_untrusted (part := "signature") -docstrings -comments
 For every `root : FilePath` and every `raw : Except ε Json`, `mintAccess false root raw = .ok none`.
+This also follows directly by `rfl`, unfolding `mintAccess` and `projectInputs`.
 :::
-::::
-
-::::proof "thm_mint_access_untrusted"
-Direct definitional equality (`rfl`), unfolding `mintAccess` and `projectInputs`.
 ::::
 
 Both theorems are pinned to `[propext, Classical.choice, Quot.sound]` in `LeanPi/Verified.lean`, alongside negative checks that `ProjectAccess` cannot be constructed outside `LeanPi/Settings.lean`.
 Four paths sit outside `ProjectAccess`: `Settings.load` still reads `sessionDir` from `.pi/settings.json` regardless of trust to match Pi (`LeanPi/Settings.lean:294-296`), `readConfig` still acquires the config lock when reading an existing `.pi/settings.json`, `Prompt.context` reads `AGENTS.md` and `CLAUDE.md`, and Powerline runs `git` status.
-Computing the `trusted` boolean from `trust.json` (`storedTrust`) is `IO` outside P1.
+Computing the `trusted` boolean from `trust.json` (`storedTrust`) is `IO` outside these theorems.
 
-# Package source parsing (P4)
+# Package source parsing
 
 `leanpi install` and `settings.json` accept package strings for `npm`, `git`, or local paths.
 Because LeanPi passes parsed `git` and `npm` fields to subprocesses and joins `git` path segments under its managed package directory, a malformed source string could traverse out of the managed directory (`..`, `%2e`, `/`, `\`) or inject a leading-dash option (`-oProxyCommand=...`, `-main`) into `ssh`, `git`, or `npm`.
@@ -170,13 +164,13 @@ The `.npm` branch follows directly from the guard rejecting empty or `-`-prefixe
 The theorem covers parsed text for `.git` and `.npm` results only.
 Outside `parse_safe`, `Packages.localPath` resolves `.local` installs, while `Packages.managedPath` and `Packages.gitTarget` handle managed git checkouts and on-disk symlinks.
 
-# Byte-exact `auth.json` splices (P3)
+# Byte-exact `auth.json` splices
 
 `~/.pi/agent/auth.json` stores credentials for multiple providers shared with Node.js Pi.
 Re-parsing the whole file into `Lean.Json` and re-serializing it on an OAuth refresh would rewrite sibling entries, and Lean's JSON parser equates values that JavaScript distinguishes (for example `-0` versus `0`, or a lone UTF-16 surrogate versus `U+FFFD`).
 
-`LeanPi/Auth.lean` therefore edits `auth.json` by splicing only the target provider's entry and checking the resulting text with a proof-carrying runtime checker `checkSplice`.
-`Auth.writeEntries` installs a replacement file only when it holds a `CheckedSplice` witness, so no correctness theorem is needed for the edit generator itself.
+`LeanPi/Auth.lean` edits `auth.json` by splicing only the target provider's entry and checking the resulting text with a proof-carrying runtime checker `checkSplice`.
+`Auth.writeEntries` installs a replacement file only when it holds a `CheckedSplice` witness, so the edit generator itself needs no correctness theorem.
 
 ::::definition "auth_outside_target" (lean := "LeanPi.Auth.outsideTarget")
 :::LeanPiDocs.pair LeanPi.Auth.outsideTarget -docstrings -comments
@@ -185,10 +179,13 @@ It returns `true` only when every byte outside `provider`'s `targetZone` (the en
 :::
 ::::
 
+Two helper functions bridge raw JSON text and sibling checks: `rawMembers text` scans a single JSON object into `Option (List (String × String × String))` holding `(decodedKey, rawKey, rawValue)` triples, and `rawLookup members key` finds the first triple with `decodedKey == key` and returns `Option (String × String)` containing just its `(rawKey, rawValue)` pair.
+Therefore `(rawLookup b provider).map (·.2)` extracts the raw value string for `provider`.
+
 ::::theorem "thm_siblings_of_check" (lean := "LeanPi.Auth.siblings_of_check")
 :::LeanPiDocs.pair LeanPi.Auth.siblings_of_check (part := "signature") -docstrings -comments
-Let `a` and `b` be the scanned raw `(decodedKey, rawKey, rawValue)` member lists of the locked and proposed texts.
-If every key appearing in `a` or `b` other than `provider` has equal `rawLookup` slices in `b` and `a`, then for every key `q ≠ provider` (including keys absent from both lists), `rawLookup b q = rawLookup a q`.
+Let `a` and `b` be the scanned `(decodedKey, rawKey, rawValue)` lists of the locked and proposed texts.
+If every key appearing in `a` or `b` other than `provider` has equal `rawLookup` pairs in `b` and `a`, then for every key `q ≠ provider` (including keys absent from both lists), `rawLookup b q = rawLookup a q`.
 :::
 ::::
 
@@ -199,7 +196,7 @@ If it does, the boolean `List.all` check gives `rawLookup b q = rawLookup a q`; 
 
 ::::definition "auth_checked_splice" (lean := "LeanPi.Auth.CheckedSplice") (uses := "auth_outside_target")
 :::LeanPiDocs.pair LeanPi.Auth.CheckedSplice -docstrings -comments
-`CheckedSplice locked provider value` is a private-constructor witness carrying the candidate `text` together with five proofs: `provider` is ASCII (preventing surrogate decoding collisions), both `text` and `locked` pass `parseDoc` as single duplicate-free JSON objects, every key `q ≠ provider` keeps its exact raw key and raw value text while `provider` holds `value.map Json.compress`, and `outsideTarget locked provider text = true`.
+`CheckedSplice locked provider value` is a private-constructor witness carrying the candidate `text` together with five proofs: `provider` is ASCII (preventing surrogate decoding collisions), `(parseDoc text).isOk = true` and `(parseDoc locked).isOk = true` (where `parseDoc` in `LeanPi/Auth.lean` parses one JSON object and rejects duplicate keys and trailing tokens, tested by `#guard`), every key `q ≠ provider` keeps its exact `(rawKey, rawValue)` pair while `provider`'s raw value equals `value.map Json.compress`, and `outsideTarget locked provider text = true`.
 :::
 ::::
 
