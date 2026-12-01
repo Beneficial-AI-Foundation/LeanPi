@@ -115,6 +115,17 @@ LEDGER_ROWS="$STAGE_A_ROWS $STAGE_B_ROWS $STAGE_C_ROWS $STAGE_D_ROWS"
 # and the theorems are checked by `lake build LeanPiSpec`, not here: fv-check builds only
 # `LeanPi` and parses, as `tests/run.sh` runs it (D42).
 STAGE_D_PINS='
+K10 canary LeanPiSpec/AuthLockRefines.lean 2026033940 1293
+K10 canary LeanPiSpec/AuthLockRefines.lean 3008655470 291
+K10 canary LeanPiSpec/AuthLockRefines.lean 89871487 1107
+K10 mutant LeanPiSpec/AuthLockRefines.lean 443048303 1202
+K10 verdict LeanPiSpec/AuthLockRefines.lean 1727273888 187
+K11 canary LeanPiSpec/AuthLockKernel.lean 815658693 771
+K11 failing LeanPiSpec/AuthLockKernel.lean 3203984880 129
+K11 failing LeanPiSpec/AuthLockKernel.lean 467502658 3465
+K11 failing LeanPiSpec/AuthLockKernel.lean 56901436 136
+K11 mutant LeanPiSpec/AuthLockKernel.lean 1181470178 920
+K11 passing LeanPiSpec/AuthLockKernel.lean 2338495624 199
 K8 canary LeanPi/LockTraces.lean 1393701917 708
 K8 mutant LeanPi/LockTraces.lean 1926910415 382
 K8 verdict LeanPi/Verified.lean 2300620621 175
