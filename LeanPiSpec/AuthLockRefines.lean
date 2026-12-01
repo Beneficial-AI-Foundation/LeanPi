@@ -5,7 +5,7 @@ import LeanPiSpec.AuthLockKernel
 
 Row K10 of `FV-LEDGER.md`. `LeanPiSpec/AuthLockKernel.lean` holds the system, in which each LeanPi
 process takes every lock decision from its own `LockClient`. With LeanPi's production client
-(`LockVariant.real`), no Pi refresher and `MaxPause ≤ 8`, each step of that system is one step of
+(`LockVariant.real`), no Pi refresher and `MaxPause + MaxGap ≤ 8`, each step of that system is one step of
 the abstract model `AuthLockAll` (`LeanPiSpec/AuthLockAll.lean`) on the state without the clients
 and the ghost lock generations:
 
@@ -13,7 +13,9 @@ and the ghost lock generations:
   off `stepView` (`e_*`); the coupling `Coupled` gives each client's phase and commit flag.
 - `refines`: every reachable state of the system abstracts to a reachable state of the model.
 - `safe` and `safe_production` (K10): the model's properties hold on every reachable state.
-- The replays at the end: the canary, and a client that never touches its lock (`noTouch`).
+- The replays at the end: the canaries (two refreshers, a Pi writer's cached probe, and a stat
+  window of 11 ticks, which breaks LeanPi's ownership), and a client that never touches its lock
+  (`noTouch`).
 -/
 
 namespace AuthLockKernel
@@ -32,6 +34,7 @@ variable {P : Type} [DecidableEq P]
 @[simp] theorem pc_Idle : (AuthLockAll.PC_EnumClass.Idle : PCT) = PC_IndT.Idle := rfl
 @[simp] theorem pc_Want : (AuthLockAll.PC_EnumClass.Want : PCT) = PC_IndT.Want := rfl
 @[simp] theorem pc_Stat1 : (AuthLockAll.PC_EnumClass.Stat1 : PCT) = PC_IndT.Stat1 := rfl
+@[simp] theorem pc_Clock1 : (AuthLockAll.PC_EnumClass.Clock1 : PCT) = PC_IndT.Clock1 := rfl
 @[simp] theorem pc_Stat2 : (AuthLockAll.PC_EnumClass.Stat2 : PCT) = PC_IndT.Stat2 := rfl
 @[simp] theorem pc_RmStale : (AuthLockAll.PC_EnumClass.RmStale : PCT) = PC_IndT.RmStale := rfl
 @[simp] theorem pc_Mkdir0 : (AuthLockAll.PC_EnumClass.Mkdir0 : PCT) = PC_IndT.Mkdir0 := rfl
@@ -80,13 +83,14 @@ variable {P : Type} [DecidableEq P]
 
 /-- The model's theory for a run. -/
 def thOf (pr : Params P) : AuthLockAll.Theory P RoleT PCT TPCT BreachT :=
-  { role := pr.role, MaxPause := pr.MaxPause }
+  { role := pr.role, MaxPause := pr.MaxPause, MaxGap := pr.MaxGap }
 
 /-- The model's state: the system's state without the lock clients and the ghost lock generations. -/
 def abs (c : CState P) : AuthLockAll.State (AuthLockAll.FieldAbstractType P RoleT PCT TPCT BreachT) :=
   { now := c.now, pc := c.pc, tpc := c.tpc, lockOn := c.lockOn, mtimeAt := c.mtimeAt,
     lockProbe := c.lockProbe, owns := c.owns, holder := c.holder, recMatch := c.recMatch,
     recTickAt := c.recTickAt, obs := c.obs, obsSame := c.obsSame, obsStale := c.obsStale,
+    seenOn := c.seenOn, seenAt := c.seenAt, gap := c.gap, cached := c.cached,
     comp := c.comp, lost := c.lost, lostAt := c.lostAt, late := c.late, sampleAt := c.sampleAt,
     httpAt := c.httpAt, updAt := c.updAt, pollAt := c.pollAt, stA := c.stA, stB := c.stB,
     snapA := c.snapA, snapB := c.snapB, spent := c.spent, bad := c.bad, committed := c.committed }
@@ -551,8 +555,10 @@ theorem sim_tick (pr : Params P) (hall : ∀ p, p ∈ pr.procs) (c c' : CState P
     (simp only [Tr, AuthLockAll.relationalTransitionSystem, AuthLockAll.Next, AuthLockAll.NextAct, AuthLockAll.Tick.ext.derived_eq, AuthLockAll.Tick.ext.tr, substateSimp, dsimpFieldRepresentationGet, dsimpFieldRepresentationSet, fieldRepresentationSetSimpPost, getFrom, setIn, id])
     simp only [abs, thOf, AuthLockAll.holding, AuthLockAll.overdue, AuthLockAll.instant,
       AuthLockAll.isLean, readFrom, getFrom, id, dsimpFieldRepresentationGet, pc_Idle, pc_Want,
-      pc_Stat1, pc_Stat2, pc_RmStale, pc_Mkdir0, pc_Http, tpc_TUtimes, tpc_TWait, role_RLean, ge_iff_le]
-    refine ⟨fun q => by simpa [holding, overdue, instant] using hg q (hall q), ?_⟩
+      pc_Stat1, pc_Clock1, pc_Stat2, pc_RmStale, pc_Mkdir0, pc_Http, tpc_TUtimes, tpc_TWait, role_RLean,
+      ge_iff_le]
+    refine ⟨fun q => by simpa [holding, overdue, instant] using hg.1 q (hall q),
+      fun q hq => hg.2 q (hall q) hq, ?_⟩
     simp only [holding, overdue, instant]
     congr 1
   · intro h; cases h
@@ -580,7 +586,7 @@ theorem sim_mkdir (pr : Params P) (hv : pr.variant = .real) (c c' : CState P) (p
         simp [abs, thOf, AuthLockAll.isLean, hl, hon, hm, upd, createLock, newMtime]
   · intro h; cases h
 
-theorem sim_stat1 (pr : Params P) (c c' : CState P) (p : P) (hc : Coupled pr c)
+theorem sim_stat1 (pr : Params P) (c c' : CState P) (p : P)
     (h : step pr c (.stat1 p) = some c') : Tr pr (abs c) (.Stat1 p) (abs c') := by
   revert h; simp only [step]
   split
@@ -588,18 +594,30 @@ theorem sim_stat1 (pr : Params P) (c c' : CState P) (p : P) (hc : Coupled pr c)
     intro h
     (simp only [Tr, AuthLockAll.relationalTransitionSystem, AuthLockAll.Next, AuthLockAll.NextAct, AuthLockAll.Stat1.ext.derived_eq, AuthLockAll.Stat1.ext.tr, substateSimp, dsimpFieldRepresentationGet, dsimpFieldRepresentationSet, fieldRepresentationSetSimpPost, getFrom, setIn, id])
     refine ⟨by simpa [abs] using hg, ?_⟩
+    by_cases hon : c.lockOn = true <;> simp only [hon, ↓reduceIte, reduceCtorEq, Bool.not_true, Bool.not_false, Bool.false_eq_true, Bool.true_and, Bool.false_and, Bool.and_true, Bool.and_false, true_and, false_and, and_true, and_false, not_true, not_false_eq_true, true_or, false_or, or_true, or_false] at h <;> cases h <;>
+      simp [abs, hon, upd]
+  · intro h; cases h
+
+theorem sim_clock1 (pr : Params P) (c c' : CState P) (p : P) (hc : Coupled pr c)
+    (h : step pr c (.clock1 p) = some c') : Tr pr (abs c) (.Clock1 p) (abs c') := by
+  revert h; simp only [step]
+  split
+  · rename_i hg
+    intro h
+    (simp only [Tr, AuthLockAll.relationalTransitionSystem, AuthLockAll.Next, AuthLockAll.NextAct, AuthLockAll.Clock1.ext.derived_eq, AuthLockAll.Clock1.ext.tr, substateSimp, dsimpFieldRepresentationGet, dsimpFieldRepresentationSet, fieldRepresentationSetSimpPost, getFrom, setIn, id])
+    refine ⟨by simpa [abs] using hg, ?_⟩
     by_cases hl : pr.role p = .RLean
     · have hk : (c.lk p).phase = .stat := by simpa [hg, Match] using hc p hl
       simp only [hl, ite_true, e_stat pr _ hk, age_stale] at h
-      by_cases hon : c.lockOn = true <;> by_cases ha : c.now > c.mtimeAt + 30 <;>
+      by_cases hon : c.seenOn p = true <;> by_cases ha : c.now > c.seenAt p + 30 <;>
         simp only [hon, ha, ↓reduceIte, reduceCtorEq, Bool.not_true, Bool.not_false, Bool.false_eq_true, Bool.true_and, Bool.false_and, Bool.and_true, Bool.and_false, true_and, false_and, and_true, and_false, not_true, not_false_eq_true, true_or, false_or, or_true, or_false] at h <;> cases h <;>
         simp [abs, thOf, AuthLockAll.isLean, AuthLockAll.isSync, hl, hon, ha, upd]
     · simp only [hl, ite_false] at h
       by_cases hs : pr.role p = .RSync
-      · by_cases hon : c.lockOn = true <;> by_cases ha : c.mtimeAt + 10 < c.now <;>
+      · by_cases hon : c.seenOn p = true <;> by_cases ha : c.seenAt p + 10 < c.now <;>
           simp only [hon, ha, hs, gt_iff_lt, decide_true, decide_false, ↓reduceIte, reduceCtorEq, Bool.not_true, Bool.not_false, Bool.false_eq_true, Bool.true_and, Bool.false_and, Bool.and_true, Bool.and_false, true_and, false_and, and_true, and_false, not_true, not_false_eq_true, true_or, false_or, or_true, or_false] at h <;> cases h <;>
           simp [abs, thOf, AuthLockAll.isLean, AuthLockAll.isSync, hl, hon, ha, hs, upd]
-      · by_cases hon : c.lockOn = true <;> by_cases ha : c.mtimeAt + 30 < c.now <;>
+      · by_cases hon : c.seenOn p = true <;> by_cases ha : c.seenAt p + 30 < c.now <;>
           simp only [hon, ha, hs, gt_iff_lt, decide_true, decide_false, ↓reduceIte, reduceCtorEq, Bool.not_true, Bool.not_false, Bool.false_eq_true, Bool.true_and, Bool.false_and, Bool.and_true, Bool.and_false, true_and, false_and, and_true, and_false, not_true, not_false_eq_true, true_or, false_or, or_true, or_false] at h <;> cases h <;>
           simp [abs, thOf, AuthLockAll.isLean, AuthLockAll.isSync, hl, hon, ha, hs, upd]
   · intro h; cases h
@@ -637,9 +655,11 @@ theorem sim_probe (pr : Params P) (c c' : CState P) (p : P)
     (simp only [Tr, AuthLockAll.relationalTransitionSystem, AuthLockAll.Next, AuthLockAll.NextAct, AuthLockAll.Probe.ext.derived_eq, AuthLockAll.Probe.ext.tr, substateSimp, dsimpFieldRepresentationGet, dsimpFieldRepresentationSet, fieldRepresentationSetSimpPost, getFrom, setIn, id])
     refine ⟨by simpa [abs] using hg, ?_⟩
     by_cases hon : c.lockOn = true
-    · by_cases ha : pr.role p = .RWriter ∨ pr.role p = .RRefresher <;>
-        simp only [hon, ha, ↓reduceIte, reduceCtorEq, Bool.not_true, Bool.not_false, Bool.false_eq_true, Bool.true_and, Bool.false_and, Bool.and_true, Bool.and_false, true_and, false_and, and_true, and_false, not_true, not_false_eq_true, true_or, false_or, or_true, or_false] at h <;> cases h <;>
-        simp [abs, thOf, AuthLockAll.piAsync, hon, ha, upd]
+    · by_cases hca : c.cached p = true <;>
+        by_cases ha : pr.role p = .RWriter ∨ pr.role p = .RRefresher <;>
+        by_cases hpr : c.lockProbe = true <;>
+        simp only [hon, hca, ha, hpr, ↓reduceIte, reduceCtorEq, Bool.not_true, Bool.not_false, Bool.false_eq_true, Bool.true_and, Bool.false_and, Bool.and_true, Bool.and_false, true_and, false_and, and_true, and_false, not_true, not_false_eq_true, true_or, false_or, or_true, or_false] at h <;> cases h <;>
+        simp [abs, thOf, AuthLockAll.piAsync, hon, hca, ha, hpr, upd]
     · simp only [hon, ↓reduceIte, reduceCtorEq, Bool.not_true, Bool.not_false, Bool.false_eq_true, Bool.true_and, Bool.false_and, Bool.and_true, Bool.and_false, true_and, false_and, and_true, and_false, not_true, not_false_eq_true, true_or, false_or, or_true, or_false] at h
       cases h
       simp [abs, hon, upd]
@@ -771,7 +791,8 @@ theorem sim_step (pr : Params P) (hv : pr.variant = .real) (hall : ∀ p, p ∈ 
   | tick => exact ⟨_, sim_tick pr hall c c' h⟩
   | start p => exact ⟨_, sim_start pr c c' p h⟩
   | mkdir p => exact ⟨_, sim_mkdir pr hv c c' p hc h⟩
-  | stat1 p => exact ⟨_, sim_stat1 pr c c' p hc h⟩
+  | stat1 p => exact ⟨_, sim_stat1 pr c c' p h⟩
+  | clock1 p => exact ⟨_, sim_clock1 pr c c' p hc h⟩
   | stat2 p => exact ⟨_, sim_stat2 pr c c' p hc h⟩
   | rmStale p => exact ⟨_, sim_rmStale pr c c' p hc h⟩
   | probe p => exact ⟨_, sim_probe pr c c' p h⟩
@@ -811,10 +832,10 @@ theorem init_abs (pr : Params P) :
   simp [abs, init, thOf]
 
 /-- The system refines the model: with LeanPi's production client, no Pi refresher and
-`MaxPause ≤ 8`, every reachable state of the system is coupled and abstracts to a reachable state
+`MaxPause + MaxGap ≤ 8`, every reachable state of the system is coupled and abstracts to a reachable state
 of `AuthLockAll`. -/
 theorem refines (pr : Params P) (hv : pr.variant = .real) (hall : ∀ p, p ∈ pr.procs)
-    (hmax : pr.MaxPause ≤ 8) (hpi : ∀ p, pr.role p ≠ .RRefresher) {c : CState P} (hr : Reachable pr c) :
+    (hmax : pr.MaxPause + pr.MaxGap ≤ 8) (hpi : ∀ p, pr.role p ≠ .RRefresher) {c : CState P} (hr : Reachable pr c) :
     Coupled pr c ∧
       (AuthLockAll.relationalTransitionSystem P RoleT PCT TPCT BreachT).reachable (thOf pr) (abs c) := by
   induction hr with
@@ -831,27 +852,32 @@ theorem refines (pr : Params P) (hv : pr.variant = .real) (hall : ∀ p, p ∈ p
 /-! ## The result -/
 
 /-- Row K10. With LeanPi's production client, any number of LeanPi refreshers, starting Pis and Pi
-writers but no Pi refresher, any number of operations and holds late by at most 8 ticks: LeanPi
-commits only while the lock is its own, removes only its own lock, removes as stale only the lock
-it saw, and never commits after its lock was removed in an earlier tick; no refresh token is spent
-twice, no commit lowers a stored version, and every commit keeps the other provider's entry. -/
+writers but no Pi refresher, any number of operations, each hold late by at most `MaxPause` ticks
+and each process late by at most `MaxGap` ticks between a stat and its clock read,
+`MaxPause + MaxGap ≤ 8`, from a lock path with no lock: LeanPi commits only while the lock is its
+own, removes only its own lock, and never commits after its lock was removed in an earlier tick; no
+process judges a lock stale or reaches a stale removal, so no stale takeover happens; no modelled
+token version is spent twice, no commit lowers a stored version, and every commit keeps the other
+provider's entry. -/
 theorem safe (pr : Params P) (hv : pr.variant = .real) (hall : ∀ p, p ∈ pr.procs)
-    (hmax : pr.MaxPause ≤ 8) (hpi : ∀ p, pr.role p ≠ .RRefresher) {c : CState P} (hr : Reachable pr c) :
+    (hmax : pr.MaxPause + pr.MaxGap ≤ 8) (hpi : ∀ p, pr.role p ≠ .RRefresher) {c : CState P} (hr : Reachable pr c) :
     (∀ p, pr.role p = .RLean →
       c.bad p .CommitOwned = false ∧ c.bad p .ReleaseOwn = false ∧
         c.bad p .TakeoverObserved = false ∧ c.bad p .StaleCommit = false) ∧
-    (∀ p, c.bad p .RefreshReuse = false ∧ c.bad p .Monotone = false ∧ c.bad p .Sibling = false) := by
+    (∀ p, c.bad p .RefreshReuse = false ∧ c.bad p .Monotone = false ∧ c.bad p .Sibling = false) ∧
+    (∀ p, c.obsStale p = false ∧ c.pc p ≠ .RmStale) := by
   have hreach := (refines pr hv hall hmax hpi hr).2
   have hinv := AuthLockAll.reachable_invariants P RoleT PCT TPCT BreachT (thOf pr) (abs c) hreach
   simp only [AuthLockAll.Clauses, AuthLockAll.Invariants, AuthLockAll.lean_commit_owned,
     AuthLockAll.lean_release_own, AuthLockAll.lean_takeover_observed, AuthLockAll.lean_fresh_commit,
     AuthLockAll.no_refresh_reuse, AuthLockAll.monotone, AuthLockAll.sibling, AuthLockAll.isLean,
-    readFrom, getFrom, id, dsimpFieldRepresentationGet] at hinv
-  obtain ⟨h1, h2, h3, h4, h5, h6, h7, -⟩ := hinv
+    AuthLockAll.dead_paths, AuthLockAll.not_stale, readFrom, getFrom, id, dsimpFieldRepresentationGet] at hinv
+  obtain ⟨h1, h2, h3, h4, h5, h6, h7, -, -, -, -, hd, -, -, hs, -⟩ := hinv
   simp only [abs, thOf, role_RLean, breach_CommitOwned, breach_ReleaseOwn, breach_TakeoverObserved,
-    breach_StaleCommit, breach_RefreshReuse, breach_Monotone, breach_Sibling] at h1 h2 h3 h4 h5 h6 h7
+    breach_StaleCommit, breach_RefreshReuse, breach_Monotone, breach_Sibling, pc_RmStale] at h1 h2 h3 h4 h5 h6 h7 hd hs
   exact ⟨fun p hl => ⟨by simpa using h1 p hl, by simpa using h2 p hl, by simpa using h3 p hl,
-    by simpa using h4 p hl⟩, fun p => ⟨by simpa using h5 p, by simpa using h6 p, by simpa using h7 p⟩⟩
+    by simpa using h4 p hl⟩, fun p => ⟨by simpa using h5 p, by simpa using h6 p, by simpa using h7 p⟩,
+    fun p => ⟨by simpa using hs p, (hd p).2.1⟩⟩
 
 omit [DecidableEq P] [Inhabited P] in
 /-- With `LockVariant.real`, LeanPi's client steps are `lockStep .real .auth`, production's. -/
@@ -861,12 +887,13 @@ theorem ak_production (pr : Params P) (hv : pr.variant = .real) : ak pr = lockSt
 
 /-- `safe` for production's client: `lockStep .real .auth`. -/
 theorem safe_production (pr : Params P) (hv : pr.variant = .real) (hall : ∀ p, p ∈ pr.procs)
-    (hmax : pr.MaxPause ≤ 8) (hpi : ∀ p, pr.role p ≠ .RRefresher) {c : CState P} (hr : Reachable pr c) :
+    (hmax : pr.MaxPause + pr.MaxGap ≤ 8) (hpi : ∀ p, pr.role p ≠ .RRefresher) {c : CState P} (hr : Reachable pr c) :
     ak pr = lockStep .real .auth ∧
     (∀ p, pr.role p = .RLean →
       c.bad p .CommitOwned = false ∧ c.bad p .ReleaseOwn = false ∧
         c.bad p .TakeoverObserved = false ∧ c.bad p .StaleCommit = false) ∧
-    (∀ p, c.bad p .RefreshReuse = false ∧ c.bad p .Monotone = false ∧ c.bad p .Sibling = false) :=
+    (∀ p, c.bad p .RefreshReuse = false ∧ c.bad p .Monotone = false ∧ c.bad p .Sibling = false) ∧
+    (∀ p, c.obsStale p = false ∧ c.pc p ≠ .RmStale) :=
   ⟨ak_production pr hv, safe pr hv hall hmax hpi hr⟩
 
 -- ledger: K10 verdict
@@ -899,6 +926,29 @@ def clean (c : CState (Fin 4)) : Bool :=
   clean c && c.committed 0 && c.committed 1 && c.committed 2 && c.spent 0 && c.spent 1 &&
     !c.spent 2 && c.stA == 2 && c.stB == 1
 
+-- Canary for the cached probe: the Pi writer takes the lock twice; its second acquisition only
+-- stats the lock, and both writes land with no breach.
+-- ledger: K10 canary
+#guard (run (mix .RLean .RWriter 8) init (piWrites ++ piWrites)).any fun c =>
+  clean c && c.cached 2 && c.stB == 2
+
+/-- The starting Pi stats LeanPi 0's lock and is late before it reads the clock. LeanPi 0
+refreshes and releases; 11 ticks pass; LeanPi 1 takes a new lock and stages its refresh. The
+starting Pi judges the mtime it saw stale and removes LeanPi 1's lock; LeanPi 1 renames. -/
+def gapRemoves : List (Label (Fin 4)) :=
+  [.start 0, .mkdir 0, .start 3, .mkdir 3, .stat1 3] ++ (leanRefresh 0).drop 2 ++
+    List.replicate 11 .tick ++ (leanRefresh 1).take 14 ++ [.clock1 3, .rmStale 3, .rename 1]
+
+/-- The run's settings with `MaxGap` ticks allowed between a stat and its clock read. -/
+def mixGap (maxGap : Nat) : Params (Fin 4) := { mix .RLean .RWriter 0 with MaxGap := maxGap }
+
+-- The window between a stat and its clock read: with 11 ticks in it, the starting Pi removes a
+-- lock taken after its stat and LeanPi commits without its lock, though no hold is ever late.
+-- Production's bound (`MaxPause + MaxGap ≤ 8`) does not allow that window.
+-- ledger: K10 canary
+#guard (run (mixGap 11) init gapRemoves).any (fun c => c.bad 1 .CommitOwned && c.late 1 == 0) &&
+  (run (mixGap 8) init gapRemoves).isNone
+
 /-- LeanPi 0 sends its request and polls every tick for 11 s; the starting Pi finds the lock stale,
 takes it over and releases it; LeanPi 0's response spends token version 0, its renew before
 `rename` finds the lock gone, and it releases without committing; LeanPi 1 then refreshes from
@@ -906,7 +956,7 @@ version 0 again. -/
 def untouched : List (Label (Fin 4)) :=
   [.start 0, .mkdir 0, .record 0, .startClock 0, .verify0 0, .sample 0, .read 0, .send 0] ++
     (List.replicate 11 [.poll 0, .sample 0, .tick]).flatten ++
-    [.start 3, .mkdir 3, .stat1 3, .rmStale 3, .mkdir 3, .probe 3, .read 3, .release 3,
+    [.start 3, .mkdir 3, .stat1 3, .clock1 3, .rmStale 3, .mkdir 3, .probe 3, .read 3, .release 3,
       .respond 0, .stage 0, .preVerify 0, .relStat 0] ++
     [.start 1, .mkdir 1, .record 1, .startClock 1, .verify0 1, .sample 1, .read 1, .send 1, .poll 1,
       .sample 1, .respond 1]

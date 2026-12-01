@@ -471,6 +471,8 @@ package root, and the quoted lines are from those files.
   in a window may be late without limit. The clock moves only while every charged process has
   budget left. K9 assumes `MaxPause + MaxGap ≤ 10`: the age a clock read judges is at most the
   holder's late ticks plus the window's.
+  The auth.json model charges a holder only while it is overdue, so a LeanPi refresher polling on
+  time holds its lock across ticks at zero stall (D38); K10 assumes `MaxPause + MaxGap ≤ 8`.
 - **Evidence.** "One staller per run" (`LeanPiSpec/ConfigLock.lean:210-220`,
   `LeanPiSpec/AuthLock.lean:189-192`) says nothing about a run with more processes. In the
   settings and trust model each tick charges every holder, so a held lock's age never exceeds
@@ -588,27 +590,57 @@ package root, and the quoted lines are from those files.
 - **Default.** `AuthLockAll` keeps `AuthLock`'s steps, with `type proc` and an immutable role per
   process. Time is a set of timestamps (`now`, the lock's `mtimeAt`, LeanPi's last sample, a
   request's start, Pi's last mtime update), so an age is a difference.
-  - Stalls are charged per hold (D30). The assumption `stall_bound` is `MaxPause ≤ 8`: LeanPi
-    touches its lock once 2 s have passed since its last sample, so a held lock is at most
-    `MaxPause + 2` s old, within Pi's sync stale threshold and both async ones:
-    `MaxPause + 2 ≤ 10 ≤ 30`.
+  - Stalls are charged per hold and per stat window (D30). In this model a tick charges only the
+    holders that are overdue: a process at an instant step, a Pi timer that is due, and a request
+    past 15 s or a LeanPi request whose poll is not yet taken in this tick. A LeanPi refresher that
+    polls on time is not late while it waits for its response, at any stall. A tick also charges
+    every process between a stat and its clock read (`Clock1`), at most `MaxGap` per window. The
+    assumption `stall_bound` is `MaxPause + MaxGap ≤ 8`: LeanPi touches its lock once 2 s have
+    passed since its last sample, so the age a clock read judges is at most
+    `MaxPause + 2 + MaxGap` s, within Pi's sync stale threshold and both async ones:
+    `MaxPause + 2 + MaxGap ≤ 10 ≤ 30`.
   - The assumption `no_pi_refresher` leaves Pi's refresher out. Row K11 covers it.
-  - The server spends the refresh token of the version that a refresher read (`spent`), and a
-    successful spend is published before unlock: a lost response and a failed byte check of
-    LeanPi's staged file are not modelled, as in `AuthLock`.
+  - The lock path starts with no lock, and every lock at it has an active holder (`lock_held`).
+    So K10 shows that no stale takeover is reachable under its scheduler (`dead_paths`,
+    `not_stale`, in `safe`'s conclusion); it says nothing about which lock a stale takeover
+    removes. A lock left by a process that died is outside the model.
+  - `auth.json` exists at the start. Pi writes `{}` without the lock when it is missing
+    (`ensureFileExists`, `dist/core/auth-storage.js:40-43`, called at 63-65 and 126-127), as
+    LeanPi's `storeOAuth` creates it first (`ensureAuthFile`, `LeanPi/Auth.lean:657`).
+  - Providers are disjoint: LeanPi refreshers refresh provider A, Pi writers write provider B
+    only. Pi's `modify` and `delete` reach any provider (`auth-storage.js:386-413`).
+  - Token versions: a refresh reads version `v` and stores `v + 1`, and the server spends `v`'s
+    refresh token (`spent`). `no_refresh_reuse` is about these modelled versions. For real
+    tokens it also needs the server to rotate the refresh token on each refresh: LeanPi stores
+    whatever nonempty refresh token it gets back (`LeanPi/OAuth.lean:152-158`). A successful
+    spend is published before unlock: a lost response and a failed byte check of LeanPi's
+    staged file are not modelled, as in `AuthLock`.
+  - Pi's probe: a sync adapter is new for each `lockSync` call (`createSyncFs`), so it probes
+    every lock. An async adapter caches the mtime precision after its first successful probe,
+    and its later acquisitions only stat the new lock (`mtime-precision`'s `probe`,
+    `dist/bundle/chunks/chunk-4KSTFUIK.js:3`): the relation `cached`.
+  - A Pi process starts its next operation only after its update timer's stat and `utimes`
+    finished (`Start` requires `tpc p = TOff`). In the bundle the timer's `utimes` runs before
+    it checks `released` (`chunk-4KSTFUIK.js:3`, `updateLock`), so a timer pending at release
+    can change the next lock's mtime. K10 is unaffected: no timer fires within a hold
+    (`no_utimes`). K11 inherits the restriction (D39).
   - `Start` clears a process's ownership, loss and compromise flags for its new operation.
   - Seven `Tick` conditions are proved by hand, as in D32: `late_bound`, `age_pi`, `age_lean`,
     `sample_lag`, `touched_lag`, `poll_fresh` and `timer_hold`.
   - The kernel-bound system `AuthLockKernel.step` is a plain Lean function with one step per
-    model action. LeanPi's verify and the `rename` it guards, a stat and its `rmdir`, and Pi's
-    timer stat and its `utimes` stay separate steps. `AuthLockKernel.refines` holds for
-    `LockVariant.real`: it reads each kernel effect off `stepView` (D33). The coupling `Coupled`
-    (each LeanPi client's phase and commit flag match its program counter) holds for every
-    variant.
+    model action. LeanPi's verify and the `rename` it guards, a stat, the clock read that judges
+    it and the `rmdir`, and Pi's timer stat and its `utimes` stay separate steps.
+    `AuthLockKernel.refines` holds for `LockVariant.real`: it reads each kernel effect off
+    `stepView` (D33). The coupling `Coupled` (each LeanPi client's phase and commit flag match its
+    program counter) holds for every variant.
 - **Evidence.** `AuthLockAll.reachable_invariants` and `AuthLockKernel.safe_production`, each
-  pinned with the three standard axioms. At `MaxPause = 9`, the replay `nineTicks` breaks
-  LeanPi's ownership and freshness without Pi's refresher (row K11). The `noTouch` replay shows a
-  spend that is never stored being spent again; production cannot run its schedule.
+  pinned with the three standard axioms. Replays on the same system: at `MaxPause = 9`,
+  `nineTicks` breaks LeanPi's ownership and freshness without Pi's refresher (row K11); with 11
+  ticks between the starting Pi's stat and its clock read, `gapRemoves` has the starting Pi remove
+  a lock taken after its stat and LeanPi commit without its lock, with no hold late, which
+  `MaxGap = 8` does not allow; a Pi writer taking the lock twice takes the cached path the second
+  time. The `noTouch` replay shows a spend that is never stored being spent again; production
+  cannot run its schedule.
 - **Flip.** Model a lost response or a failed byte check: a spend that is not published.
 
 ## D39. LeanPi next to Pi's refresher
@@ -639,6 +671,9 @@ package root, and the quoted lines are from those files.
     renames in a later tick than its last verify (`lateRename`). The ghost lock generations
     (`gen`, `lockGen`, `myGen`, `recGen`, `verGen`) stand for the identity of the directory at
     the path, which an mtime does not capture.
+  - K11's system has K10's stat window and cached probe; its theorem holds for any `MaxGap`. It
+    inherits K10's restriction that a Pi process starts its next operation only after its update
+    timer finished (D38): a timer whose `utimes` lands on a later lock is not replayed.
 - **Possible fix, not made.** An owner token inside the lock directory: LeanPi creates a file with
   a random name in its lock after `mkdir`, checks it at each verify and before its release, and
   removes it before its `rmdir`. Pi's `rmdir` of a non-empty directory then fails with

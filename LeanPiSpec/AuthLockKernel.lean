@@ -10,8 +10,9 @@ the four roles of `LeanPiSpec/AuthLock.lean`: LeanPi refreshers, Pi startup read
 Pi refreshers. Each LeanPi process holds its own `LeanPi.Lock.LockClient` and takes every lock
 decision from `LockModel.authStep`, that is `LeanPi.Lock.lockStep` with `LockConfig.auth`. Its
 other steps are those of the abstract model `AuthLockAll` (`LeanPiSpec/AuthLockAll.lean`), one
-action each: a verify and the `rename` it guards, a stat and its `rmdir`, Pi's timer stat and its
-`utimes` stay separate steps.
+action each: a verify and the `rename` it guards, a stat, the clock read that judges it and the
+`rmdir`, Pi's timer stat and its `utimes` stay separate steps. A Pi async adapter probes the mtime
+precision on its first acquisition and only stats the lock on later ones.
 
 The system also keeps ghost lock generations, which the model does not need, to state when
 LeanPi's freshness holds next to Pi's refresher (K11):
@@ -46,6 +47,8 @@ structure Params (P : Type) where
   procs : List P
   role : P → RoleT
   MaxPause : Nat
+  /-- How many ticks a process may be late between a stat and its clock read. -/
+  MaxGap : Nat
   /-- LeanPi's lock client: `LockVariant.real` in production. -/
   variant : LockVariant
 
@@ -66,6 +69,10 @@ structure CState (P : Type) where
   obs : P → Bool
   obsSame : P → Bool
   obsStale : P → Bool
+  seenOn : P → Bool
+  seenAt : P → Nat
+  gap : P → Nat
+  cached : P → Bool
   comp : P → Bool
   lost : P → Bool
   lostAt : P → Nat
@@ -97,6 +104,7 @@ inductive Label (P : Type) where
   | start (p : P)
   | mkdir (p : P)
   | stat1 (p : P)
+  | clock1 (p : P)
   | stat2 (p : P)
   | rmStale (p : P)
   | probe (p : P)
@@ -166,8 +174,8 @@ def overdue (pr : Params P) (c : CState P) (p : P) : Prop :=
 
 /-- `p` is in a hold: from its successful `mkdir` through the end of its release. -/
 def holding (c : CState P) (p : P) : Prop :=
-  c.pc p ≠ .Idle ∧ c.pc p ≠ .Want ∧ c.pc p ≠ .Stat1 ∧ c.pc p ≠ .Stat2 ∧ c.pc p ≠ .RmStale ∧
-    c.pc p ≠ .Mkdir0
+  c.pc p ≠ .Idle ∧ c.pc p ≠ .Want ∧ c.pc p ≠ .Stat1 ∧ c.pc p ≠ .Clock1 ∧ c.pc p ≠ .Stat2 ∧
+    c.pc p ≠ .RmStale ∧ c.pc p ≠ .Mkdir0
 
 instance (pr : Params P) (c : CState P) (p : P) : Decidable (overdue pr c p) := by
   unfold overdue instant; infer_instance
@@ -191,6 +199,10 @@ def init [Inhabited P] : CState P where
   obs _ := false
   obsSame _ := false
   obsStale _ := false
+  seenOn _ := false
+  seenAt _ := 0
+  gap _ := 0
+  cached _ := false
   comp _ := false
   lost _ := false
   lostAt _ := 0
@@ -269,8 +281,10 @@ def verified (c : CState P) (p : P) : CState P :=
 /-- The next state after a step, or `none` when the step is not enabled. -/
 def step (pr : Params P) (c : CState P) : Label P → Option (CState P)
   | .tick =>
-    if ∀ p ∈ pr.procs, holding c p ∧ overdue pr c p → c.late p < pr.MaxPause then
+    if (∀ p ∈ pr.procs, holding c p ∧ overdue pr c p → c.late p < pr.MaxPause) ∧
+        (∀ p ∈ pr.procs, c.pc p = .Clock1 → c.gap p < pr.MaxGap) then
       some { c with late := fun q => if holding c q ∧ overdue pr c q then c.late q + 1 else c.late q,
+                    gap := fun q => if c.pc q = .Clock1 then c.gap q + 1 else c.gap q,
                     now := c.now + 1, lockProbe := false }
     else none
   | .start p =>
@@ -295,16 +309,20 @@ def step (pr : Params P) (c : CState P) : Label P → Option (CState P)
     else none
   | .stat1 p =>
     if c.pc p = .Stat1 then
-      let stale : Bool := decide (c.now > c.mtimeAt + (if pr.role p = .RSync then 10 else 30))
-      let c1 := if c.lockOn then
-          { c with obs := upd c.obs p true, obsSame := upd c.obsSame p true,
-                   obsStale := upd c.obsStale p stale }
+      let c1 := if c.lockOn then { c with obs := upd c.obs p true, obsSame := upd c.obsSame p true }
         else c
+      some { c1 with seenOn := upd c.seenOn p c.lockOn, seenAt := upd c.seenAt p c.mtimeAt,
+                     gap := upd c.gap p 0, pc := upd c.pc p .Clock1 }
+    else none
+  | .clock1 p =>
+    if c.pc p = .Clock1 then
+      let stale : Bool := decide (c.now > c.seenAt p + (if pr.role p = .RSync then 10 else 30))
+      let c1 := if c.seenOn p then { c with obsStale := upd c.obsStale p stale } else c
       if pr.role p = .RLean then
-        let r := afterWait pr (ak pr (c.lk p) (.statResult c.lockOn ((c.now - c.mtimeAt) * 1000)))
+        let r := afterWait pr (ak pr (c.lk p) (.statResult (c.seenOn p) ((c.now - c.seenAt p) * 1000)))
         some { c1 with lk := upd c.lk p r.1,
                        pc := upd c.pc p (if r.2 = .stat2 then .Stat2 else .Want) }
-      else if c.lockOn then
+      else if c.seenOn p then
         some { c1 with pc := upd c.pc p (if stale then .RmStale else .Want) }
       else some { c1 with pc := upd c.pc p .Mkdir0 }
     else none
@@ -328,9 +346,14 @@ def step (pr : Params P) (c : CState P) : Label P → Option (CState P)
     if c.pc p = .Probe then
       if c.lockOn then
         let async := pr.role p = .RWriter ∨ pr.role p = .RRefresher
-        let c1 := { c with mtimeAt := c.now, lockProbe := true,
-                           recMatch := upd (fun q => decide (c.recTickAt q = c.now + 1)) p true,
-                           obs := fun _ => false, recTickAt := upd c.recTickAt p (c.now + 1) }
+        let c1 := if c.cached p then
+            { c with recMatch := upd c.recMatch p true,
+                     recTickAt := upd c.recTickAt p (if c.lockProbe then c.now + 1 else 0) }
+          else
+            { c with mtimeAt := c.now, lockProbe := true,
+                     recMatch := upd (fun q => decide (c.recTickAt q = c.now + 1)) p true,
+                     obs := fun _ => false, recTickAt := upd c.recTickAt p (c.now + 1),
+                     cached := upd c.cached p (decide async) }
         if async then
           some { c1 with tpc := upd c.tpc p .TWait, updAt := upd c.updAt p c.now,
                          pc := upd c.pc p .Check1 }
@@ -531,6 +554,7 @@ def Match (x : PCT) (k : LockClient) : Prop :=
   | .Idle => True
   | .Want => k.phase = .mkdir
   | .Stat1 => k.phase = .stat
+  | .Clock1 => k.phase = .stat
   | .Stat2 => k.phase = .stat2
   | .RmStale => k.phase = .removeStale
   | .Record => k.phase = .record
@@ -868,6 +892,18 @@ theorem coupled_step (pr : Params P) (c c' : CState P) (l : Label P) (hc : Coupl
       · rename_i hg
         have hm := hc p hq
         simp only [hg, Match] at hm
+        (try split at h) <;> cases h <;> simpa [upd, Match] using hm
+      · cases h
+    · split at h <;> (try split at h) <;> cases h <;> simpa [upd, hpq] using hc q hq
+  | clock1 p =>
+    simp only [step] at h
+    try dsimp only at h
+    by_cases hpq : p = q
+    · subst hpq
+      split at h
+      · rename_i hg
+        have hm := hc p hq
+        simp only [hg, Match] at hm
         (try simp only [hq, ite_true] at h)
         cases h
         split <;> simpa [upd] using m_stat pr (c.lk p) hm _ _
@@ -1173,7 +1209,7 @@ def Clean (c : CState P) (p : P) : Prop :=
   c.contBroken p = false ∧ c.crossMatch p = false ∧ c.lateRename p = false
 
 /-- Before LeanPi's `mkdir` succeeds. -/
-def preMkdir (x : PCT) : Prop := x = .Want ∨ x = .Stat1 ∨ x = .Stat2 ∨ x = .RmStale
+def preMkdir (x : PCT) : Prop := x = .Want ∨ x = .Stat1 ∨ x = .Clock1 ∨ x = .Stat2 ∨ x = .RmStale
 
 /-- Steps of Pi's program only. -/
 def piOnly (x : PCT) : Prop :=
@@ -1433,6 +1469,48 @@ theorem fresh_stat1 (pr : Params P) (_hs : pr.variant.skipOwnershipCheck = false
     (_hn : pr.variant.noRenewBeforeCommit = false) (p : P) (hp : pr.role p = .RLean)
     (c c' : CState P) (q : P) (hc : Coupled pr c) (hi : FreshInv c p)
     (h : step pr c (.stat1 q) = some c') : FreshInv c' p := by
+    by_cases hqp : p = q
+    · subst hqp
+      revert h
+      simp only [step]
+      (try dsimp only)
+      repeat' split
+      all_goals intro h
+      all_goals (try (cases h; done))
+      all_goals cases h
+      all_goals
+        obtain ⟨g1, g2, g3, g4, g5, g6, g7, g8, g9, g10⟩ := hi
+        have hm := hc p hp
+        refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;>
+          simp only [upd, ite_true, Clean, preMkdir, piOnly, afterRecord, afterVerify, renamePhase,
+            verified, newMtime, setBad, createLock, AuthLockKernel.removeLock, commit] at * <;>
+          (try simp_all) <;> (try omega)
+    · have hqp' : ¬ q = p := fun e => hqp e.symm
+      revert h
+      simp only [step]
+      (try dsimp only)
+      repeat' split
+      all_goals intro h
+      all_goals (try (cases h; done))
+      all_goals cases h
+      all_goals
+      first
+        | (refine hi.of_view ?_ ?_ <;> simp [pview, upd, hqp', commit, verified, setBad, newMtime] <;> done)
+        | (refine (freshInv_createLock_other hi hqp').of_view ?_ ?_ <;>
+            simp [pview, upd, hqp', createLock, newMtime] <;> done)
+        | (refine (freshInv_removeLock hi).of_view ?_ ?_ <;>
+            simp [pview, upd, hqp', AuthLockKernel.removeLock] <;> done)
+        | (refine (freshInv_removeLock (c := { c with bad := setBad c q .TakeoverObserved })
+            (hi.of_view ?_ ?_)).of_view ?_ ?_ <;>
+            simp [pview, upd, hqp', setBad, AuthLockKernel.removeLock] <;> done)
+        | (refine (freshInv_removeLock (c := { c with bad := setBad c q .ReleaseOwn })
+            (hi.of_view ?_ ?_)).of_view ?_ ?_ <;>
+            simp [pview, upd, hqp', setBad, AuthLockKernel.removeLock] <;> done)
+
+theorem fresh_clock1 (pr : Params P) (_hs : pr.variant.skipOwnershipCheck = false)
+    (_hn : pr.variant.noRenewBeforeCommit = false) (p : P) (hp : pr.role p = .RLean)
+    (c c' : CState P) (q : P) (hc : Coupled pr c) (hi : FreshInv c p)
+    (h : step pr c (.clock1 q) = some c') : FreshInv c' p := by
     by_cases hqp : p = q
     · subst hqp
       revert h
@@ -2541,6 +2619,7 @@ theorem fresh_step (pr : Params P) (hs : pr.variant.skipOwnershipCheck = false)
   | start q => exact fresh_start pr hs hn p hp c c' q hc hi h
   | mkdir q => exact fresh_mkdir pr hs hn p hp c c' q hc hi h
   | stat1 q => exact fresh_stat1 pr hs hn p hp c c' q hc hi h
+  | clock1 q => exact fresh_clock1 pr hs hn p hp c c' q hc hi h
   | stat2 q => exact fresh_stat2 pr hs hn p hp c c' q hc hi h
   | rmStale q => exact fresh_rmStale pr hs hn p hp c c' q hc hi h
   | probe q => exact fresh_probe pr hs hn p hp c c' q hc hi h
@@ -2616,14 +2695,14 @@ writer, unused); 3 is a starting Pi (`RSync`). Each schedule ends with LeanPi's 
 def mix (r1 r2 : RoleT) (maxPause : Nat) (v : LockVariant := .real) : Params (Fin 4) :=
   { procs := [0, 1, 2, 3], role := fun p => if p = 0 then .RLean else if p = 1 then r1
       else if p = 2 then r2 else .RSync,
-    MaxPause := maxPause, variant := v }
+    MaxPause := maxPause, MaxGap := 0, variant := v }
 
 /-- Pi's refresher 2 takes the lock and sends its request. -/
 def piSends (p : Fin 4) : List (Label (Fin 4)) := [.start p, .mkdir p, .probe p, .check1 p, .read p, .send p]
 
 /-- The starting Pi finds the lock stale, removes it, takes, reads and releases its own. -/
 def syncTakesOver : List (Label (Fin 4)) :=
-  [.start 3, .mkdir 3, .stat1 3, .rmStale 3, .mkdir 3, .probe 3, .read 3, .release 3]
+  [.start 3, .mkdir 3, .stat1 3, .clock1 3, .rmStale 3, .mkdir 3, .probe 3, .read 3, .release 3]
 
 /-- LeanPi takes the lock, renews, sends its request and polls, touching at the third poll. -/
 def leanPrepares : List (Label (Fin 4)) :=

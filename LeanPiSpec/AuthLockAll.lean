@@ -31,8 +31,14 @@ kernel's decisions abstracted to the branches it can take.
 - **Holds and stalls.** A hold runs from a successful `mkdir` through the end of its release.
   The clock moves only while each process in a hold that is overdue (it must step before the
   clock moves) has been late for fewer than `MaxPause` ticks in that hold, and charges it one
-  tick. A process with no hold may be late without limit. `MaxPause ≤ 8` is an assumption: with
-  LeanPi's 2 s renew, a held lock is at most 10 s old, and no starting Pi removes it.
+  tick; a holder that is not overdue, such as LeanPi polling its request on time, is not
+  charged. A process with no hold may be late without limit, except between a stat that finds a
+  lock (`Stat1`) and the clock read that judges its age (`Clock1`): at most `MaxGap` ticks.
+  `MaxPause + MaxGap ≤ 8` is an assumption: with LeanPi's 2 s renew, a lock a process saw is at
+  most 10 s old when it reads the clock, and no starting Pi removes it.
+- **Start.** No lock, and an `auth.json` that holds both providers. Pi writers write only
+  provider B; each refresh stores a new token version. Pi's async file-system adapter probes the
+  mtime precision on its first acquisition and only stats the lock on later ones (`cached`).
 - **Ownership.** `owns p`: the lock at the path was created by `p`'s current operation; the ghost
   `holder` names that process.
 - **auth.json.** The version of providers A and B. A refresher (LeanPi or Pi) refreshes A from the
@@ -42,8 +48,11 @@ kernel's decisions abstracted to the branches it can take.
 
 ## Properties
 
-- `lean_commit_owned`, `lean_release_own`, `lean_takeover_observed`: LeanPi commits only while
-  the lock is its own, removes only its own lock, and removes as stale only the lock it saw.
+- `lean_commit_owned`, `lean_release_own`: LeanPi commits only while the lock is its own and
+  removes only its own lock.
+- `dead_paths`, `not_stale`: from a lock path with no lock, no process judges a lock stale or
+  reaches a stale removal, so no stale takeover happens and `lean_takeover_observed` holds
+  because LeanPi never removes a lock as stale.
 - `lean_fresh_commit`: LeanPi never commits after its lock was removed in an earlier tick.
 - `no_refresh_reuse`, `monotone`, `sibling`: no refresh token is spent twice, a stored version
   never goes back, and a commit keeps the other provider's entry.
@@ -53,11 +62,14 @@ set_option veil.smt.trust false
 
 veil module AuthLockAll
 
+-- The initializer assigns every field; elaborating it takes more than the default depth.
+set_option maxRecDepth 4000
+
 type proc
 
 enum Role = {RSync, RWriter, RRefresher, RLean}
 
-enum PC = {Idle, Want, Stat1, Stat2, RmStale, Mkdir0, Probe, ProbeFail, Record, StartClock,
+enum PC = {Idle, Want, Stat1, Clock1, Stat2, RmStale, Mkdir0, Probe, ProbeFail, Record, StartClock,
   Verify0, Sample0, Touch0, Rec0, Check1, Read, Send, Http, HSample, HTouch, HRec, Stage,
   PreVerify, PSample, PTouch, PRec, Rename, Check2, Write, Release, RelStat, RelRm}
 
@@ -69,6 +81,7 @@ enum Breach = {CommitOwned, StaleCommit, ReleaseOwn, TakeoverObserved, RefreshRe
 
 immutable function role : proc → Role
 immutable individual MaxPause : Nat
+immutable individual MaxGap : Nat
 
 individual now : Nat
 function pc : proc → PC
@@ -89,6 +102,14 @@ function recTickAt : proc → Nat
 relation obs : proc → Bool
 relation obsSame : proc → Bool
 relation obsStale : proc → Bool
+-- A process's last stat: whether it found a lock and that lock's mtime; `gap p` counts the ticks
+-- until the process reads the clock to judge it (`Clock1`).
+relation seenOn : proc → Bool
+function seenAt : proc → Nat
+function gap : proc → Nat
+-- Pi's async file-system adapter has cached the mtime precision: its later acquisitions only
+-- stat the new lock (`mtime-precision`'s `probe`, `chunk-4KSTFUIK.js:3`).
+relation cached : proc → Bool
 relation comp : proc → Bool
 relation lost : proc → Bool
 function lostAt : proc → Nat
@@ -114,7 +135,7 @@ relation committed : proc → Bool
 
 #gen_state
 
-assumption [stall_bound] MaxPause ≤ 8
+assumption [stall_bound] MaxPause + MaxGap ≤ 8
 assumption [no_pi_refresher] role P ≠ Role_EnumClass.RRefresher
 
 ghost relation isLean (p : proc) := role p = Role_EnumClass.RLean
@@ -138,7 +159,8 @@ ghost relation overdue (p : proc) :=
 /- From a successful `mkdir` through the end of the release. -/
 ghost relation holding (p : proc) :=
   pc p ≠ PC_EnumClass.Idle ∧ pc p ≠ PC_EnumClass.Want ∧ pc p ≠ PC_EnumClass.Stat1 ∧
-  pc p ≠ PC_EnumClass.Stat2 ∧ pc p ≠ PC_EnumClass.RmStale ∧ pc p ≠ PC_EnumClass.Mkdir0
+  pc p ≠ PC_EnumClass.Clock1 ∧ pc p ≠ PC_EnumClass.Stat2 ∧ pc p ≠ PC_EnumClass.RmStale ∧
+  pc p ≠ PC_EnumClass.Mkdir0
 
 after_init {
   now := 0
@@ -154,6 +176,10 @@ after_init {
   obs P := false
   obsSame P := false
   obsStale P := false
+  seenOn P := false
+  seenAt P := 0
+  gap P := 0
+  cached P := false
   comp P := false
   lost P := false
   lostAt P := 0
@@ -218,7 +244,9 @@ procedure Commit (p : proc) {
 -- The clock moves; each process in a hold that is overdue is charged one tick.
 action Tick {
   require ∀ p, holding p ∧ overdue p → late p < MaxPause
+  require ∀ p, pc p = Clock1 → gap p < MaxGap
   late P := if holding P ∧ overdue P then late P + 1 else late P
+  gap P := if pc P = Clock1 then gap P + 1 else gap P
   now := now + 1
   lockProbe := false
 }
@@ -253,20 +281,33 @@ action Mkdir (p : proc) {
       pc p := Probe
 }
 
-/- The stat after `EEXIST` (`isLockStale`; LeanPi: kernel phase `stat`). -/
+/- The stat after `EEXIST` (Pi: `fs.stat` in `acquireLock`; LeanPi: kernel phase `stat`). The
+process keeps what it saw. -/
 action Stat1 (p : proc) {
   require pc p = Stat1
   if lockOn then
     obs p := true
     obsSame p := true
-    obsStale p := decide (now > mtimeAt + (if isSync p then 10 else 30))
+  seenOn p := lockOn
+  seenAt p := mtimeAt
+  gap p := 0
+  pc p := Clock1
+}
+
+/- The clock read that judges the seen lock (Pi: `isLockStale`'s `Date.now()`; LeanPi: the age
+its shell passes to the kernel). A lock seen older than the threshold is stale; LeanPi then stats
+it again, Pi removes whatever lock is at the path. -/
+action Clock1 (p : proc) {
+  require pc p = Clock1
+  if seenOn p then
+    obsStale p := decide (now > seenAt p + (if isSync p then 10 else 30))
   if isLean p then
-    if lockOn ∧ now > mtimeAt + 30 then
+    if seenOn p ∧ now > seenAt p + 30 then
       pc p := Stat2
     else
       pc p := Want
   else
-    if lockOn then
+    if seenOn p then
       if obsStale p then
         pc p := RmStale
       else
@@ -298,16 +339,22 @@ action RmStale (p : proc) {
 }
 
 /- Pi's mtime probe after `mkdir`: `utimes` to the next whole second, then stat. Two probes in the
-same second give the same mtime. -/
+same second give the same mtime. An async adapter whose precision is cached only stats the lock
+and records its mtime; a sync adapter is new for each lock (`createSyncFs`), so it always probes. -/
 action Probe (p : proc) {
   require pc p = Probe
   if lockOn then
-    mtimeAt := now
-    lockProbe := true
-    recMatch Q := decide (recTickAt Q = now + 1)
-    obs Q := false
-    recMatch p := true
-    recTickAt p := now + 1
+    if cached p then
+      recMatch p := true
+      recTickAt p := if lockProbe then now + 1 else 0
+    else
+      mtimeAt := now
+      lockProbe := true
+      recMatch Q := decide (recTickAt Q = now + 1)
+      obs Q := false
+      recMatch p := true
+      recTickAt p := now + 1
+      cached p := piAsync p
     if piAsync p then
       tpc p := TWait
       updAt p := now
@@ -566,6 +613,8 @@ invariant [holding_owns] holding P → owns P
 invariant [late_bound] holding P → late P ≤ MaxPause
 invariant [dead_paths] pc P ≠ PC_EnumClass.Stat2 ∧ pc P ≠ PC_EnumClass.RmStale ∧
   pc P ≠ PC_EnumClass.ProbeFail
+invariant [gap_bound] pc P = PC_EnumClass.Clock1 → gap P ≤ MaxGap
+invariant [seen_age] pc P = PC_EnumClass.Clock1 ∧ seenOn P → now ≤ seenAt P + 2 + MaxPause + gap P
 invariant [not_stale] ¬ obsStale P
 invariant [lean_pcs] isLean P → pc P ≠ PC_EnumClass.Probe ∧ pc P ≠ PC_EnumClass.Check1 ∧
   pc P ≠ PC_EnumClass.Check2 ∧ pc P ≠ PC_EnumClass.Write ∧ pc P ≠ PC_EnumClass.Release ∧
@@ -617,7 +666,7 @@ invariant [no_bad] ¬ bad P B
 #gen_spec
 
 prove_veil_invariant_goal Tick late_bound using wp by
-  obtain ⟨-, -, -, -, -, -, -, hoh, hlh, hho, hlb, -, -, -, hpi, -, hap, hal, hsp, hsl, htl, hpp, hpf, hth, -, -, -, -, -, -, -⟩ := hinv
+  obtain ⟨-, -, -, -, -, -, -, hoh, hlh, hho, hlb, -, -, -, -, -, hpi, -, hap, hal, hsp, hsl, htl, hpp, hpf, hth, -, -, -, -, -, -, -⟩ := hinv
   have hd := (PC_EnumClass.distinct (PC := PC))
   have ht := (TPC_EnumClass.distinct (TPC := TPC))
   have hr := (Role_EnumClass.distinct (Role := Role))
@@ -625,7 +674,7 @@ prove_veil_invariant_goal Tick late_bound using wp by
   grind
 
 prove_veil_invariant_goal Tick age_pi using wp by
-  obtain ⟨-, -, -, -, -, -, -, hoh, hlh, hho, hlb, -, -, -, hpi, -, hap, hal, hsp, hsl, htl, hpp, hpf, hth, -, -, -, -, -, -, -⟩ := hinv
+  obtain ⟨-, -, -, -, -, -, -, hoh, hlh, hho, hlb, -, -, -, -, -, hpi, -, hap, hal, hsp, hsl, htl, hpp, hpf, hth, -, -, -, -, -, -, -⟩ := hinv
   have hd := (PC_EnumClass.distinct (PC := PC))
   have ht := (TPC_EnumClass.distinct (TPC := TPC))
   have hr := (Role_EnumClass.distinct (Role := Role))
@@ -633,7 +682,7 @@ prove_veil_invariant_goal Tick age_pi using wp by
   grind
 
 prove_veil_invariant_goal Tick age_lean using wp by
-  obtain ⟨-, -, -, -, -, -, -, hoh, hlh, hho, hlb, -, -, -, hpi, -, hap, hal, hsp, hsl, htl, hpp, hpf, hth, -, -, -, -, -, -, -⟩ := hinv
+  obtain ⟨-, -, -, -, -, -, -, hoh, hlh, hho, hlb, -, -, -, -, -, hpi, -, hap, hal, hsp, hsl, htl, hpp, hpf, hth, -, -, -, -, -, -, -⟩ := hinv
   have hd := (PC_EnumClass.distinct (PC := PC))
   have ht := (TPC_EnumClass.distinct (TPC := TPC))
   have hr := (Role_EnumClass.distinct (Role := Role))
@@ -641,7 +690,7 @@ prove_veil_invariant_goal Tick age_lean using wp by
   grind
 
 prove_veil_invariant_goal Tick sample_lag using wp by
-  obtain ⟨-, -, -, -, -, -, -, hoh, hlh, hho, hlb, -, -, -, hpi, -, hap, hal, hsp, hsl, htl, hpp, hpf, hth, -, -, -, -, -, -, -⟩ := hinv
+  obtain ⟨-, -, -, -, -, -, -, hoh, hlh, hho, hlb, -, -, -, -, -, hpi, -, hap, hal, hsp, hsl, htl, hpp, hpf, hth, -, -, -, -, -, -, -⟩ := hinv
   have hd := (PC_EnumClass.distinct (PC := PC))
   have ht := (TPC_EnumClass.distinct (TPC := TPC))
   have hr := (Role_EnumClass.distinct (Role := Role))
@@ -649,7 +698,7 @@ prove_veil_invariant_goal Tick sample_lag using wp by
   grind
 
 prove_veil_invariant_goal Tick touched_lag using wp by
-  obtain ⟨-, -, -, -, -, -, -, hoh, hlh, hho, hlb, -, -, -, hpi, -, hap, hal, hsp, hsl, htl, hpp, hpf, hth, -, -, -, -, -, -, -⟩ := hinv
+  obtain ⟨-, -, -, -, -, -, -, hoh, hlh, hho, hlb, -, -, -, -, -, hpi, -, hap, hal, hsp, hsl, htl, hpp, hpf, hth, -, -, -, -, -, -, -⟩ := hinv
   have hd := (PC_EnumClass.distinct (PC := PC))
   have ht := (TPC_EnumClass.distinct (TPC := TPC))
   have hr := (Role_EnumClass.distinct (Role := Role))
@@ -657,7 +706,7 @@ prove_veil_invariant_goal Tick touched_lag using wp by
   grind
 
 prove_veil_invariant_goal Tick poll_fresh using wp by
-  obtain ⟨-, -, -, -, -, -, -, hoh, hlh, hho, hlb, -, -, -, hpi, -, hap, hal, hsp, hsl, htl, hpp, hpf, hth, -, -, -, -, -, -, -⟩ := hinv
+  obtain ⟨-, -, -, -, -, -, -, hoh, hlh, hho, hlb, -, -, -, -, -, hpi, -, hap, hal, hsp, hsl, htl, hpp, hpf, hth, -, -, -, -, -, -, -⟩ := hinv
   have hd := (PC_EnumClass.distinct (PC := PC))
   have ht := (TPC_EnumClass.distinct (TPC := TPC))
   have hr := (Role_EnumClass.distinct (Role := Role))
@@ -665,7 +714,7 @@ prove_veil_invariant_goal Tick poll_fresh using wp by
   grind
 
 prove_veil_invariant_goal Tick timer_hold using wp by
-  obtain ⟨-, -, -, -, -, -, -, hoh, hlh, hho, hlb, -, -, -, hpi, -, hap, hal, hsp, hsl, htl, hpp, hpf, hth, -, -, -, -, -, -, -⟩ := hinv
+  obtain ⟨-, -, -, -, -, -, -, hoh, hlh, hho, hlb, -, -, -, -, -, hpi, -, hap, hal, hsp, hsl, htl, hpp, hpf, hth, -, -, -, -, -, -, -⟩ := hinv
   have hd := (PC_EnumClass.distinct (PC := PC))
   have ht := (TPC_EnumClass.distinct (TPC := TPC))
   have hr := (Role_EnumClass.distinct (Role := Role))
@@ -724,6 +773,8 @@ theorem Tick_clauses (proc Role PC TPC Breach : Type) [Inhabited proc] [Inhabite
     vc_step (Tick_holding_owns (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach)) ha hi ht,
     vc_step (Tick_late_bound (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach)) ha hi ht,
     vc_step (Tick_dead_paths (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach)) ha hi ht,
+    vc_step (Tick_gap_bound (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach)) ha hi ht,
+    vc_step (Tick_seen_age (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach)) ha hi ht,
     vc_step (Tick_not_stale (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach)) ha hi ht,
     vc_step (Tick_lean_pcs (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach)) ha hi ht,
     vc_step (Tick_pi_pcs (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach)) ha hi ht,
@@ -763,6 +814,8 @@ theorem Start_clauses (proc Role PC TPC Breach : Type) [Inhabited proc] [Inhabit
     vc_step (Start_holding_owns (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
     vc_step (Start_late_bound (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
     vc_step (Start_dead_paths (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
+    vc_step (Start_gap_bound (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
+    vc_step (Start_seen_age (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
     vc_step (Start_not_stale (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
     vc_step (Start_lean_pcs (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
     vc_step (Start_pi_pcs (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
@@ -802,6 +855,8 @@ theorem Mkdir_clauses (proc Role PC TPC Breach : Type) [Inhabited proc] [Inhabit
     vc_step (Mkdir_holding_owns (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
     vc_step (Mkdir_late_bound (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
     vc_step (Mkdir_dead_paths (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
+    vc_step (Mkdir_gap_bound (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
+    vc_step (Mkdir_seen_age (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
     vc_step (Mkdir_not_stale (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
     vc_step (Mkdir_lean_pcs (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
     vc_step (Mkdir_pi_pcs (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
@@ -841,6 +896,8 @@ theorem Stat1_clauses (proc Role PC TPC Breach : Type) [Inhabited proc] [Inhabit
     vc_step (Stat1_holding_owns (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
     vc_step (Stat1_late_bound (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
     vc_step (Stat1_dead_paths (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
+    vc_step (Stat1_gap_bound (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
+    vc_step (Stat1_seen_age (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
     vc_step (Stat1_not_stale (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
     vc_step (Stat1_lean_pcs (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
     vc_step (Stat1_pi_pcs (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
@@ -862,6 +919,47 @@ theorem Stat1_clauses (proc Role PC TPC Breach : Type) [Inhabited proc] [Inhabit
     vc_step (Stat1_no_bad (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht⟩
 
 open Classical in
+theorem Clock1_clauses (proc Role PC TPC Breach : Type) [Inhabited proc] [Inhabited Role] [Inhabited PC] [Inhabited TPC]
+    [Inhabited Breach] [Role_EnumClass Role] [PC_EnumClass PC] [TPC_EnumClass TPC] [Breach_EnumClass Breach] (p : proc)
+    (th : Theory proc Role PC TPC Breach) (s s' : State (FieldAbstractType proc Role PC TPC Breach))
+    (ha : Assumptions (Theory proc Role PC TPC Breach) proc Role PC TPC Breach th) (hi : Clauses proc Role PC TPC Breach th s)
+    (ht : (Clock1.ext p : VeilM Mode.external (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) Unit).toTransitionDerived th s s') :
+    Clauses proc Role PC TPC Breach th s' :=
+  ⟨vc_step (Clock1_lean_commit_owned (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
+    vc_step (Clock1_lean_release_own (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
+    vc_step (Clock1_lean_takeover_observed (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
+    vc_step (Clock1_lean_fresh_commit (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
+    vc_step (Clock1_no_refresh_reuse (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
+    vc_step (Clock1_monotone (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
+    vc_step (Clock1_sibling (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
+    vc_step (Clock1_owns_holder (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
+    vc_step (Clock1_lock_held (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
+    vc_step (Clock1_holding_owns (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
+    vc_step (Clock1_late_bound (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
+    vc_step (Clock1_dead_paths (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
+    vc_step (Clock1_gap_bound (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
+    vc_step (Clock1_seen_age (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
+    vc_step (Clock1_not_stale (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
+    vc_step (Clock1_lean_pcs (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
+    vc_step (Clock1_pi_pcs (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
+    vc_step (Clock1_sync_pcs (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
+    vc_step (Clock1_age_pi (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
+    vc_step (Clock1_age_lean (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
+    vc_step (Clock1_sample_past (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
+    vc_step (Clock1_sample_lag (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
+    vc_step (Clock1_touched_lag (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
+    vc_step (Clock1_poll_past (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
+    vc_step (Clock1_poll_fresh (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
+    vc_step (Clock1_timer_hold (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
+    vc_step (Clock1_no_utimes (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
+    vc_step (Clock1_no_comp (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
+    vc_step (Clock1_lean_rec (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
+    vc_step (Clock1_snap_current (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
+    vc_step (Clock1_spent_below (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
+    vc_step (Clock1_lost_idle (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
+    vc_step (Clock1_no_bad (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht⟩
+
+open Classical in
 theorem Stat2_clauses (proc Role PC TPC Breach : Type) [Inhabited proc] [Inhabited Role] [Inhabited PC] [Inhabited TPC]
     [Inhabited Breach] [Role_EnumClass Role] [PC_EnumClass PC] [TPC_EnumClass TPC] [Breach_EnumClass Breach] (p : proc)
     (th : Theory proc Role PC TPC Breach) (s s' : State (FieldAbstractType proc Role PC TPC Breach))
@@ -880,6 +978,8 @@ theorem Stat2_clauses (proc Role PC TPC Breach : Type) [Inhabited proc] [Inhabit
     vc_step (Stat2_holding_owns (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
     vc_step (Stat2_late_bound (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
     vc_step (Stat2_dead_paths (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
+    vc_step (Stat2_gap_bound (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
+    vc_step (Stat2_seen_age (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
     vc_step (Stat2_not_stale (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
     vc_step (Stat2_lean_pcs (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
     vc_step (Stat2_pi_pcs (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
@@ -919,6 +1019,8 @@ theorem RmStale_clauses (proc Role PC TPC Breach : Type) [Inhabited proc] [Inhab
     vc_step (RmStale_holding_owns (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
     vc_step (RmStale_late_bound (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
     vc_step (RmStale_dead_paths (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
+    vc_step (RmStale_gap_bound (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
+    vc_step (RmStale_seen_age (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
     vc_step (RmStale_not_stale (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
     vc_step (RmStale_lean_pcs (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
     vc_step (RmStale_pi_pcs (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
@@ -958,6 +1060,8 @@ theorem Probe_clauses (proc Role PC TPC Breach : Type) [Inhabited proc] [Inhabit
     vc_step (Probe_holding_owns (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
     vc_step (Probe_late_bound (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
     vc_step (Probe_dead_paths (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
+    vc_step (Probe_gap_bound (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
+    vc_step (Probe_seen_age (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
     vc_step (Probe_not_stale (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
     vc_step (Probe_lean_pcs (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
     vc_step (Probe_pi_pcs (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
@@ -997,6 +1101,8 @@ theorem ProbeFail_clauses (proc Role PC TPC Breach : Type) [Inhabited proc] [Inh
     vc_step (ProbeFail_holding_owns (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
     vc_step (ProbeFail_late_bound (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
     vc_step (ProbeFail_dead_paths (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
+    vc_step (ProbeFail_gap_bound (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
+    vc_step (ProbeFail_seen_age (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
     vc_step (ProbeFail_not_stale (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
     vc_step (ProbeFail_lean_pcs (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
     vc_step (ProbeFail_pi_pcs (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
@@ -1036,6 +1142,8 @@ theorem Record_clauses (proc Role PC TPC Breach : Type) [Inhabited proc] [Inhabi
     vc_step (Record_holding_owns (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
     vc_step (Record_late_bound (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
     vc_step (Record_dead_paths (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
+    vc_step (Record_gap_bound (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
+    vc_step (Record_seen_age (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
     vc_step (Record_not_stale (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
     vc_step (Record_lean_pcs (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
     vc_step (Record_pi_pcs (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
@@ -1075,6 +1183,8 @@ theorem StartClock_clauses (proc Role PC TPC Breach : Type) [Inhabited proc] [In
     vc_step (StartClock_holding_owns (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
     vc_step (StartClock_late_bound (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
     vc_step (StartClock_dead_paths (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
+    vc_step (StartClock_gap_bound (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
+    vc_step (StartClock_seen_age (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
     vc_step (StartClock_not_stale (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
     vc_step (StartClock_lean_pcs (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
     vc_step (StartClock_pi_pcs (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
@@ -1114,6 +1224,8 @@ theorem Verify0_clauses (proc Role PC TPC Breach : Type) [Inhabited proc] [Inhab
     vc_step (Verify0_holding_owns (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
     vc_step (Verify0_late_bound (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
     vc_step (Verify0_dead_paths (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
+    vc_step (Verify0_gap_bound (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
+    vc_step (Verify0_seen_age (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
     vc_step (Verify0_not_stale (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
     vc_step (Verify0_lean_pcs (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
     vc_step (Verify0_pi_pcs (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
@@ -1153,6 +1265,8 @@ theorem Check1_clauses (proc Role PC TPC Breach : Type) [Inhabited proc] [Inhabi
     vc_step (Check1_holding_owns (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
     vc_step (Check1_late_bound (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
     vc_step (Check1_dead_paths (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
+    vc_step (Check1_gap_bound (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
+    vc_step (Check1_seen_age (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
     vc_step (Check1_not_stale (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
     vc_step (Check1_lean_pcs (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
     vc_step (Check1_pi_pcs (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
@@ -1192,6 +1306,8 @@ theorem Read_clauses (proc Role PC TPC Breach : Type) [Inhabited proc] [Inhabite
     vc_step (Read_holding_owns (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
     vc_step (Read_late_bound (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
     vc_step (Read_dead_paths (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
+    vc_step (Read_gap_bound (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
+    vc_step (Read_seen_age (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
     vc_step (Read_not_stale (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
     vc_step (Read_lean_pcs (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
     vc_step (Read_pi_pcs (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
@@ -1231,6 +1347,8 @@ theorem Send_clauses (proc Role PC TPC Breach : Type) [Inhabited proc] [Inhabite
     vc_step (Send_holding_owns (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
     vc_step (Send_late_bound (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
     vc_step (Send_dead_paths (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
+    vc_step (Send_gap_bound (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
+    vc_step (Send_seen_age (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
     vc_step (Send_not_stale (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
     vc_step (Send_lean_pcs (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
     vc_step (Send_pi_pcs (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
@@ -1270,6 +1388,8 @@ theorem Respond_clauses (proc Role PC TPC Breach : Type) [Inhabited proc] [Inhab
     vc_step (Respond_holding_owns (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
     vc_step (Respond_late_bound (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
     vc_step (Respond_dead_paths (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
+    vc_step (Respond_gap_bound (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
+    vc_step (Respond_seen_age (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
     vc_step (Respond_not_stale (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
     vc_step (Respond_lean_pcs (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
     vc_step (Respond_pi_pcs (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
@@ -1309,6 +1429,8 @@ theorem Abort_clauses (proc Role PC TPC Breach : Type) [Inhabited proc] [Inhabit
     vc_step (Abort_holding_owns (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
     vc_step (Abort_late_bound (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
     vc_step (Abort_dead_paths (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
+    vc_step (Abort_gap_bound (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
+    vc_step (Abort_seen_age (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
     vc_step (Abort_not_stale (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
     vc_step (Abort_lean_pcs (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
     vc_step (Abort_pi_pcs (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
@@ -1348,6 +1470,8 @@ theorem Poll_clauses (proc Role PC TPC Breach : Type) [Inhabited proc] [Inhabite
     vc_step (Poll_holding_owns (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
     vc_step (Poll_late_bound (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
     vc_step (Poll_dead_paths (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
+    vc_step (Poll_gap_bound (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
+    vc_step (Poll_seen_age (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
     vc_step (Poll_not_stale (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
     vc_step (Poll_lean_pcs (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
     vc_step (Poll_pi_pcs (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
@@ -1387,6 +1511,8 @@ theorem Sample_clauses (proc Role PC TPC Breach : Type) [Inhabited proc] [Inhabi
     vc_step (Sample_holding_owns (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
     vc_step (Sample_late_bound (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
     vc_step (Sample_dead_paths (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
+    vc_step (Sample_gap_bound (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
+    vc_step (Sample_seen_age (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
     vc_step (Sample_not_stale (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
     vc_step (Sample_lean_pcs (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
     vc_step (Sample_pi_pcs (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
@@ -1426,6 +1552,8 @@ theorem Touch_clauses (proc Role PC TPC Breach : Type) [Inhabited proc] [Inhabit
     vc_step (Touch_holding_owns (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
     vc_step (Touch_late_bound (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
     vc_step (Touch_dead_paths (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
+    vc_step (Touch_gap_bound (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
+    vc_step (Touch_seen_age (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
     vc_step (Touch_not_stale (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
     vc_step (Touch_lean_pcs (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
     vc_step (Touch_pi_pcs (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
@@ -1465,6 +1593,8 @@ theorem RecordTouch_clauses (proc Role PC TPC Breach : Type) [Inhabited proc] [I
     vc_step (RecordTouch_holding_owns (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
     vc_step (RecordTouch_late_bound (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
     vc_step (RecordTouch_dead_paths (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
+    vc_step (RecordTouch_gap_bound (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
+    vc_step (RecordTouch_seen_age (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
     vc_step (RecordTouch_not_stale (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
     vc_step (RecordTouch_lean_pcs (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
     vc_step (RecordTouch_pi_pcs (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
@@ -1504,6 +1634,8 @@ theorem Stage_clauses (proc Role PC TPC Breach : Type) [Inhabited proc] [Inhabit
     vc_step (Stage_holding_owns (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
     vc_step (Stage_late_bound (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
     vc_step (Stage_dead_paths (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
+    vc_step (Stage_gap_bound (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
+    vc_step (Stage_seen_age (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
     vc_step (Stage_not_stale (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
     vc_step (Stage_lean_pcs (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
     vc_step (Stage_pi_pcs (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
@@ -1543,6 +1675,8 @@ theorem PreVerify_clauses (proc Role PC TPC Breach : Type) [Inhabited proc] [Inh
     vc_step (PreVerify_holding_owns (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
     vc_step (PreVerify_late_bound (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
     vc_step (PreVerify_dead_paths (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
+    vc_step (PreVerify_gap_bound (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
+    vc_step (PreVerify_seen_age (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
     vc_step (PreVerify_not_stale (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
     vc_step (PreVerify_lean_pcs (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
     vc_step (PreVerify_pi_pcs (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
@@ -1582,6 +1716,8 @@ theorem Rename_clauses (proc Role PC TPC Breach : Type) [Inhabited proc] [Inhabi
     vc_step (Rename_holding_owns (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
     vc_step (Rename_late_bound (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
     vc_step (Rename_dead_paths (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
+    vc_step (Rename_gap_bound (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
+    vc_step (Rename_seen_age (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
     vc_step (Rename_not_stale (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
     vc_step (Rename_lean_pcs (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
     vc_step (Rename_pi_pcs (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
@@ -1621,6 +1757,8 @@ theorem Check2_clauses (proc Role PC TPC Breach : Type) [Inhabited proc] [Inhabi
     vc_step (Check2_holding_owns (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
     vc_step (Check2_late_bound (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
     vc_step (Check2_dead_paths (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
+    vc_step (Check2_gap_bound (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
+    vc_step (Check2_seen_age (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
     vc_step (Check2_not_stale (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
     vc_step (Check2_lean_pcs (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
     vc_step (Check2_pi_pcs (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
@@ -1660,6 +1798,8 @@ theorem Write_clauses (proc Role PC TPC Breach : Type) [Inhabited proc] [Inhabit
     vc_step (Write_holding_owns (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
     vc_step (Write_late_bound (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
     vc_step (Write_dead_paths (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
+    vc_step (Write_gap_bound (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
+    vc_step (Write_seen_age (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
     vc_step (Write_not_stale (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
     vc_step (Write_lean_pcs (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
     vc_step (Write_pi_pcs (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
@@ -1699,6 +1839,8 @@ theorem Release_clauses (proc Role PC TPC Breach : Type) [Inhabited proc] [Inhab
     vc_step (Release_holding_owns (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
     vc_step (Release_late_bound (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
     vc_step (Release_dead_paths (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
+    vc_step (Release_gap_bound (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
+    vc_step (Release_seen_age (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
     vc_step (Release_not_stale (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
     vc_step (Release_lean_pcs (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
     vc_step (Release_pi_pcs (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
@@ -1738,6 +1880,8 @@ theorem RelStat_clauses (proc Role PC TPC Breach : Type) [Inhabited proc] [Inhab
     vc_step (RelStat_holding_owns (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
     vc_step (RelStat_late_bound (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
     vc_step (RelStat_dead_paths (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
+    vc_step (RelStat_gap_bound (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
+    vc_step (RelStat_seen_age (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
     vc_step (RelStat_not_stale (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
     vc_step (RelStat_lean_pcs (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
     vc_step (RelStat_pi_pcs (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
@@ -1777,6 +1921,8 @@ theorem RelRm_clauses (proc Role PC TPC Breach : Type) [Inhabited proc] [Inhabit
     vc_step (RelRm_holding_owns (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
     vc_step (RelRm_late_bound (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
     vc_step (RelRm_dead_paths (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
+    vc_step (RelRm_gap_bound (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
+    vc_step (RelRm_seen_age (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
     vc_step (RelRm_not_stale (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
     vc_step (RelRm_lean_pcs (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
     vc_step (RelRm_pi_pcs (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
@@ -1816,6 +1962,8 @@ theorem TimerStat_clauses (proc Role PC TPC Breach : Type) [Inhabited proc] [Inh
     vc_step (TimerStat_holding_owns (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
     vc_step (TimerStat_late_bound (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
     vc_step (TimerStat_dead_paths (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
+    vc_step (TimerStat_gap_bound (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
+    vc_step (TimerStat_seen_age (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
     vc_step (TimerStat_not_stale (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
     vc_step (TimerStat_lean_pcs (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
     vc_step (TimerStat_pi_pcs (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
@@ -1855,6 +2003,8 @@ theorem TimerUtimes_clauses (proc Role PC TPC Breach : Type) [Inhabited proc] [I
     vc_step (TimerUtimes_holding_owns (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
     vc_step (TimerUtimes_late_bound (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
     vc_step (TimerUtimes_dead_paths (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
+    vc_step (TimerUtimes_gap_bound (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
+    vc_step (TimerUtimes_seen_age (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
     vc_step (TimerUtimes_not_stale (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
     vc_step (TimerUtimes_lean_pcs (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
     vc_step (TimerUtimes_pi_pcs (Theory proc Role PC TPC Breach) (State (FieldAbstractType proc Role PC TPC Breach)) proc Role PC TPC Breach (FieldAbstractType proc Role PC TPC Breach) p) ha hi ht,
@@ -1888,7 +2038,7 @@ theorem initializer_clauses (proc Role PC TPC Breach : Type) [Inhabited proc] [I
     fieldRepresentationSetSimpPost] at ht
   simp only [setIn] at ht
   subst ht
-  simp only [Clauses, Invariants, lean_commit_owned, lean_release_own, lean_takeover_observed, lean_fresh_commit, no_refresh_reuse, monotone, sibling, owns_holder, lock_held, holding_owns, late_bound, dead_paths, not_stale, lean_pcs, pi_pcs, sync_pcs, age_pi, age_lean, sample_past, sample_lag, touched_lag, poll_past, poll_fresh, timer_hold, no_utimes, no_comp, lean_rec, snap_current, spent_below, lost_idle, no_bad]
+  simp only [Clauses, Invariants, lean_commit_owned, lean_release_own, lean_takeover_observed, lean_fresh_commit, no_refresh_reuse, monotone, sibling, owns_holder, lock_held, holding_owns, late_bound, dead_paths, gap_bound, seen_age, not_stale, lean_pcs, pi_pcs, sync_pcs, age_pi, age_lean, sample_past, sample_lag, touched_lag, poll_past, poll_fresh, timer_hold, no_utimes, no_comp, lean_rec, snap_current, spent_below, lost_idle, no_bad]
   simp only [getFrom, readFrom, id, dsimpFieldRepresentationGet, isLean, isSync, isWriter, holding]
   have hd := (PC_EnumClass.distinct (PC := PC))
   have ht := (TPC_EnumClass.distinct (TPC := TPC))
@@ -1912,6 +2062,7 @@ theorem reachable_invariants (proc Role PC TPC Breach : Type) [Inhabited proc] [
   | Start p => exact Start_clauses proc Role PC TPC Breach p th s s' ha hi ht
   | Mkdir p => exact Mkdir_clauses proc Role PC TPC Breach p th s s' ha hi ht
   | Stat1 p => exact Stat1_clauses proc Role PC TPC Breach p th s s' ha hi ht
+  | Clock1 p => exact Clock1_clauses proc Role PC TPC Breach p th s s' ha hi ht
   | Stat2 p => exact Stat2_clauses proc Role PC TPC Breach p th s s' ha hi ht
   | RmStale p => exact RmStale_clauses proc Role PC TPC Breach p th s s' ha hi ht
   | Probe p => exact Probe_clauses proc Role PC TPC Breach p th s s' ha hi ht
