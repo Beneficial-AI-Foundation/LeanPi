@@ -1,0 +1,906 @@
+import VersoManual
+import VersoBlueprint
+
+open Lean Verso Doc Elab
+open Verso.Genre.Manual
+open Verso.Code.External
+open SubVerso.Highlighting
+open Verso.Output.Html
+
+namespace LeanPiDocs
+
+/-- The commit of LeanPi that source links name when `source-revision` does not exist. -/
+def defaultSourceRevision : String := "b0579f758e121cb7902bb003b3a5c172a2d653f1"
+
+/-- Placeholder replaced at render time by `sourceRevision`, so a compiled book never
+hardcodes a stale commit. -/
+def revisionPlaceholder : String := "{revision}"
+
+/-- Source links for this repository's declarations. The commit comes from `sourceRevision`. -/
+def repositorySourceUrl : String :=
+  "https://github.com/Beneficial-AI-Foundation/LeanPi/blob/" ++ revisionPlaceholder ++ "/"
+
+/-- The commit that source links to this repository name: the content of `source-revision` in
+the directory where the site is rendered (`docs/`), or `defaultSourceRevision` when absent. -/
+def sourceRevision : IO String := do
+  let path : System.FilePath := "source-revision"
+  unless (← path.pathExists) do
+    return defaultSourceRevision
+  let revision := (← IO.FS.readFile path).trimAscii.toString
+  unless revision.length == 40 && revision.toList.all (fun c => c.isDigit || ('a' ≤ c && c ≤ 'f')) do
+    throw <| IO.userError
+      s!"source-revision must hold one 40-digit lowercase hexadecimal commit hash, found {repr revision}"
+  return revision
+
+/-- Where the source of a module lives: the local file the card is checked against (Lake runs
+the elaborator in `docs/`, whose parent is the repository root) and the public URL it links to. -/
+def moduleSource (modName : String) : Option (String × String) :=
+  let modulePath := modName.replace "." "/" ++ ".lean"
+  if modName.startsWith "LeanPi." || modName == "LeanPi" then
+    some ("../" ++ modulePath, repositorySourceUrl ++ modulePath)
+  else if modName.startsWith "LeanPiSpec." || modName.startsWith "LeanPiSpecSlow." then
+    some ("../" ++ modulePath, repositorySourceUrl ++ modulePath)
+  else if modName.startsWith "LeanPiDocs." || modName == "LeanPiDocs" then
+    some (modulePath, repositorySourceUrl ++ "docs/" ++ modulePath)
+  else none
+
+structure DeclarationConfig where
+  name : Name
+  part : String := "full"
+  docstrings : Bool := true
+  /-- With `-comments`, drop every comment inside the shown range, including
+  field and binder docstrings, together with the whitespace after it. -/
+  comments : Bool := true
+
+instance {m : Type → Type} [Monad m] [MonadError m] :
+    Verso.ArgParse.FromArgs DeclarationConfig m where
+  fromArgs := DeclarationConfig.mk <$> .positional `name .name <*>
+    .namedD `part .string "full" <*> .flag `docstrings true <*> .flag `comments true
+
+/-- Keep a source interval while retaining token hovers and tactic-goal data. -/
+private partial def window (hl : Highlighted) (start stop : Nat) : Highlighted :=
+  if stop <= start then .empty else
+  match hl with
+  | .text s => .text <| SubVerso.Compat.String.take
+      (SubVerso.Compat.String.drop s start) (stop - start)
+  | .unparsed s => .unparsed <| SubVerso.Compat.String.take
+      (SubVerso.Compat.String.drop s start) (stop - start)
+  | .token tok =>
+      let text := SubVerso.Compat.String.take
+        (SubVerso.Compat.String.drop tok.content start) (stop - start)
+      if text.isEmpty then .empty else .token { tok with content := text }
+  | .point .. => .empty
+  | .span info content =>
+      let kept := window content start stop
+      if kept.isEmpty then .empty else .span info kept
+  | .tactics info first last content =>
+      let kept := window content start stop
+      if kept.isEmpty then .empty else .tactics info first last kept
+  | .seq children => Id.run do
+      let mut offset := 0
+      let mut out := #[]
+      for child in children do
+        let width := child.toString.length
+        if (width == 0 && start <= offset && offset < stop) ||
+            (offset < stop && start < offset + width) then
+          out := out.push (window child (start - offset) (stop - offset))
+        offset := offset + width
+      return .seq out
+
+#guard (window (.point .warning (.text "diagnostic, not source")) 0 1).isEmpty
+#guard (window (.seq #[.text "a", .point .warning (.text "diagnostic"), .text "b"]) 0 2).toString == "ab"
+
+/-- Read the original spelling of a highlighted leaf. SubVerso normalizes
+identifier names, so a token may omit the source's guillemets. No other
+character difference is accepted. -/
+private def sourceLeaf (expected : String) (identifier : Bool) :
+    StateT (List Char) (Except String) String := do
+  if expected.isEmpty then return ""
+  let mut out := ""
+  for c in expected.toList do
+    let mut remaining ← get
+    if identifier then
+      while remaining.head? != some c &&
+          (remaining.head? == some '«' || remaining.head? == some '»') do
+        out := out.push remaining.head!
+        remaining := remaining.tail!
+    match remaining with
+    | actual :: rest =>
+      unless actual == c do
+        throw s!"Source token mismatch: expected '{c}', found '{actual}'"
+      out := out.push actual
+      set rest
+    | [] => throw "Source ended before the highlighted declaration"
+  if identifier then
+    while (← get).head? == some '»' do
+      out := out.push '»'
+      modify List.tail!
+  return out
+
+private partial def sourceTokens : Highlighted → StateT (List Char) (Except String) Highlighted
+  | .text s => .text <$> sourceLeaf s false
+  | .unparsed s => .unparsed <$> sourceLeaf s false
+  | .token tok => do
+    let content ← sourceLeaf tok.content true
+    return .token { tok with content }
+  | .point .. => pure .empty
+  | .span info content => .span info <$> sourceTokens content
+  | .tactics info first last content => .tactics info first last <$> sourceTokens content
+  | .seq children => .seq <$> children.mapM sourceTokens
+
+private def sourceSpelling (source : String) (hl : Highlighted) : Except String Highlighted := do
+  let (result, rest) ← (sourceTokens hl).run source.toList
+  unless rest.isEmpty do throw "Source extends beyond the highlighted declaration"
+  unless result.toString == source do throw "Restored declaration source does not match"
+  return result
+
+/-- Locate the declaration's first top-level `:=`, `where`, or equation bar.
+Ignore comments, strings, and nested binders so binder defaults do not split a signature. -/
+private def boundaries (source : String) : Nat × Option Nat × Option Nat := Id.run do
+  let chars := source.toList.toArray
+  let mut depth := 0
+  let mut comments := 0
+  let mut lineComment := false
+  let mut quoted := false
+  let mut escaped := false
+  let mut skipNext := false
+  let mut atLineStart := true
+  let mut firstCommentIsDoc := false
+  let mut docEnd := 0
+  for i in [:chars.size] do
+    if skipNext then
+      skipNext := false
+      continue
+    let c := chars[i]!
+    let next := chars[i + 1]?.getD '\x00'
+    if comments > 0 then
+      if c == '/' && next == '-' then
+        comments := comments + 1
+        skipNext := true
+      else if c == '-' && next == '/' then
+        comments := comments - 1
+        skipNext := true
+        if comments == 0 && firstCommentIsDoc then
+          docEnd := i + 2
+          firstCommentIsDoc := false
+      continue
+    if lineComment then
+      if c == '\n' then
+        lineComment := false
+        atLineStart := true
+      continue
+    if quoted then
+      if escaped then escaped := false
+      else if c == '\\' then escaped := true
+      else if c == '"' then quoted := false
+      continue
+    if c == '/' && next == '-' then
+      firstCommentIsDoc := docEnd == 0 && atLineStart && chars[i + 2]?.getD '\x00' == '-'
+      comments := 1
+      skipNext := true
+      continue
+    if c == '-' && next == '-' then
+      lineComment := true
+      skipNext := true
+      continue
+    if c == '"' then
+      quoted := true
+      atLineStart := false
+      continue
+    if c == '(' || c == '[' || c == '{' then depth := depth + 1
+    else if c == ')' || c == ']' || c == '}' then depth := depth - 1
+    if depth == 0 then
+      if c == ':' && next == '=' then return (docEnd, some i, some (i + 2))
+      if c == '|' && atLineStart then return (docEnd, some i, some i)
+      if c == 'w' && chars[i + 1]?.getD '\x00' == 'h' &&
+          chars[i + 2]?.getD '\x00' == 'e' && chars[i + 3]?.getD '\x00' == 'r' &&
+          chars[i + 4]?.getD '\x00' == 'e' &&
+          (i == 0 || (chars[i - 1]!).isWhitespace) &&
+          (chars[i + 5]?.getD ' ').isWhitespace then
+        return (docEnd, some i, some i)
+    if c == '\n' then atLineStart := true
+    else if !c.isWhitespace then atLineStart := false
+  return (docEnd, none, none)
+
+/-- The intervals of `[first, last)` that lie outside comments. Each block or
+line comment is removed together with the whitespace that follows it, so the
+next source line keeps its own indentation. Strings are skipped. -/
+private def commentFree (source : String) (first last : Nat) : Array (Nat × Nat) := Id.run do
+  let chars := source.toList.toArray
+  let at_ (j : Nat) : Char := if j < last then chars[j]?.getD '\x00' else '\x00'
+  let mut out : Array (Nat × Nat) := #[]
+  let mut keepFrom := first
+  let mut i := first
+  let mut quoted := false
+  let mut escaped := false
+  while i < last do
+    let c := at_ i
+    if quoted then
+      if escaped then escaped := false
+      else if c == '\\' then escaped := true
+      else if c == '"' then quoted := false
+      i := i + 1
+      continue
+    if c == '"' then
+      quoted := true
+      i := i + 1
+      continue
+    let block := c == '/' && at_ (i + 1) == '-'
+    let line := c == '-' && at_ (i + 1) == '-'
+    if !(block || line) then
+      i := i + 1
+      continue
+    let mut j := i + 2
+    if block then
+      let mut depth := 1
+      while j < last && depth > 0 do
+        if at_ j == '/' && at_ (j + 1) == '-' then
+          depth := depth + 1
+          j := j + 2
+        else if at_ j == '-' && at_ (j + 1) == '/' then
+          depth := depth - 1
+          j := j + 2
+        else j := j + 1
+    else
+      while j < last && at_ j != '\n' do j := j + 1
+    while j < last && (at_ j).isWhitespace do j := j + 1
+    if keepFrom < i then out := out.push (keepFrom, i)
+    keepFrom := j
+    i := j
+  if keepFrom < last then out := out.push (keepFrom, last)
+  return out
+
+private def declarationWindow (env : Environment) (name : Name) (part : String)
+    (docstrings comments : Bool) (hl : Highlighted) : Except String Highlighted := do
+  let source := hl.toString
+  let (docEnd, signatureEnd?, bodyStart?) := boundaries source
+  let start := if docstrings then 0 else docEnd
+  let (first, last) ← match part with
+    | "full" => pure (start, source.length)
+    | "signature" => pure (start, signatureEnd?.getD source.length)
+    | "body" | "proof" =>
+        let some bodyStart := bodyStart?
+          | throw s!"{name} has no declaration body"
+        if part == "proof" && !(env.find? name |>.any fun c => c matches .thmInfo _) then
+          throw s!"{name} is not a theorem; use (part := \"body\")"
+        pure (bodyStart, source.length)
+    | other => throw s!"Unknown part '{other}'; expected full, signature, body, or proof"
+  let selected := SubVerso.Compat.String.take
+    (SubVerso.Compat.String.drop source first) (last - first)
+  let leftTrim := (selected.takeWhile Char.isWhitespace).toString.length
+  let trimmed := selected.trimAscii.toString
+  if trimmed.isEmpty then throw s!"No {part} source found for {name}"
+  let beginAt := first + leftTrim
+  if !comments then
+    let slice (a b : Nat) : String :=
+      SubVerso.Compat.String.take (SubVerso.Compat.String.drop source a) (b - a)
+    let mut kept := commentFree source beginAt (beginAt + trimmed.length)
+    if let some (a, b) := kept.back? then
+      let tail := slice a b
+      let width := (tail.toList.reverse.takeWhile Char.isWhitespace).length
+      kept := if b - width ≤ a then kept.pop else kept.set! (kept.size - 1) (a, b - width)
+    if kept.isEmpty then throw s!"No {part} source outside comments for {name}"
+    let expected := String.join (kept.map (fun (a, b) => slice a b)).toList
+    let result := Highlighted.seq (kept.map (fun (a, b) => window hl a b))
+    unless result.toString == expected do
+      throw s!"Highlighted source range mismatch for {name} ({part}, -comments)"
+    return result
+  let result := window hl beginAt (beginAt + trimmed.length)
+  unless result.toString == trimmed do
+    throw s!"Highlighted source range mismatch for {name} ({part})"
+  return result
+
+private def declarationCardCss : String := r#"
+.bp_declaration_card {
+  min-width: 0;
+  margin: 1rem 0 0.4rem;
+  border: 1px solid var(--bp-color-border);
+  border-radius: 0.7rem;
+  background: var(--bp-color-surface);
+  overflow: hidden;
+}
+.bp_declaration_card > summary {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  flex-wrap: wrap;
+  padding: 0.65rem 0.85rem;
+  cursor: pointer;
+  list-style: none;
+  background: var(--bp-color-surface-muted);
+  color: var(--bp-color-text-strong);
+}
+.bp_declaration_card > summary::-webkit-details-marker { display: none; }
+.bp_declaration_card > summary::after {
+  content: "";
+  width: 0.45rem;
+  height: 0.45rem;
+  margin-left: auto;
+  border-right: 2px solid currentColor;
+  border-bottom: 2px solid currentColor;
+  transform: rotate(-45deg);
+}
+.bp_declaration_card[open] > summary {
+  border-bottom: 1px solid var(--bp-color-border);
+}
+.bp_declaration_card[open] > summary::after { transform: rotate(45deg); }
+.bp_declaration_card > summary:focus-visible {
+  outline: 2px solid var(--bp-color-accent-info);
+  outline-offset: -2px;
+}
+.bp_declaration_card_pill {
+  padding: 0.18rem 0.6rem;
+  border: 1px solid var(--bp-color-accent-info);
+  border-radius: 999px;
+  color: var(--bp-color-accent-info);
+  font-weight: 600;
+  font-size: 0.8rem;
+}
+.bp_declaration_card_name {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.bp_declaration_card_hint {
+  color: var(--bp-color-text-muted);
+  font-size: 0.8rem;
+}
+.bp_declaration_card_body {
+  min-width: 0;
+  padding: 0.9rem 1rem;
+}
+.bp_declaration_card_body > code.hl.lean.block {
+  max-width: 100%;
+  overflow-x: auto;
+  white-space: pre;
+  line-height: 1.5;
+  font-size: 0.9rem;
+}
+/* Text labels carry provenance; colour provides a redundant visual cue. */
+.bp_declaration_card[data-provenance="Kernel"] .bp_declaration_card_pill {
+  background: #fef3c7; color: #92400e;
+}
+.bp_declaration_card[data-provenance="Theorems"] .bp_declaration_card_pill {
+  background: #ede9fe; color: #5b21b6;
+}
+.bp_declaration_card[data-provenance="Traces"] .bp_declaration_card_pill {
+  background: #e0f2fe; color: #075985;
+}
+.bp_declaration_card[data-provenance="Veil model"] .bp_declaration_card_pill {
+  background: #dcfce7; color: #166534;
+}
+.bp_declaration_card[data-provenance="Lean spec"] .bp_declaration_card_pill {
+  background: #e0e7ff; color: #3730a3;
+}
+.bp_declaration_card[data-provenance="TLA+ model"] .bp_declaration_card_pill {
+  background: #ccfbf1; color: #115e59;
+}
+.bp_declaration_card[data-provenance="Script"] .bp_declaration_card_pill {
+  background: #f1f5f9; color: #334155;
+}
+.bp_declaration_card[data-provenance="LeanPi"] .bp_declaration_card_pill {
+  background: #dbeafe; color: #1e40af;
+}
+/* Keep Blueprint's heading status but hide its duplicate signature panel. */
+.bp_wrapper:has(> .bp_content .bp_declaration_card) + .bp_code_panel_wrapper {
+  display: none;
+}
+@media (max-width: 640px) {
+  .bp_declaration_card > summary { padding: 0.55rem 0.65rem; }
+  .bp_declaration_card_body { padding: 0.65rem; }
+}
+"#
+
+private def provenanceForSource (sourcePath : String) : String :=
+  if (sourcePath.splitOn "/tla/").length > 1 then "TLA+ model"
+  else if (sourcePath.splitOn "/scripts/").length > 1 then "Script"
+  else if (sourcePath.splitOn "/LeanPiSpec/ConfigLockKernel.lean").length > 1 ||
+      (sourcePath.splitOn "/LeanPiSpec/AuthLockKernel.lean").length > 1 ||
+      (sourcePath.splitOn "/LeanPiSpec/AuthLockRefines.lean").length > 1 ||
+      (sourcePath.splitOn "/LeanPiSpec/LockModel.lean").length > 1 then "Lean spec"
+  else if (sourcePath.splitOn "/LeanPiSpec").length > 1 then "Veil model"
+  else if (sourcePath.splitOn "Theorems.lean").length > 1 then "Theorems"
+  else if (sourcePath.splitOn "Traces.lean").length > 1 then "Traces"
+  else if (sourcePath.splitOn "/LeanPi/Lifecycle.lean").length > 1 ||
+      (sourcePath.splitOn "/LeanPi/Lock.lean").length > 1 then "Kernel"
+  else "LeanPi"
+
+block_extension Block.declarationCard (name part sourcePath : String) where
+  data := toJson (name, part, sourcePath)
+  traverse _ _ _ := pure none
+  extraCss := [declarationCardCss]
+  toTeX := none
+  toHtml := some <| fun _ goB _ data blocks => do
+    let (name, part, sourcePath) :=
+      (fromJson? (α := String × String × String) data).toOption.getD ("", "full", "")
+    let shortName := (name.splitOn ".").getLast!
+    let view := if part == "full" then "source" else part
+    let provenance := provenanceForSource sourcePath
+    let code ← blocks.mapM goB
+    let sourceUrl := sourcePath.replace revisionPlaceholder (← sourceRevision)
+    pure <| tag "details" #[("class", "bp_declaration_card"), ("open", ""), ("data-provenance", provenance)]
+      (.seq #[
+        tag "summary" #[("title", name)] (.seq #[
+          tag "span" #[("class", "bp_declaration_card_pill")] (.text true provenance),
+          tag "code" #[("class", "bp_declaration_card_name")] (.text true shortName),
+          tag "span" #[("class", "bp_declaration_card_hint")]
+            (.text true s!"{view} · hover names for types")
+        ]),
+        tag "div" #[("class", "bp_declaration_card_body")] (.seq code),
+        tag "a" #[("class", "bp_source_link"), ("href", sourceUrl), ("data-declaration", name)]
+          (.text true "Source file")
+      ])
+
+/-- Native Verso code block for an imported declaration, without source markers
+or a hand-copied excerpt. Use `(lean := "...")` on the enclosing Blueprint node
+for its compiled status and cross-references. -/
+@[code_block]
+def declaration : CodeBlockExpanderOf DeclarationConfig
+  | cfg, contents => do
+    unless contents.getString.trimAscii.isEmpty do
+      throwErrorAt contents "Leave this block empty; its code comes from the imported declaration"
+    let env ← getEnv
+    let some idx := env.getModuleIdxFor? cfg.name
+      | throwError "Import the module that defines {cfg.name}"
+    let modName := env.header.moduleNames[idx.toNat]!
+    let items ← loadModuleContent (Syntax.mkStrLit ".") modName.toString
+    let hits := items.filter (·.defines.contains cfg.name)
+    unless hits.size == 1 do
+      throwError "Expected one highlighted command for {cfg.name} in {modName}, found {hits.size}"
+    let some (originalPath, sourcePath) := moduleSource modName.toString
+      | throwError "{cfg.name}: only LeanPi, LeanPiSpec and LeanPiDocs declarations have source links"
+    let original ← IO.FS.readFile (System.FilePath.mk originalPath)
+    let normalized := hits[0]!.code.toString
+    let code ← if (original.splitOn normalized.trimAscii.toString).length > 1 then
+      pure hits[0]!.code
+    else do
+      let some (first, last) := hits[0]!.range
+        | throwError "No original source range for {cfg.name}"
+      let positions := FileMap.ofString original
+      let source := (SubVerso.Compat.String.Pos.extract original
+        (positions.ofPosition first) (positions.ofPosition last)).trimAscii.toString
+      let leftTrim := (normalized.takeWhile Char.isWhitespace).toString.length
+      let trimmed := normalized.trimAscii.toString
+      let code := window hits[0]!.code leftTrim (leftTrim + trimmed.length)
+      match sourceSpelling source code with
+      | .ok code => pure code
+      | .error reason => throwError
+          "{cfg.name}: {reason}\nOriginal command: {repr source}\nHighlighted command: {repr code.toString}"
+    let hl ← match declarationWindow env cfg.name cfg.part cfg.docstrings cfg.comments code with
+      | .ok hl => pure hl
+      | .error reason => throwError "{reason}"
+    let source ← ``(ExternalCode.leanBlock (genre := Verso.Genre.Manual)
+      $(quote hl) $(quote ({} : CodeConfig)))
+    ``(Verso.Doc.Block.other
+      (Block.declarationCard $(quote cfg.name.toString) $(quote cfg.part) $(quote sourcePath)) #[$source])
+
+private def mathCodeCss : String := r#"
+.content-wrapper p > code:not(.bp_math) { overflow-wrap: anywhere; white-space: normal; }
+.content-wrapper:has(.bp_math_code) { max-width: 90rem; }
+/* Apply at every section depth: a `##` subsection is a nested `section`, and capping
+   it would squeeze its math/code pairs into the prose column. */
+.content-wrapper:has(.bp_math_code) section { max-width: none; }
+.content-wrapper:has(.bp_math_code) section > :not(.bp_wrapper):not(section) {
+  max-width: 75ch;
+  margin-left: auto;
+  margin-right: auto;
+}
+.bp_math_code {
+  display: grid;
+  grid-template-columns: minmax(18rem, 0.85fr) minmax(0, 1.15fr);
+  gap: 1.5rem;
+  align-items: start;
+}
+.bp_math_code > div { min-width: 0; }
+.bp_math_code .bp_declaration_card { margin-top: 0; }
+.bp_math_code .bp_pair_prose,
+.bp_math_code .bp_pair_prose p,
+.bp_math_code .bp_pair_prose li {
+  font-family: Georgia, "Times New Roman", serif;
+  line-height: 1.7;
+}
+.bp_math_code .bp_declaration_card_body > code.hl.lean.block {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.bp_math_code .katex-display { overflow-x: auto; overflow-y: hidden; padding: 0.2rem 0; }
+@media (max-width: 1050px) {
+  .bp_math_code { grid-template-columns: minmax(0, 1fr); }
+  .bp_math_code .bp_pair_prose { order: -1; }
+}
+"#
+
+block_extension Block.mathCode where
+  traverse _ _ _ := pure none
+  extraCss := [mathCodeCss]
+  toTeX := none
+  toHtml := some <| fun _ goB _ _ blocks => do
+    let some source := blocks[0]?
+      | Verso.reportError "A math/code pair requires a source block" *> pure .empty
+    let code ← goB source
+    let prose ← (blocks.drop 1).mapM goB
+    pure <| tag "div" #[("class", "bp_math_code")] (.seq #[
+      tag "div" #[("class", "bp_pair_prose")] (.seq prose),
+      tag "div" #[("class", "bp_source")] code])
+
+/-- Pair mathematical prose with imported source, retaining declaration view options. -/
+@[directive]
+def pair : DirectiveExpanderOf DeclarationConfig
+  | cfg, contents => do
+    let source ← declaration cfg (Syntax.mkStrLit "")
+    let prose ← contents.mapM elabBlock
+    ``(Verso.Doc.Block.other Block.mathCode #[ $source, $[$prose],* ])
+
+/-! ## Verbatim source fallback for Veil specs (without re-running `#model_check`)
+
+`LeanPiSpec/Lifecycle.lean` runs `#model_check` and `#temporal_check` commands at elaboration
+time (~4 minutes including a 10.46M-state run), so highlighting it with `subverso-extract-mod`
+would re-run those checks on every docs build. `sourcePair` renders verbatim source slices in
+the exact same `.bp_math_code` + `.bp_declaration_card` box without importing `LeanPiSpec`. -/
+
+private def veilKeywords : List String := [
+  "abbrev", "action", "after_init", "axiom", "by", "cases", "class", "def",
+  "deriving", "do", "else", "end", "enum", "example", "for", "fun", "if",
+  "immutable", "import", "in", "individual", "inductive", "instance",
+  "invariant", "lemma", "let", "match", "module", "mut", "namespace",
+  "noncomputable", "opaque", "open", "private", "procedure", "protected",
+  "public", "repeat", "require", "return", "safety", "set_option", "structure",
+  "temporal", "termination", "then", "theorem", "try", "type", "variable",
+  "veil", "where", "with"
+]
+
+private def veilTypes : List String := [
+  "Bool", "Char", "IO", "Int", "List", "Nat", "Option", "Prop", "String",
+  "Type", "Unit"
+]
+
+private def isIdentStart (c : Char) : Bool :=
+  c.isAlpha || c == '_' || c == '#'
+
+private def isIdentRest (c : Char) : Bool :=
+  c.isAlphanum || c == '_' || c == '\'' || c == '?' || c == '!'
+
+private def scanWhile (source : String) (start : String.Pos.Raw) (p : Char → Bool) :
+    String.Pos.Raw :=
+  Id.run do
+    let mut pos := start
+    while !pos.atEnd source do
+      if p (pos.get source) then pos := pos.next source else break
+    return pos
+
+private def scanLineComment (source : String) (start : String.Pos.Raw) : String.Pos.Raw :=
+  Id.run do
+    let mut pos := start
+    while !pos.atEnd source do
+      if pos.get source == '\n' then break
+      pos := pos.next source
+    return pos
+
+private def scanBlockComment (source : String) (start : String.Pos.Raw) : String.Pos.Raw :=
+  Id.run do
+    let mut pos := start.next source
+    if !pos.atEnd source then pos := pos.next source
+    let mut depth : Nat := 1
+    while !pos.atEnd source && depth > 0 do
+      let c := pos.get source
+      let next := pos.next source
+      if c == '/' && !next.atEnd source && next.get source == '-' then
+        depth := depth + 1
+        pos := next.next source
+      else if c == '-' && !next.atEnd source && next.get source == '/' then
+        depth := depth - 1
+        pos := next.next source
+      else
+        pos := next
+    return pos
+
+private def scanString (source : String) (start : String.Pos.Raw) : String.Pos.Raw :=
+  Id.run do
+    let mut pos := start.next source
+    let mut escaped := false
+    while !pos.atEnd source do
+      let c := pos.get source
+      pos := pos.next source
+      if escaped then escaped := false
+      else if c == '\\' then escaped := true
+      else if c == '"' then break
+    return pos
+
+private def highlightVerbatim (source : String) : Verso.Output.Html :=
+  Id.run do
+    let mut pos : String.Pos.Raw := 0
+    let mut out : Array Verso.Output.Html := #[]
+    while !pos.atEnd source do
+      let c := pos.get source
+      let nextPos := pos.next source
+      if c == '-' && !nextPos.atEnd source && nextPos.get source == '-' then
+        let stop := scanLineComment source pos
+        out := out.push <| tag "span" #[("class", "comment")] (.text true (pos.extract source stop))
+        pos := stop
+      else if c == '/' && !nextPos.atEnd source && nextPos.get source == '-' then
+        let stop := scanBlockComment source pos
+        out := out.push <| tag "span" #[("class", "comment")] (.text true (pos.extract source stop))
+        pos := stop
+      else if c == '"' then
+        let stop := scanString source pos
+        out := out.push <| tag "span" #[("class", "literal string")] (.text true (pos.extract source stop))
+        pos := stop
+      else if isIdentStart c then
+        let stop := scanWhile source nextPos isIdentRest
+        let txt := pos.extract source stop
+        let cls :=
+          if txt.startsWith "#" || veilKeywords.contains txt then "keyword"
+          else if veilTypes.contains txt then "sort"
+          else if txt == "true" || txt == "false" || txt == "none" || txt == "some" then "const"
+          else ""
+        if cls.isEmpty then
+          out := out.push (.text true txt)
+        else
+          out := out.push <| tag "span" #[("class", cls)] (.text true txt)
+        pos := stop
+      else if c.isDigit then
+        let stop := scanWhile source nextPos fun ch => ch.isDigit || ch == '_'
+        out := out.push <| tag "span" #[("class", "literal")] (.text true (pos.extract source stop))
+        pos := stop
+      else
+        out := out.push (.text true (pos.extract source nextPos))
+        pos := nextPos
+    return tag "code" #[("class", "hl lean block")] (.seq out)
+
+private def sliceLines (content : String) (startLine endLine : Nat) : Except String String := do
+  if startLine == 0 || endLine < startLine then
+    throw s!"Invalid line range {startLine}-{endLine}"
+  let lines := (content.splitOn "\n").toArray
+  if endLine > lines.size then
+    throw s!"Line range {startLine}-{endLine} exceeds file length ({lines.size} lines)"
+  pure (String.intercalate "\n" (lines.extract (startLine - 1) endLine).toList)
+
+private def fnv1a64Hex (s : String) : String := Id.run do
+  let mut h : UInt64 := 0xcbf29ce484222325
+  for b in s.toUTF8 do
+    h := h ^^^ b.toUInt64
+    h := h * 0x100000001b3
+  let digits := "0123456789abcdef".toList.toArray
+  let mut out := ""
+  for i in [:16] do
+    let shift : UInt64 := ((15 - i) * 4).toUInt64
+    let nib := ((h >>> shift) &&& 0xf).toNat
+    out := out.push digits[nib]!
+  return out
+
+#guard fnv1a64Hex "" == "cbf29ce484222325"
+#guard fnv1a64Hex "hello" == "a430d84680aabd0b"
+
+/-- Read and checksum-verify a repository-relative slice from `docs/`'s parent directory. -/
+private def readVerifiedSlice (repoPath : String) (startLine endLine : Nat) (expectedHash : String) :
+    IO String := do
+  if repoPath.startsWith "/" || repoPath.startsWith "../" ||
+      (repoPath.splitOn "/../").length > 1 || repoPath == ".." then
+    throw <| IO.userError s!"sourcePair: path must be repository-relative without '..': {repoPath}"
+  let filePath : System.FilePath := ".." / repoPath
+  unless (← filePath.pathExists) do
+    throw <| IO.userError s!"sourcePair: repository file not found at {filePath}"
+  let content ← IO.FS.readFile filePath
+  let code ← match sliceLines content startLine endLine with
+    | .ok s => pure s
+    | .error err => throw <| IO.userError s!"sourcePair ({repoPath}): {err}"
+  let actualHash := fnv1a64Hex code
+  unless actualHash == expectedHash do
+    throw <| IO.userError
+      s!"sourcePair ({repoPath}:{startLine}-{endLine}): FNV-1a checksum mismatch (expected {expectedHash}, got {actualHash})"
+  return code
+
+structure VerbatimCardData where
+  name : String
+  repoPath : String
+  startLine : Nat
+  endLine : Nat
+  hash : String
+  code : String
+deriving Repr, Inhabited, ToJson, FromJson, Quote
+
+block_extension Block.verbatimCard (data : VerbatimCardData) where
+  data := toJson data
+  traverse _ _ _ := pure none
+  extraCss := [declarationCardCss]
+  toTeX := none
+  toHtml := some <| fun _ _ _ json _ => do
+    match fromJson? (α := VerbatimCardData) json with
+    | .error err =>
+      Verso.reportError s!"Malformed verbatimCard data: {err}"
+      pure .empty
+    | .ok d =>
+      let liveCode ← readVerifiedSlice d.repoPath d.startLine d.endLine d.hash
+      unless liveCode == d.code do
+        throw <| IO.userError
+          s!"sourcePair ({d.repoPath}:{d.startLine}-{d.endLine}): repository file changed after elaboration"
+      let provenance := provenanceForSource ("/" ++ d.repoPath)
+      let rev ← sourceRevision
+      let sourceUrl :=
+        (repositorySourceUrl ++ d.repoPath).replace revisionPlaceholder rev ++
+          s!"#L{d.startLine}-L{d.endLine}"
+      pure <| tag "details" #[("class", "bp_declaration_card"), ("open", ""), ("data-provenance", provenance)]
+        (.seq #[
+          tag "summary" #[("title", s!"{d.repoPath}:{d.startLine}-{d.endLine}")] (.seq #[
+            tag "span" #[("class", "bp_declaration_card_pill")] (.text true provenance),
+            tag "code" #[("class", "bp_declaration_card_name")] (.text true d.name),
+            tag "span" #[("class", "bp_declaration_card_hint")]
+              (.text true s!"source · lines {d.startLine}-{d.endLine}")
+          ]),
+          tag "div" #[("class", "bp_declaration_card_body")] (highlightVerbatim d.code),
+          tag "a" #[("class", "bp_source_link"), ("href", sourceUrl)]
+            (.text true "Source file")
+        ])
+
+structure SourcePairConfig where
+  name : String
+  path : String
+  startLine : Nat
+  endLine : Nat
+  hash : String
+deriving Inhabited
+
+instance {m : Type → Type} [Monad m] [MonadError m] [MonadLiftT CoreM m] :
+    Verso.ArgParse.FromArgs SourcePairConfig m where
+  fromArgs := SourcePairConfig.mk
+     <$> .positional `name .string
+     <*> .named `path .string false
+     <*> .named `startLine .nat false
+     <*> .named `endLine .nat false
+     <*> .named `hash .string false
+
+private def loadVerbatimCard (cfg : SourcePairConfig) : DocElabM (TSyntax `term) := do
+  let code ← match ← liftM (m := IO) (readVerifiedSlice cfg.path cfg.startLine cfg.endLine cfg.hash).toBaseIO with
+    | .ok s => pure s
+    | .error err => throwError "{err}"
+  let d : VerbatimCardData := {
+    name := cfg.name
+    repoPath := cfg.path
+    startLine := cfg.startLine
+    endLine := cfg.endLine
+    hash := cfg.hash
+    code
+  }
+  ``(Verso.Doc.Block.other (Block.verbatimCard $(quote d)) #[])
+
+/-- Pair prose with a verbatim source slice from an unimported file (such as a Veil spec),
+rendered in the exact same box style as `pair`. -/
+@[directive]
+def sourcePair : DirectiveExpanderOf SourcePairConfig
+  | cfg, contents => do
+    let card ← loadVerbatimCard cfg
+    let prose ← contents.mapM elabBlock
+    ``(Verso.Doc.Block.other Block.mathCode #[ $card, $[$prose],* ])
+
+/-- Standalone verbatim source card (same `.bp_declaration_card` style), for extra excerpts
+such as a `#guard` check alongside a `pair`. -/
+@[directive]
+def sourceCard : DirectiveExpanderOf SourcePairConfig
+  | cfg, _contents => loadVerbatimCard cfg
+
+/-! ## Run lifecycle state diagram -/
+
+private def diagramCss : String := r#"
+figure.lp_diagram {
+  max-width: 54rem !important;
+  margin: 1.5rem auto;
+  padding: 0.9rem 1rem;
+  border: 1px solid var(--bp-color-border, #d0d7de);
+  border-radius: 0.7rem;
+  background: var(--bp-color-surface, #ffffff);
+}
+figure.lp_diagram svg {
+  display: block;
+  width: 100%;
+  height: auto;
+  margin: 0 auto;
+}
+figure.lp_diagram figcaption {
+  margin-top: 0.75rem;
+  font-size: 0.88rem;
+  line-height: 1.5;
+  color: var(--bp-color-text-muted, #475569);
+  text-align: center;
+}
+"#
+
+private def lifecycleDiagramSvg : String := r##"
+<figure class="lp_diagram">
+  <svg viewBox="0 0 880 375" role="img" aria-label="Run lifecycle kernel state transitions" xmlns="http://www.w3.org/2000/svg">
+    <defs>
+      <marker id="lp-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+        <path d="M 0 1 L 10 5 L 0 9 z" fill="#334155"/>
+      </marker>
+      <marker id="lp-arrow-red" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+        <path d="M 0 1 L 10 5 L 0 9 z" fill="#b91c1c"/>
+      </marker>
+    </defs>
+
+    <!-- Idle -->
+    <rect x="24" y="146" width="165" height="80" rx="10" fill="#f8fafc" stroke="#334155" stroke-width="2"/>
+    <text x="106" y="175" text-anchor="middle" font-size="14" font-weight="700" fill="#0f172a">Idle</text>
+    <text x="106" y="195" text-anchor="middle" font-size="11.5" fill="#475569">busy = false</text>
+    <text x="106" y="211" text-anchor="middle" font-size="11.5" fill="#475569">manual = false</text>
+
+    <!-- Running -->
+    <rect x="336" y="64" width="212" height="94" rx="10" fill="#eff6ff" stroke="#1d4ed8" stroke-width="2"/>
+    <text x="442" y="90" text-anchor="middle" font-size="14" font-weight="700" fill="#1e3a8a">Prompt Run Active</text>
+    <text x="442" y="110" text-anchor="middle" font-size="11.5" fill="#1e40af">busy = true, manual = false</text>
+    <text x="442" y="128" text-anchor="middle" font-size="11" fill="#334155">record r holds r in pendingBash</text>
+    <text x="442" y="144" text-anchor="middle" font-size="11" fill="#334155">abort sets abortRequested = true</text>
+
+    <!-- Flushing -->
+    <rect x="656" y="64" width="200" height="94" rx="10" fill="#fefce8" stroke="#a16207" stroke-width="2"/>
+    <text x="756" y="90" text-anchor="middle" font-size="14" font-weight="700" fill="#854d0e">Flushing Held Bash</text>
+    <text x="756" y="110" text-anchor="middle" font-size="11.5" fill="#854d0e">busy = true, pendingBash = []</text>
+    <text x="756" y="128" text-anchor="middle" font-size="11" fill="#475569">effect: flush held none</text>
+    <text x="756" y="144" text-anchor="middle" font-size="11" fill="#475569">caller writes records, retries</text>
+
+    <!-- Manual Compaction -->
+    <rect x="336" y="246" width="212" height="88" rx="10" fill="#f0fdf4" stroke="#15803d" stroke-width="2"/>
+    <text x="442" y="272" text-anchor="middle" font-size="14" font-weight="700" fill="#14532d">Manual Compaction</text>
+    <text x="442" y="292" text-anchor="middle" font-size="11.5" fill="#166534">busy = false, manual = true</text>
+    <text x="442" y="310" text-anchor="middle" font-size="11" fill="#334155">compactGen increments</text>
+    <text x="442" y="325" text-anchor="middle" font-size="11" fill="#334155">start -> rejectedCompacting</text>
+
+    <!-- Idle -> Running -->
+    <path d="M 189 162 C 242 126, 278 102, 333 94" fill="none" stroke="#334155" stroke-width="1.8" marker-end="url(#lp-arrow)"/>
+    <text x="248" y="92" text-anchor="middle" font-size="11.5" font-weight="600" fill="#0f172a">start</text>
+    <text x="248" y="107" text-anchor="middle" font-size="10.5" fill="#475569">-> started</text>
+
+    <!-- Running -> Idle -->
+    <path d="M 336 138 C 282 162, 244 176, 192 182" fill="none" stroke="#334155" stroke-width="1.8" marker-end="url(#lp-arrow)"/>
+    <text x="272" y="194" text-anchor="middle" font-size="10.5" font-weight="600" fill="#0f172a">settle / fail -> settled b</text>
+    <text x="272" y="208" text-anchor="middle" font-size="10.5" fill="#475569">abandon -> none</text>
+
+    <!-- Running self-loop -->
+    <path d="M 392 64 C 392 32, 492 32, 492 61" fill="none" stroke="#1d4ed8" stroke-width="1.6" marker-end="url(#lp-arrow)"/>
+    <text x="442" y="20" text-anchor="middle" font-size="11.5" font-weight="600" fill="#1e3a8a">settle (queued, !stopped) -> continue</text>
+
+    <!-- Running -> Flushing -->
+    <path d="M 548 94 L 653 94" fill="none" stroke="#334155" stroke-width="1.8" marker-end="url(#lp-arrow)"/>
+    <text x="601" y="84" text-anchor="middle" font-size="10" font-weight="600" fill="#0f172a">settle / fail (writeHeld)</text>
+    <text x="601" y="109" text-anchor="middle" font-size="10" fill="#475569">pendingBash != []</text>
+
+    <!-- Flushing -> Running -->
+    <path d="M 656 134 L 551 134" fill="none" stroke="#334155" stroke-width="1.8" marker-end="url(#lp-arrow)"/>
+    <text x="601" y="151" text-anchor="middle" font-size="10.5" fill="#475569">next settle / fail</text>
+
+    <!-- Idle -> Manual Compaction -->
+    <path d="M 189 208 C 242 246, 278 270, 333 278" fill="none" stroke="#334155" stroke-width="1.8" marker-end="url(#lp-arrow)"/>
+    <text x="272" y="246" text-anchor="middle" font-size="11" font-weight="600" fill="#0f172a">compactBegin true</text>
+    <text x="272" y="260" text-anchor="middle" font-size="10.5" fill="#475569">-> compactionBegan gen</text>
+
+    <!-- Manual Compaction -> Idle -->
+    <path d="M 336 314 C 248 320, 168 286, 130 229" fill="none" stroke="#334155" stroke-width="1.8" marker-end="url(#lp-arrow)"/>
+    <text x="218" y="348" text-anchor="middle" font-size="11" font-weight="600" fill="#0f172a">compactEnd gen (gen = compactGen)</text>
+
+    <!-- Mutual exclusion callout -->
+    <path d="M 442 161 L 442 243" fill="none" stroke="#b91c1c" stroke-width="1.6" stroke-dasharray="5 4" marker-start="url(#lp-arrow-red)" marker-end="url(#lp-arrow-red)"/>
+    <rect x="362" y="187" width="160" height="30" rx="5" fill="#fef2f2" stroke="#fca5a5" stroke-width="1.2"/>
+    <text x="442" y="206" text-anchor="middle" font-size="11" font-weight="700" fill="#991b1b">L2: never both true</text>
+  </svg>
+  <figcaption>The main admission states of <code>LifecycleState</code> and the events that move between them under <code>Variant.real</code>. Queueing, draining, and clearing operate in any state without changing <code>busy</code> or <code>manual</code>.</figcaption>
+</figure>
+"##
+
+block_extension Block.svgFigure (html : String) where
+  data := toJson html
+  traverse _ _ _ := pure none
+  extraCss := [diagramCss]
+  toTeX := none
+  toHtml := some fun _ _ _ data _ => do
+    let html := (fromJson? (α := String) data).toOption.getD ""
+    pure (.text false html)
+
+block_extension Block.lifecycleDiagram where
+  data := .null
+  traverse _ _ _ := pure none
+  extraCss := [diagramCss]
+  toTeX := none
+  toHtml := some fun _ _ _ _ _ => pure (.text false lifecycleDiagramSvg)
+
+@[directive]
+def lifecycleDiagram : DirectiveExpanderOf Unit
+  | _, _ => ``(Verso.Doc.Block.other Block.lifecycleDiagram #[])
+
+end LeanPiDocs

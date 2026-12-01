@@ -1,0 +1,81 @@
+name: Build and deploy docs
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install elan and Lean toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          TOOLCHAIN="$(tr -d '[:space:]' < docs/lean-toolchain)"
+          ELAN_VERSION="v4.5.0"
+          ELAN_URL="https://github.com/leanprover/elan/releases/download/${ELAN_VERSION}/elan-x86_64-unknown-linux-gnu.tar.gz"
+          ELAN_SHA256="797beeb1244d07a6887942f85b32b5c03339c5a69adbb24ffa6ca747eb6bd5e4"
+          TMPDIR="$(mktemp -d)"
+          trap 'rm -rf "$TMPDIR"' EXIT
+          curl -sSfL -o "$TMPDIR/elan.tar.gz" "$ELAN_URL"
+          printf '%s  %s\n' "$ELAN_SHA256" "$TMPDIR/elan.tar.gz" | sha256sum -c -
+          tar -xzf "$TMPDIR/elan.tar.gz" -C "$TMPDIR" elan-init
+          "$TMPDIR/elan-init" -y --default-toolchain "$TOOLCHAIN"
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+
+      - name: Cache docs/.lake
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: docs/.lake
+          key: ${{ runner.os }}-docs-lake-${{ hashFiles('docs/lake-manifest.json', 'docs/lean-toolchain') }}
+          restore-keys: |
+            ${{ runner.os }}-docs-lake-
+
+      - name: Build manual and slides
+        working-directory: docs
+        shell: bash
+        run: |
+          lake build LeanPiDocs LeanPiSlides
+          lake exe vbp build
+          lake env lean --run LeanPiSlidesMain.lean
+
+      - name: Assemble and sanitize site
+        shell: bash
+        run: |
+          python3 docs/scripts/export-public.py --destination _site --slides docs/_out/slides
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+        with:
+          path: _site
+
+  deploy:
+    needs: build
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
