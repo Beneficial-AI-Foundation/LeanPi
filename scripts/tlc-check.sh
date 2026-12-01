@@ -5,31 +5,47 @@
 # runs TLC once for every `#model_check` run of the Veil files below, with the same run
 # constants, and compares the result that Lean pins for that run:
 #   - a run with no violation: TLC finds no error and the same number of distinct states;
-#   - a run with a violation: TLC reports one of the violated properties, and a TLC run with
-#     only that property for each property Veil names finds a violation too.
+#   - a run with a violation: the first property TLC reports is one that Veil names, and a TLC
+#     run with only that property, for each property Veil names, finds a violation too.
+# The check of violated properties goes one way: a property that TLC alone would violate, in a
+# state Veil does not reach because it stops at its first violating state, is not detected.
+# `lake build LeanPiSpec` checks each pinned message against Veil (`#guard_msgs`); this script
+# checks the same messages against TLC. Every `#model_check` must give exactly one run.
 #
 # It is not part of scripts/fv-check.sh: it needs Java and TLC (D36), which the build does not.
 # Usage:
 #   JAVA=/path/to/java TLA2TOOLS=/path/to/tla2tools.jar sh scripts/tlc-check.sh
-# Without Java or TLC it says so and exits with status 2.
+# Relative paths are read from the directory the script is run in. Without Java or TLC it says
+# so and exits with status 2.
 set -eu
+
+JAVA=${JAVA:-java}
+TLA2TOOLS=${TLA2TOOLS:-tla2tools.jar}
+# Resolve both before changing directory: TLC runs from a scratch directory.
+case $JAVA in
+  /*) ;;
+  */*) JAVA="$(pwd)/$JAVA" ;;
+esac
+case $TLA2TOOLS in
+  /*) ;;
+  *) TLA2TOOLS="$(pwd)/$TLA2TOOLS" ;;
+esac
 
 cd "$(dirname "$0")/.."
 
-# The files the TLA+ model follows, by checksum (`cksum FILE`). After an edit to one of them,
-# re-read tla/ConfigLock.tla against it, then update its line.
+# The files the TLA+ model follows, by checksum (`cksum FILE`): the kernel, the Veil files and
+# `LockModel.lean`, which gives the Veil runs `configStep`. After an edit to one of them, re-read
+# tla/ConfigLock.tla against it, then update its line.
 PINNED='
 LeanPi/Lock.lean 1791443561 8079
 LeanPiSpec/ConfigLock.lean 3895953159 26122
 LeanPiSpec/ConfigLockTen.lean 1925708564 12160
+LeanPiSpec/LockModel.lean 626880557 896
 tla/ConfigLock.tla 3235186554 13224
 '
 
 # The Veil files whose runs are paired.
 VEIL_FILES='LeanPiSpec/ConfigLock.lean LeanPiSpec/ConfigLockTen.lean'
-
-JAVA=${JAVA:-java}
-TLA2TOOLS=${TLA2TOOLS:-tla2tools.jar}
 
 failed=0
 fail() {
@@ -63,42 +79,74 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 cp tla/ConfigLock.tla "$work/"
 
-# 2. Read each run: its pinned message and its constants, one line per run:
+# 2. Read each run: its pinned message and its constants, one line per `#model_check`:
 #    file line verdict detail trustFile startExists piLockFirst MaxPause attempts ignoreHeldLock
 #    checkData checkLock canary
-# where verdict is `ok` (detail: the state count) or `fail` (detail: the properties, comma
-# separated, no spaces).
+# where line is the message's, verdict is `ok` (detail: the state count) or `fail` (detail: the
+# properties, comma separated, no spaces). A command the parser cannot read gives a line
+# `ERR file line reason` instead, and a pinned message with no command `ERRMSG file line reason`.
 runs=$(
   for vf in $VEIL_FILES; do
     awk -v file="$vf" '
+      function finish(   n, i, v, line, ih, keys) {
+        n = split("trustFile startExists piLockFirst MaxPause attempts checkData checkLock canary", keys, " ")
+        line = file " " start " " verdict " " detail
+        for (i = 1; i <= n; i++) {
+          if (body !~ (keys[i] " := [A-Za-z0-9]+")) {
+            print "ERR " file " " cmd " the run does not set " keys[i]; inrun = 0; verdict = ""; return
+          }
+          v = body; sub(".*" keys[i] " := ", "", v); sub(/[^A-Za-z0-9].*/, "", v)
+          if (i == 6) {
+            ih = (body ~ /ignoreHeldLock := true/) ? "true" : ((body ~ /LockVariant\.real/) ? "false" : "?")
+            line = line " " ih
+          }
+          line = line " " v
+        }
+        print line
+        inrun = 0; verdict = ""
+      }
+      inrun && (/^[[:space:]]*$/ || /^--/ || /^\/-/ || /^#/) { finish() }
+      inrun { body = body " " $0; next }
       /^\/-- info: ✅ No violation \(explored [0-9]+ states\) -\/$/ {
+        if (verdict != "") print "ERRMSG " file " " start " the pinned message has no #model_check"
         msg = $0; sub(/.*explored /, "", msg); sub(/ states.*/, "", msg)
-        verdict = "ok"; detail = msg; start = NR; body = ""; next
+        verdict = "ok"; detail = msg; start = NR; next
       }
       /^\/-- error: ❌ Violation: safety_failure \(violates: .*\) -\/$/ {
+        if (verdict != "") print "ERRMSG " file " " start " the pinned message has no #model_check"
         msg = $0; sub(/.*violates: /, "", msg); sub(/\) -\/$/, "", msg); gsub(/ /, "", msg)
-        verdict = "fail"; detail = msg; start = NR; body = ""; next
+        verdict = "fail"; detail = msg; start = NR; next
       }
-      verdict != "" {
-        body = body " " $0
-        if ($0 ~ /canary := [0-9]+ \}/) {
-          n = split("trustFile startExists piLockFirst MaxPause attempts checkData checkLock canary", keys, " ")
-          line = file " " start " " verdict " " detail
-          for (i = 1; i <= n; i++) {
-            v = body; sub(".*" keys[i] " := ", "", v); sub(/[ ,}].*/, "", v)
-            if (i == 6) {
-              ih = (body ~ /ignoreHeldLock := true/) ? "true" : ((body ~ /LockVariant\.real/) ? "false" : "?")
-              line = line " " ih
-            }
-            line = line " " v
-          }
-          print line
-          verdict = ""
-        }
+      /#model_check/ {
+        cmd = NR
+        if (verdict == "") { print "ERR " file " " NR " the #model_check has no pinned message"; next }
+        inrun = 1; body = $0; next
+      }
+      END {
+        if (inrun) finish()
+        if (verdict != "") print "ERRMSG " file " " start " the pinned message has no #model_check"
       }
     ' "$vf"
   done
 )
+
+# Exactly one run, or one error, per `#model_check`.
+for vf in $VEIL_FILES; do
+  vf_commands=$(grep -c '#model_check' "$vf" || true)
+  vf_runs=$(printf '%s\n' "$runs" | awk -v f="$vf" '$1 == f || ($1 == "ERR" && $2 == f)' | wc -l | tr -d ' ')
+  if [ "$vf_commands" != "$vf_runs" ]; then
+    fail "$vf has $vf_commands #model_check commands but $vf_runs parsed runs"
+  fi
+done
+errs=$(printf '%s\n' "$runs" | grep -E '^ERR(MSG)? ' || true)
+if [ -n "$errs" ]; then
+  while read -r _ e_file e_line e_reason; do
+    fail "$e_file:$e_line: $e_reason"
+  done <<ERRS
+$errs
+ERRS
+  runs=$(printf '%s\n' "$runs" | grep -vE '^ERR(MSG)? ' || true)
+fi
 
 if [ -z "$runs" ]; then
   fail "no #model_check runs found in $VEIL_FILES"
