@@ -38,7 +38,9 @@ kernel's decisions abstracted to the branches it can take.
   most 10 s old when it reads the clock, and no starting Pi removes it.
 - **Start.** No lock, and an `auth.json` that holds both providers. Pi writers write only
   provider B; each refresh stores a new token version. Pi's async file-system adapter probes the
-  mtime precision on its first acquisition and only stats the lock on later ones (`cached`).
+  mtime precision on its first acquisition and only stats the lock on later ones (`cached`); each
+  Pi process starts with a cold adapter. A stat that finds no lock reads no clock and is not
+  charged to `MaxGap`.
 - **Ownership.** `owns p`: the lock at the path was created by `p`'s current operation; the ghost
   `holder` names that process.
 - **auth.json.** The version of providers A and B. A refresher (LeanPi or Pi) refreshes A from the
@@ -244,9 +246,9 @@ procedure Commit (p : proc) {
 -- The clock moves; each process in a hold that is overdue is charged one tick.
 action Tick {
   require ∀ p, holding p ∧ overdue p → late p < MaxPause
-  require ∀ p, pc p = Clock1 → gap p < MaxGap
+  require ∀ p, pc p = Clock1 ∧ seenOn p → gap p < MaxGap
   late P := if holding P ∧ overdue P then late P + 1 else late P
-  gap P := if pc P = Clock1 then gap P + 1 else gap P
+  gap P := if pc P = Clock1 ∧ seenOn P then gap P + 1 else gap P
   now := now + 1
   lockProbe := false
 }

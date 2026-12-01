@@ -116,7 +116,7 @@ LEDGER_ROWS="$STAGE_A_ROWS $STAGE_B_ROWS $STAGE_C_ROWS $STAGE_D_ROWS"
 # `LeanPi` and parses, as `tests/run.sh` runs it (D42).
 STAGE_D_PINS='
 K10 canary LeanPiSpec/AuthLockRefines.lean 2026033940 1293
-K10 canary LeanPiSpec/AuthLockRefines.lean 3008655470 291
+K10 canary LeanPiSpec/AuthLockRefines.lean 3230072645 494
 K10 canary LeanPiSpec/AuthLockRefines.lean 89871487 1107
 K10 mutant LeanPiSpec/AuthLockRefines.lean 443048303 1202
 K10 verdict LeanPiSpec/AuthLockRefines.lean 1727273888 187

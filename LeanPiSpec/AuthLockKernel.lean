@@ -282,9 +282,9 @@ def verified (c : CState P) (p : P) : CState P :=
 def step (pr : Params P) (c : CState P) : Label P → Option (CState P)
   | .tick =>
     if (∀ p ∈ pr.procs, holding c p ∧ overdue pr c p → c.late p < pr.MaxPause) ∧
-        (∀ p ∈ pr.procs, c.pc p = .Clock1 → c.gap p < pr.MaxGap) then
+        (∀ p ∈ pr.procs, c.pc p = .Clock1 ∧ c.seenOn p = true → c.gap p < pr.MaxGap) then
       some { c with late := fun q => if holding c q ∧ overdue pr c q then c.late q + 1 else c.late q,
-                    gap := fun q => if c.pc q = .Clock1 then c.gap q + 1 else c.gap q,
+                    gap := fun q => if c.pc q = .Clock1 ∧ c.seenOn q = true then c.gap q + 1 else c.gap q,
                     now := c.now + 1, lockProbe := false }
     else none
   | .start p =>

@@ -594,7 +594,9 @@ package root, and the quoted lines are from those files.
     holders that are overdue: a process at an instant step, a Pi timer that is due, and a request
     past 15 s or a LeanPi request whose poll is not yet taken in this tick. A LeanPi refresher that
     polls on time is not late while it waits for its response, at any stall. A tick also charges
-    every process between a stat and its clock read (`Clock1`), at most `MaxGap` per window. The
+    every process between a stat that found a lock and its clock read (`Clock1`), at most `MaxGap`
+    per window; a stat that finds no lock reads no clock (Pi retries `mkdir` on `ENOENT`; LeanPi
+    reports `.statResult false 0`, `LeanPi/Auth.lean:457`) and is not charged. The
     assumption `stall_bound` is `MaxPause + MaxGap ≤ 8`: LeanPi touches its lock once 2 s have
     passed since its last sample, so the age a clock read judges is at most
     `MaxPause + 2 + MaxGap` s, within Pi's sync stale threshold and both async ones:
@@ -604,7 +606,8 @@ package root, and the quoted lines are from those files.
     So K10 shows that no stale takeover is reachable under its scheduler (`dead_paths`,
     `not_stale`, in `safe`'s conclusion); it says nothing about which lock a stale takeover
     removes. A lock left by a process that died is outside the model.
-  - `auth.json` exists at the start. Pi writes `{}` without the lock when it is missing
+  - `auth.json` exists at the start and holds both modelled providers' entries. Pi writes `{}`
+    without the lock when the file is missing
     (`ensureFileExists`, `dist/core/auth-storage.js:40-43`, called at 63-65 and 126-127), as
     LeanPi's `storeOAuth` creates it first (`ensureAuthFile`, `LeanPi/Auth.lean:657`).
   - Providers are disjoint: LeanPi refreshers refresh provider A, Pi writers write provider B
@@ -618,7 +621,10 @@ package root, and the quoted lines are from those files.
   - Pi's probe: a sync adapter is new for each `lockSync` call (`createSyncFs`), so it probes
     every lock. An async adapter caches the mtime precision after its first successful probe,
     and its later acquisitions only stat the new lock (`mtime-precision`'s `probe`,
-    `dist/bundle/chunks/chunk-4KSTFUIK.js:3`): the relation `cached`.
+    `dist/bundle/chunks/chunk-4KSTFUIK.js:3`): the relation `cached`. Each Pi process starts with
+    a cold adapter. In Pi a locked read (`reloadFromStorageAsync`, `auth-storage.js:330-337`) can
+    warm it first, so a process's first write or refresh may already take the stat-only path,
+    which the model allows only from its second acquisition.
   - A Pi process starts its next operation only after its update timer's stat and `utimes`
     finished (`Start` requires `tpc p = TOff`). In the bundle the timer's `utimes` runs before
     it checks `released` (`chunk-4KSTFUIK.js:3`, `updateLock`), so a timer pending at release
@@ -639,8 +645,8 @@ package root, and the quoted lines are from those files.
   ticks between the starting Pi's stat and its clock read, `gapRemoves` has the starting Pi remove
   a lock taken after its stat and LeanPi commit without its lock, with no hold late, which
   `MaxGap = 8` does not allow; a Pi writer taking the lock twice takes the cached path the second
-  time. The `noTouch` replay shows a spend that is never stored being spent again; production
-  cannot run its schedule.
+  time, recording the mtime without rewriting it. The `noTouch` replay shows a spend that is
+  never stored being spent again; production cannot run its schedule.
 - **Flip.** Model a lost response or a failed byte check: a spend that is not published.
 
 ## D39. LeanPi next to Pi's refresher

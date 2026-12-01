@@ -558,7 +558,7 @@ theorem sim_tick (pr : Params P) (hall : ∀ p, p ∈ pr.procs) (c c' : CState P
       pc_Stat1, pc_Clock1, pc_Stat2, pc_RmStale, pc_Mkdir0, pc_Http, tpc_TUtimes, tpc_TWait, role_RLean,
       ge_iff_le]
     refine ⟨fun q => by simpa [holding, overdue, instant] using hg.1 q (hall q),
-      fun q hq => hg.2 q (hall q) hq, ?_⟩
+      fun q hq hs => hg.2 q (hall q) ⟨hq, hs⟩, ?_⟩
     simp only [holding, overdue, instant]
     congr 1
   · intro h; cases h
@@ -926,11 +926,14 @@ def clean (c : CState (Fin 4)) : Bool :=
   clean c && c.committed 0 && c.committed 1 && c.committed 2 && c.spent 0 && c.spent 1 &&
     !c.spent 2 && c.stA == 2 && c.stB == 1
 
--- Canary for the cached probe: the Pi writer takes the lock twice; its second acquisition only
--- stats the lock, and both writes land with no breach.
+-- Canary for the cached probe: the Pi writer takes the lock twice. Right after its second probe
+-- it has recorded the lock's mtime without rewriting it (`lockProbe` stays false), and both
+-- writes land with no breach.
 -- ledger: K10 canary
-#guard (run (mix .RLean .RWriter 8) init (piWrites ++ piWrites)).any fun c =>
-  clean c && c.cached 2 && c.stB == 2
+#guard (run (mix .RLean .RWriter 8) init (piWrites ++ piWrites.take 3)).any (fun c =>
+    c.cached 2 && !c.lockProbe && c.recMatch 2) &&
+  (run (mix .RLean .RWriter 8) init (piWrites ++ piWrites)).any fun c =>
+    clean c && c.cached 2 && c.stB == 2
 
 /-- The starting Pi stats LeanPi 0's lock and is late before it reads the clock. LeanPi 0
 refreshes and releases; 11 ticks pass; LeanPi 1 takes a new lock and stages its refresh. The
