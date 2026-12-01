@@ -586,13 +586,21 @@ package root, and the quoted lines are from those files.
 - **Question.** `fv-check.sh` builds only `LeanPi`, and `tests/run.sh` runs it on macOS. How does
   it catch a stage-D replay that was weakened, when the replays run only in
   `lake build LeanPiSpec`?
-- **Default.** `STAGE_D_PINS` pins each stage-D tag by checksum of the definitions since the
-  previous ledger tag in the file (a replay's schedule and settings) and of the whole tagged
-  command, which ends at the next declaration, command or tag at the left margin, so a
-  continuation after a blank line is covered. fv-check stays free of Veil builds: building
-  `LeanPiSpec.ConfigLockKernel` would build Veil, cvc5's bindings and `ConfigLockAll` in every
-  `tests/run.sh` run. The system the replays run (`step`) and the theorems are checked by
-  `lake build LeanPiSpec`, which the completion check runs.
-- **Evidence.** Removing `.clock1 2` from `gapTakeover`, or continuing the K9 mutant's `#guard`
-  after a blank line with `|| true`, now fails fv-check with "changed or is not pinned".
+- **Default.** `STAGE_D_PINS` pins each registered stage-D tag by checksum of source that
+  `scripts/CheckStageD.lean` delimits with Lean's own parser, as `scripts/CheckMutants.lean`
+  reads mutant guards: from the end of the previous registered stage-D command in the file (the
+  definitions a replay uses, such as its schedule) through the end of the tagged command, which
+  must be a `#guard`, `#guard_msgs` or `#model_check` command standing on its own. A
+  continuation such as `|| true`, after a blank line or a comment, is part of the parsed command;
+  an enclosing command such as `#guard_msgs (drop all) in` before the tag fails the check; a
+  `-- ledger:` comment that is not a registered tag is not a boundary. The script parses without
+  elaborating, like `scripts/CheckSmtTrust.lean`, which already loads Veil. fv-check does not
+  build `LeanPiSpec`: that would run `ConfigLockAll`'s 374 solver checks and build the stage-D
+  modules in every `tests/run.sh` run. The system the replays run (`step`) and the theorems are
+  checked by `lake build LeanPiSpec`, which the completion check runs.
+- **Evidence.** Each of these edits fails fv-check: removing `.clock1 2` from `gapTakeover`;
+  continuing the K9 mutant's `#guard` after a blank line with `|| true`; the same after a
+  `-- ledger: separator` comment below the K8 mutant; `#guard_msgs (drop all) in` before the K9
+  verdict's tag. A script outside the repository applies each edit to a scratch clone and
+  expects the failure.
 - **Flip.** Add `lake build LeanPiSpec.ConfigLockKernel` to `check_build`.
