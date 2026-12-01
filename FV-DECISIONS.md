@@ -461,18 +461,20 @@ package root, and the quoted lines are from those files.
   What bounds stalls when the number of processes is not fixed?
 - **Default.** A budget per hold. A hold runs from a successful `mkdir` through the end of its
   release, including after its lock was replaced. Each hold may be late by at most `MaxPause`
-  ticks in total. In the settings and trust model every process in a hold must take its next step
-  before the clock moves, so each tick charges every holder one tick. A second budget covers the
-  window between a stat and the clock read that judges it (Pi: `fs.stat` then `isLockStale`,
+  ticks in total. In the settings and trust model each tick charges every holder one tick, and
+  the clock stops once a holder has used its budget. A second budget covers the window between a
+  stat that finds a lock and the clock read that judges it (Pi: `fs.stat` then `isLockStale`,
   `chunk-4KSTFUIK.js:3`; LeanPi: `lockTime` then `nowMs`, `Settings.lean:62-66`): each tick charges
   every process in such a window one tick, at most `MaxGap` per window, and the age it saw grows
-  by one. A process neither in a hold nor in a window may be late without limit. The clock moves
-  only while every charged process has budget left. K9 assumes `MaxPause + MaxGap ≤ 10`: the age
-  a clock read judges is at most the holder's late ticks plus the window's.
+  by one. A stat that finds no lock reads no clock (Pi retries `mkdir` on `ENOENT`; LeanPi reports
+  `.statResult false 0`, `Settings.lean:67`) and opens no window. A process neither in a hold nor
+  in a window may be late without limit. The clock moves only while every charged process has
+  budget left. K9 assumes `MaxPause + MaxGap ≤ 10`: the age a clock read judges is at most the
+  holder's late ticks plus the window's.
 - **Evidence.** "One staller per run" (`LeanPiSpec/ConfigLock.lean:210-220`,
   `LeanPiSpec/AuthLock.lean:189-192`) says nothing about a run with more processes. In the
-  settings and trust model every holder must take its next step before the clock moves, so a
-  held lock's age never exceeds its holder's late ticks (`ConfigLockAll`, clause `age_late`).
+  settings and trust model each tick charges every holder, so a held lock's age never exceeds
+  its holder's late ticks (`ConfigLockAll`, clause `age_late`).
   The bound is sharp in the new model: `ConfigLockKernel` replays ten ticks at `MaxPause = 10`,
   rejects the eleventh, and at 11 replays a takeover that breaks ownership and data. Row K7
   keeps phase 2's 10/11 pins under phase 2's scheduler.

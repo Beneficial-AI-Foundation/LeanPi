@@ -34,8 +34,9 @@ attempt limit.
   (`holding`). The clock moves (`Tick`) only while every process in a hold has been late for fewer
   than `MaxPause` ticks in that hold (`late`), and charges each of them one tick. Both programs stat
   the lock and then read the clock to judge its age (Pi: `acquireLock` then `isLockStale`; LeanPi:
-  `Settings.lean:62-66`): between the two (`Clock1`) a process is charged too, at most `MaxGap`
-  ticks (`gap`), and the age it saw grows with them (`seenAge`). Otherwise a process with no hold
+  `Settings.lean:62-66`): between a stat that found a lock and its clock read (`Clock1`) a process
+  is charged too, at most `MaxGap` ticks (`gap`), and the age it saw grows with them (`seenAge`).
+  A stat that finds no lock reads no clock and is not charged. Otherwise a process with no hold
   may be late without limit. `MaxPause + MaxGap ≤ 10` is an assumption.
 - **The file.** Each writer's entry and the entries the file started with. `fileHas q`: the file
   holds `q`'s latest committed entry (initially no entry, which the file then has). `snapCur p q`:
@@ -180,10 +181,10 @@ procedure Commit (p : proc) {
 -- stat and its clock read.
 action Tick {
   require ∀ p, holding p → late p < MaxPause
-  require ∀ p, pc p = Clock1 → gap p < MaxGap
+  require ∀ p, pc p = Clock1 ∧ seenOn p → gap p < MaxGap
   lockAge := if lockOn then lockAge + 1 else 0
   late P := if holding P then late P + 1 else late P
-  gap P := if pc P = Clock1 then gap P + 1 else gap P
+  gap P := if pc P = Clock1 ∧ seenOn P then gap P + 1 else gap P
   seenAge P := if pc P = Clock1 then seenAge P + 1 else seenAge P
 }
 

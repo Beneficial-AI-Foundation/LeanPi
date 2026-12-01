@@ -180,10 +180,10 @@ def piRetry (pr : Params P) (c : CState P) (p : P) : CState P :=
 def step (pr : Params P) (c : CState P) : Label P → Option (CState P)
   | .tick =>
     if (∀ p ∈ pr.procs, holding pr c p → c.late p < pr.MaxPause) ∧
-        (∀ p ∈ pr.procs, c.pc p = .Clock1 → c.gap p < pr.MaxGap) then
+        (∀ p ∈ pr.procs, c.pc p = .Clock1 ∧ c.seenOn p = true → c.gap p < pr.MaxGap) then
       some { c with lockAge := if c.lockOn then c.lockAge + 1 else 0,
                     late := fun q => if holding pr c q then c.late q + 1 else c.late q,
-                    gap := fun q => if c.pc q = .Clock1 then c.gap q + 1 else c.gap q,
+                    gap := fun q => if c.pc q = .Clock1 ∧ c.seenOn q = true then c.gap q + 1 else c.gap q,
                     seenAge := fun q => if c.pc q = .Clock1 then c.seenAge q + 1 else c.seenAge q }
     else none
   | .start p =>
@@ -645,7 +645,7 @@ theorem sim_tick (pr : Params P) (hall : ∀ p, p ∈ pr.procs) (c c' : CState P
     (simp only [Tr, ConfigLockAll.relationalTransitionSystem, ConfigLockAll.Next, ConfigLockAll.NextAct, ConfigLockAll.Tick.ext.derived_eq, ConfigLockAll.Tick.ext.tr, substateSimp, dsimpFieldRepresentationGet, dsimpFieldRepresentationSet, fieldRepresentationSetSimpPost, getFrom, setIn, id])
     simp only [abs, thOf, ConfigLockAll.holding, readFrom, getFrom, id, dsimpFieldRepresentationGet,
       pc_Record, pc_Read, pc_Write, pc_RelStat, pc_RelRm, pc_Probe, pc_ProbeStat, pc_Release, pc_Clock1]
-    refine ⟨fun q hq => hg.1 q (hall q) (by simpa [holding] using hq), fun q hq => hg.2 q (hall q) hq, ?_⟩
+    refine ⟨fun q hq => hg.1 q (hall q) (by simpa [holding] using hq), fun q hq hs => hg.2 q (hall q) ⟨hq, hs⟩, ?_⟩
     simp only [holding]
     congr 1
   · cases h
@@ -1004,7 +1004,7 @@ theorem refines (pr : Params P) (hv : pr.variant.ignoreHeldLock = false) (hall :
 
 /-- Row K9. With a LeanPi lock client that stats a held lock, any attempt limit and any number of
 processes, each hold late by at most `MaxPause` ticks and each process by at most `MaxGap` ticks
-between a stat and its clock read, `MaxPause + MaxGap ≤ 10`: no clock read judges a lock stale,
+between a stat that finds a lock and its clock read, `MaxPause + MaxGap ≤ 10`: no clock read judges a lock stale,
 LeanPi commits and removes only its own lock, no commit drops another writer's latest entry when
 the file is present at the start, the file is a trust file or Pi locks first, and a trust file
 keeps its starting entries and every LeanPi decision. -/
