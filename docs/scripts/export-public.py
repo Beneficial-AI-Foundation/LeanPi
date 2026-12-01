@@ -118,6 +118,8 @@ def main() -> int:
 
     if args.source.is_symlink():
         sys.exit(f'export failed:\n  {args.source}: input directory is a symbolic link')
+    if args.destination.is_symlink() or (args.destination.exists() and not args.destination.is_dir()):
+        sys.exit(f'export failed:\n  {args.destination}: destination exists and is not a folder')
     source, destination = args.source.resolve(), args.destination.resolve()
     if not (source / 'index.html').is_file():
         sys.exit(f'{source}/index.html does not exist: build the book with `lake exe vbp build` first')
