@@ -92,13 +92,16 @@ These flags stay outside the kernels (D11). Each write to one of them is its own
   the stale cutoff. K7 charges zero time for them. Config writes publish atomically in the model
   (D28).
 - **D (locks for any number of processes).** The lock kernel's gates hold over every run (K8).
-  For any number of processes and operations, with stalls charged per hold (D30), the settings
-  and trust properties hold for holds late by at most 10 ticks and any attempt limit (K9), and
-  the auth.json properties hold without Pi's refresher for holds late by at most 8 ticks (K10).
-  Next to Pi's refresher, LeanPi's ownership and freshness fail at zero stall, because Pi's lock
-  has no owner token; a theorem states three conditions under which freshness holds (K11).
-  TLC agrees with every settings and trust run and one at ten attempts (D40, D41), on state
-  counts too where nothing fails. Phase 2's verdicts and pins are unchanged.
+  For any number of processes and operations, with stalls charged per hold and per window
+  between a stat and its clock read (D30), the settings and trust properties hold with
+  `MaxPause + MaxGap ≤ 10` and any attempt limit, no entry lost under K9's file condition (K9),
+  and the auth.json properties hold without Pi's refresher with `MaxPause + MaxGap ≤ 8`, from a
+  lock path with no lock and under D38's data assumptions (K10). Next to Pi's refresher,
+  LeanPi's ownership and freshness fail at zero stall, because Pi's lock has no owner token; a
+  theorem states three conditions under which freshness holds (K11). TLC agrees with every
+  settings and trust run and one at ten attempts (D40, D41): same verdicts, same state counts
+  where nothing fails, and a violation of each property Veil names where something fails.
+  Phase 2's verdicts and pins are unchanged.
 
 ### Wall times (sandbox, Linux aarch64, 8 cores)
 
@@ -139,8 +142,10 @@ built, each check run on its own: `lake build LeanPi` 25 s; `lake build LeanPiSp
 - **Pi.** Pi 1.5.2's code and `proper-lockfile` 4.1.2 are read and cited by line, and modelled by
   hand.
 - **Environment.** `mkdir` is atomic. Modification times are kept to the millisecond. A tick is
-  one second, and stalls are limited by the stated budgets, per hold for K9-K11 (D30). A
-  successful refresh is published before unlock (D38). Provider call ids are distinct within
+  one second, and stalls are limited by the stated budgets, per hold and per stat window for
+  K9-K11 (D30). For K10: `auth.json` exists at the start, Pi writers write only provider B, each
+  refresh stores a new token version, and a successful refresh is published before unlock
+  (D38). Provider call ids are distinct within
   one reply (D21), and the terminal UI's key handling refuses session changes while a request
   runs (R6).
 - **Not checked here.** The macOS link and `tests/run.sh`, which the coordinator runs on each
