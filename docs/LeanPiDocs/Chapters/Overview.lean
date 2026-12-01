@@ -69,7 +69,7 @@ Several failing properties stay pinned on purpose, including L6/R3 (an escaping 
 
 Chapters 2 through 8 pair plain-English specifications with live Lean code extracted from the repository checkout.
 SubVerso highlights every code box in the book with hover tooltips for tokens that have type, signature, or docstring information.
-Every explicit line-range excerpt is verified against the repository file by a 64-bit FNV-1a checksum at build time, so an unreflected source edit fails the build.
+Every explicit line-range excerpt is verified against the repository file by a 64-bit FNV-1a checksum at build time, so the published build fails when a source edit is not reflected in the excerpt.
 
 If you do not read Lean every day, four conventions cover almost every box in this book:
 

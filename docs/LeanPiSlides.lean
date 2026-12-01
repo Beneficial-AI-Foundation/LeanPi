@@ -304,7 +304,8 @@ private def formatLineRange (startLine endLine : Nat) : String :=
   if startLine == endLine then s!"{startLine}" else s!"{startLine}-{endLine}"
 
 /-- Load SubVerso-highlighted Lean declarations for a slide card. Always asks Lake to check
-and rebuild the `:highlighted` facet so imported types and docstrings cannot stay stale,
+the `:highlighted` facet, which tracks the module's own source and `.olean` (hover text from an
+imported docstring can stay stale in a warm local build; the Pages workflow rebuilds after any Lean source change),
 checks every highlighted token against the live source file on disk (`LeanPi/...`), and
 derives the displayed line ranges from the verified positions. -/
 def loadVerifiedDeclCard (spec : SlideDeclCardSpec) : IO LoadedDeclCard := do

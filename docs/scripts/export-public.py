@@ -33,7 +33,7 @@ REPOSITORY = BOOK.parent
 SOURCE_LINK = re.compile(
     rb'Beneficial-AI-Foundation(?:/|\\/)LeanPi(?:/|\\/)(?:blob|tree|raw)(?:/|\\/)([^/"\'\s<>#?\\]+)'
 )
-# A local path or file URL in plain, JSON-escaped (`\/`) or percent-encoded form.
+# A local path or file URL in plain, JSON-escaped (`\/`) form or with percent-encoded slashes.
 LOCAL_PATH = re.compile(
     rb'(?:file:(?:(?:/|\\/|%2[Ff]){3}|(?:/|\\/|%2[Ff]){2}[A-Za-z0-9._-]+(?:/|\\/|%2[Ff]))|'
     rb'(?:/|\\/|%2[Ff])(?:Users|home|tmp|opt|var|mnt|root|Volumes|etc|Library|nix|'
@@ -54,7 +54,7 @@ def build_roots() -> list[Path]:
 
 
 def build_ci_path_regex() -> re.Pattern[bytes] | None:
-    """Regex matching CI workspace/temp/cache directories in plain, JSON-escaped, or URL-encoded form."""
+    """Regex matching CI workspace/temp/cache directories in plain or JSON-escaped form, or with URL-encoded slashes."""
     raw_paths: set[str] = set()
     for var in CI_PATH_ENV_VARS:
         val = os.environ.get(var, '').strip()
