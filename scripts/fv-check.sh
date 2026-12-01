@@ -104,6 +104,28 @@ STAGE_C_ROWS='K1 K2 K3 K4 K5 K6 K7'
 STAGE_D_ROWS='K8 K9'
 LEDGER_ROWS="$STAGE_A_ROWS $STAGE_B_ROWS $STAGE_C_ROWS $STAGE_D_ROWS"
 
+# Stage D's tagged checks, pinned by checksum as K7's boundary runs are, so that a weakened
+# replay or a pin replaced by another command fails here and not only in the build: one line per
+# tag, "row part file checksum size", where the last two fields are `cksum` of the lines from the
+# one after the tag up to the first blank line. Every stage-D tag must match a line and every line
+# a tag. After an edit to one of these checks, re-read it, then update its line.
+STAGE_D_PINS='
+K8 canary LeanPi/LockTraces.lean 3480131572 688
+K8 mutant LeanPi/LockTraces.lean 2356955538 221
+K8 verdict LeanPi/Verified.lean 2001184597 152
+K8 verdict LeanPi/Verified.lean 2086227369 152
+K8 verdict LeanPi/Verified.lean 2434548701 154
+K8 verdict LeanPi/Verified.lean 26285195 146
+K8 verdict LeanPi/Verified.lean 2724403351 140
+K8 verdict LeanPi/Verified.lean 796779048 160
+K9 canary LeanPiSpec/ConfigLockKernel.lean 1022340411 356
+K9 canary LeanPiSpec/ConfigLockKernel.lean 1434919192 141
+K9 canary LeanPiSpec/ConfigLockKernel.lean 1635665761 372
+K9 canary LeanPiSpec/ConfigLockKernel.lean 2164039226 271
+K9 mutant LeanPiSpec/ConfigLockKernel.lean 3351177373 207
+K9 verdict LeanPiSpec/ConfigLockKernel.lean 3325809938 169
+'
+
 # Spans of this repository that a model follows by hand: "file first last checksum size", where
 # the last two fields are the output of: sed -n 'FIRST,LASTp' FILE | cksum
 # After an edit to a span, re-read the model that cites it, then update the line.
@@ -597,6 +619,46 @@ $ct_hits
 HITS
 }
 
+# The text of a tagged check: the lines after the tag up to the first blank line.
+tagged_block() {
+  awk -v tag="$2" 'NR <= tag { next } /^[[:space:]]*$/ || /^-- ledger:/ { exit } { print }' "$1"
+}
+
+# Stage D's tagged checks match STAGE_D_PINS one for one.
+check_stage_d_pins() {
+  sd_found=
+  for sd_row in $STAGE_D_ROWS; do
+    sd_hits=$(ledger_tag "$sd_row" '[a-z-]+')
+    while IFS= read -r sd_hit; do
+      if [ -z "$sd_hit" ]; then
+        continue
+      fi
+      sd_file=${sd_hit%%:*}
+      sd_rest=${sd_hit#*:}
+      sd_line=${sd_rest%%:*}
+      sd_part=${sd_hit##* }
+      sd_entry="$sd_row $sd_part $sd_file $(tagged_block "$sd_file" "$sd_line" | cksum)"
+      if ! printf '%s\n' "$STAGE_D_PINS" | grep -qxF -e "$sd_entry"; then
+        fail "$sd_file:$sd_line: '$sd_row $sd_part' changed or is not pinned (now: $sd_entry); re-read it, then update STAGE_D_PINS"
+      fi
+      sd_found="$sd_found
+$sd_entry"
+    done <<HITS
+$sd_hits
+HITS
+  done
+  while IFS= read -r sd_pin; do
+    if [ -z "$sd_pin" ]; then
+      continue
+    fi
+    if ! printf '%s\n' "$sd_found" | grep -qxF -e "$sd_pin"; then
+      fail "STAGE_D_PINS has '$sd_pin', which no tagged check matches"
+    fi
+  done <<PINS
+$STAGE_D_PINS
+PINS
+}
+
 # 12. Each ledger row has every part its verdict needs, each a build-time check:
 #     theorem: a pinned #print axioms;
 #     checker: a pinned checker run, and evidence that states the instance, the state
@@ -717,6 +779,7 @@ ROWS
   if ! FV_MUTANT_TAGS="$lg_mutant_tags" lake lean scripts/CheckMutants.lean; then
     fail "mutant guard check failed"
   fi
+  check_stage_d_pins
   end_check
 }
 
