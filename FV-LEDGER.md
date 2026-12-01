@@ -93,15 +93,15 @@ These flags stay outside the kernels (D11). Each write to one of them is its own
   (D28).
 - **D (locks for any number of processes).** The lock kernel's gates hold over every run (K8).
   For any number of processes and operations, with stalls charged per hold and per window
-  between a stat and its clock read (D30), the settings and trust properties hold with
-  `MaxPause + MaxGap ≤ 10` and any attempt limit, no entry lost under K9's file condition (K9),
-  and the auth.json properties hold without Pi's refresher with `MaxPause + MaxGap ≤ 8`, from a
-  lock path with no lock and under D38's data assumptions (K10). Next to Pi's refresher,
-  LeanPi's ownership and freshness fail at zero stall, because Pi's lock has no owner token; a
-  theorem states three conditions under which freshness holds (K11). TLC agrees with every
-  settings and trust run and one at ten attempts (D40, D41): same verdicts, same state counts
-  where nothing fails, and a violation of each property Veil names where something fails.
-  Phase 2's verdicts and pins are unchanged.
+  between a stat that finds a lock and its clock read (D30), the settings and trust properties
+  hold with `MaxPause + MaxGap ≤ 10` and any attempt limit, no entry lost under K9's file
+  condition (K9), and the auth.json properties hold without Pi's refresher with
+  `MaxPause + MaxGap ≤ 8`, from a lock path with no lock and under D38's data assumptions (K10).
+  Next to Pi's refresher, LeanPi's ownership and freshness fail at zero stall, because Pi's lock
+  has no owner token; a theorem states three conditions under which freshness holds (K11). TLC
+  agrees with every settings and trust run and one at ten attempts (D40, D41): same verdicts,
+  same state counts where nothing fails, and a violation of each property Veil names where
+  something fails. Phase 2's verdicts and pins are unchanged.
 
 ### Wall times (sandbox, Linux aarch64, 8 cores)
 
