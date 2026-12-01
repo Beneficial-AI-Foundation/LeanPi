@@ -9,8 +9,8 @@ This is the abstract model behind row K9 of `FV-LEDGER.md`. It has any number of
 writers (`type proc`, with the immutable relation `lean` giving each process its program), each
 of which updates its own current-schema entry any number of times. `#check_invariants` proves
 with `veil.smt.trust false` that the clauses below are an inductive invariant, and
-`#updr certify` with `#gen_theorems` turns them into one theorem, `ic3_safe`: every reachable
-state satisfies every clause. `LeanPiSpec/ConfigLockKernel.lean` proves that the system in which
+`reachable_invariants`, composed from the verification conditions that `#gen_theorems` adds,
+states that every reachable state satisfies every clause. `LeanPiSpec/ConfigLockKernel.lean` proves that the system in which
 each LeanPi process runs its own `LockClient` through `LeanPi.Lock.lockStep` refines this model,
 and states the result for that system.
 
@@ -32,8 +32,11 @@ attempt limit.
   that process. A lock is stale when its age exceeds 10 ticks.
 - **Holds and stalls.** A hold runs from a successful `mkdir` through the end of the release
   (`holding`). The clock moves (`Tick`) only while every process in a hold has been late for fewer
-  than `MaxPause` ticks in that hold (`late`), and charges each of them one tick. A process with no
-  hold may be late without limit. `MaxPause ≤ 10` is an assumption.
+  than `MaxPause` ticks in that hold (`late`), and charges each of them one tick. Both programs stat
+  the lock and then read the clock to judge its age (Pi: `acquireLock` then `isLockStale`; LeanPi:
+  `Settings.lean:62-66`): between the two (`Clock1`) a process is charged too, at most `MaxGap`
+  ticks (`gap`), and the age it saw grows with them (`seenAge`). Otherwise a process with no hold
+  may be late without limit. `MaxPause + MaxGap ≤ 10` is an assumption.
 - **The file.** Each writer's entry and the entries the file started with. `fileHas q`: the file
   holds `q`'s latest committed entry (initially no entry, which the file then has). `snapCur p q`:
   `p`'s snapshot holds `q`'s latest entry. `initKept`: the starting entries are in the file.
@@ -41,8 +44,8 @@ attempt limit.
 
 ## Properties
 
-- `held_not_stale`: no stat sees a lock older than 10 ticks; every lock at the path is held
-  (`lock_held`), so this is a held lock seen stale.
+- `held_not_stale`: no clock read judges the lock its stat saw older than 10 ticks; every lock
+  at the path is held (`lock_held`), so this would be a held lock judged stale.
 - `lean_commit_owned`, `lean_release_own`: LeanPi commits only while the lock is its own, and
   removes only its own lock.
 - `data_kept`: with the file present at the start, a trust file, or Pi locking first, no commit
@@ -56,8 +59,8 @@ veil module ConfigLockAll
 
 type proc
 
-enum PC = {Idle, Check, Compute, Want, Stat1, Stat2, RmStale, Mkdir0, Probe, ProbeStat, Record,
-  Read, Write, Release, RelStat, RelRm}
+enum PC = {Idle, Check, Compute, Want, Stat1, Clock1, Stat2, RmStale, Mkdir0, Probe, ProbeStat,
+  Record, Read, Write, Release, RelStat, RelRm}
 
 -- Which program each process runs, and the run's settings.
 immutable relation lean : proc → Bool
@@ -65,6 +68,7 @@ immutable individual trustFile : Bool
 immutable individual startExists : Bool
 immutable individual piLockFirst : Bool
 immutable individual MaxPause : Nat
+immutable individual MaxGap : Nat
 
 function pc : proc → PC
 
@@ -77,6 +81,11 @@ individual holder : proc
 relation obs : proc → Bool
 -- LeanPi's recorded lock time still matches the lock.
 relation recMatch : proc → Bool
+-- A process's last stat: whether it found a lock, and that lock's age, counted on by the ticks
+-- until the process reads the clock (`Clock1`); `gap p` counts those ticks.
+relation seenOn : proc → Bool
+function seenAge : proc → Nat
+function gap : proc → Nat
 
 -- The file and each writer's snapshot of it.
 individual fileExists : Bool
@@ -99,7 +108,7 @@ individual tookOver : Bool
 
 #gen_state
 
-assumption [stall_bound] MaxPause ≤ 10
+assumption [stall_bound] MaxPause + MaxGap ≤ 10
 
 /- A process is in a hold from its successful `mkdir` through the end of its release. -/
 ghost relation holding (p : proc) :=
@@ -118,6 +127,9 @@ after_init {
   holder := default
   obs P := false
   recMatch P := false
+  seenOn P := false
+  seenAge P := 0
+  gap P := 0
   fileExists := startExists
   initKept := true
   fileHas P := true
@@ -164,11 +176,15 @@ procedure Commit (p : proc) {
   committed p := true
 }
 
--- The clock moves; each process in a hold is charged one tick.
+-- The clock moves; each process in a hold is charged one tick, and so is each process between a
+-- stat and its clock read.
 action Tick {
   require ∀ p, holding p → late p < MaxPause
+  require ∀ p, pc p = Clock1 → gap p < MaxGap
   lockAge := if lockOn then lockAge + 1 else 0
   late P := if holding P then late P + 1 else late P
+  gap P := if pc P = Clock1 then gap P + 1 else gap P
+  seenAge P := if pc P = Clock1 then seenAge P + 1 else seenAge P
 }
 
 action Start (p : proc) {
@@ -191,7 +207,8 @@ action CheckFile (p : proc) {
 }
 
 /- Pi's settings writer computes its update from no file, before it locks
-(`settings-manager.js:159-160`). -/
+(`settings-manager.js:156-170`: with no file, `fn` runs on no content at line 161, and the lock is
+taken only at line 168, before the write). -/
 action ComputeAbsent (p : proc) {
   require pc p = Compute
   snapCur p Q := ¬ committed Q
@@ -221,22 +238,33 @@ action Mkdir (p : proc) (quit : Bool) {
       pc p := Probe
 }
 
-/- The stat after `EEXIST`. A lock older than 10 ticks is stale; LeanPi then stats it again, Pi
-removes it. Otherwise the process retries or gives up. -/
-action Stat1 (p : proc) (quit : Bool) {
+/- The stat after `EEXIST` (Pi: `fs.stat` in `acquireLock`; LeanPi: `lockTime`,
+`Settings.lean:62`). The process keeps what it saw. -/
+action Stat1 (p : proc) {
   require pc p = Stat1
   if lockOn then
     obs p := true
-  if lockOn ∧ lockAge > 10 then
+  seenOn p := lockOn
+  seenAge p := lockAge
+  gap p := 0
+  pc p := Clock1
+}
+
+/- The clock read that judges the seen lock (Pi: `isLockStale`, `Date.now()`; LeanPi: `nowMs`,
+`Settings.lean:66`). A lock seen older than 10 ticks is stale; LeanPi then stats it again, Pi
+removes whatever lock is at the path. Otherwise the process retries or gives up. -/
+action Clock1 (p : proc) (quit : Bool) {
+  require pc p = Clock1
+  if seenOn p ∧ seenAge p > 10 then
     staleSeen := true
   if lean p then
-    if lockOn ∧ lockAge > 10 then
+    if seenOn p ∧ seenAge p > 10 then
       pc p := Stat2
     else
       pc p := if quit then Idle else Want
   else
-    if lockOn then
-      if lockAge > 10 then
+    if seenOn p then
+      if seenAge p > 10 then
         pc p := RmStale
       else
         pc p := if quit then Idle else Want
@@ -351,6 +379,8 @@ invariant [lock_held] lockOn → owns holder ∧ holding holder
 invariant [holding_owns] holding P → owns P
 invariant [late_bound] holding P → late P ≤ MaxPause
 invariant [age_late] owns P → lockAge ≤ late P
+invariant [gap_bound] pc P = PC_EnumClass.Clock1 → gap P ≤ MaxGap
+invariant [seen_age] pc P = PC_EnumClass.Clock1 ∧ seenOn P → seenAge P ≤ MaxPause + gap P
 invariant [no_takeover] ¬ tookOver
 invariant [never_stale_path] pc P ≠ PC_EnumClass.Stat2 ∧ pc P ≠ PC_EnumClass.RmStale
 invariant [lean_rec] lean P ∧ (pc P = PC_EnumClass.Read ∨ pc P = PC_EnumClass.Write ∨ pc P = PC_EnumClass.RelStat ∨ pc P = PC_EnumClass.RelRm) → recMatch P
@@ -369,13 +399,13 @@ invariant [snap_current] lockedReads ∧ pc P = PC_EnumClass.Write → snapCur P
 -- Veil does not rebuild cvc5's answers for these two goals as proofs (the pointwise update of
 -- `late`); they are proved here.
 prove_veil_invariant_goal Tick late_bound using wp by
-  intro hg P hP
+  intro hg _ P hP
   have := hg P hP
   split <;> omega
 
 prove_veil_invariant_goal Tick age_late using wp by
   rcases hinv with ⟨-, -, -, -, -, hoh, hlh, -, -, hal, -⟩
-  intro _ P hP
+  intro _ _ P hP
   obtain ⟨hon, rfl⟩ := hoh P hP
   obtain ⟨-, hheld⟩ := hlh hon
   have := hal _ hP
@@ -436,6 +466,8 @@ theorem Tick_invariants (proc PC : Type) [Inhabited proc] [Inhabited PC] [PC_Enu
     vc_step (Tick_holding_owns (Theory proc PC) (State (FieldAbstractType proc PC)) proc PC (FieldAbstractType proc PC)) ha hi ht,
     vc_step (Tick_late_bound (Theory proc PC) (State (FieldAbstractType proc PC)) proc PC (FieldAbstractType proc PC)) ha hi ht,
     vc_step (Tick_age_late (Theory proc PC) (State (FieldAbstractType proc PC)) proc PC (FieldAbstractType proc PC)) ha hi ht,
+    vc_step (Tick_gap_bound (Theory proc PC) (State (FieldAbstractType proc PC)) proc PC (FieldAbstractType proc PC)) ha hi ht,
+    vc_step (Tick_seen_age (Theory proc PC) (State (FieldAbstractType proc PC)) proc PC (FieldAbstractType proc PC)) ha hi ht,
     vc_step (Tick_no_takeover (Theory proc PC) (State (FieldAbstractType proc PC)) proc PC (FieldAbstractType proc PC)) ha hi ht,
     vc_step (Tick_never_stale_path (Theory proc PC) (State (FieldAbstractType proc PC)) proc PC (FieldAbstractType proc PC)) ha hi ht,
     vc_step (Tick_lean_rec (Theory proc PC) (State (FieldAbstractType proc PC)) proc PC (FieldAbstractType proc PC)) ha hi ht,
@@ -464,6 +496,8 @@ theorem Start_invariants (proc PC : Type) [Inhabited proc] [Inhabited PC] [PC_En
     vc_step (Start_holding_owns (Theory proc PC) (State (FieldAbstractType proc PC)) proc PC (FieldAbstractType proc PC) p) ha hi ht,
     vc_step (Start_late_bound (Theory proc PC) (State (FieldAbstractType proc PC)) proc PC (FieldAbstractType proc PC) p) ha hi ht,
     vc_step (Start_age_late (Theory proc PC) (State (FieldAbstractType proc PC)) proc PC (FieldAbstractType proc PC) p) ha hi ht,
+    vc_step (Start_gap_bound (Theory proc PC) (State (FieldAbstractType proc PC)) proc PC (FieldAbstractType proc PC) p) ha hi ht,
+    vc_step (Start_seen_age (Theory proc PC) (State (FieldAbstractType proc PC)) proc PC (FieldAbstractType proc PC) p) ha hi ht,
     vc_step (Start_no_takeover (Theory proc PC) (State (FieldAbstractType proc PC)) proc PC (FieldAbstractType proc PC) p) ha hi ht,
     vc_step (Start_never_stale_path (Theory proc PC) (State (FieldAbstractType proc PC)) proc PC (FieldAbstractType proc PC) p) ha hi ht,
     vc_step (Start_lean_rec (Theory proc PC) (State (FieldAbstractType proc PC)) proc PC (FieldAbstractType proc PC) p) ha hi ht,
@@ -492,6 +526,8 @@ theorem CheckFile_invariants (proc PC : Type) [Inhabited proc] [Inhabited PC] [P
     vc_step (CheckFile_holding_owns (Theory proc PC) (State (FieldAbstractType proc PC)) proc PC (FieldAbstractType proc PC) p) ha hi ht,
     vc_step (CheckFile_late_bound (Theory proc PC) (State (FieldAbstractType proc PC)) proc PC (FieldAbstractType proc PC) p) ha hi ht,
     vc_step (CheckFile_age_late (Theory proc PC) (State (FieldAbstractType proc PC)) proc PC (FieldAbstractType proc PC) p) ha hi ht,
+    vc_step (CheckFile_gap_bound (Theory proc PC) (State (FieldAbstractType proc PC)) proc PC (FieldAbstractType proc PC) p) ha hi ht,
+    vc_step (CheckFile_seen_age (Theory proc PC) (State (FieldAbstractType proc PC)) proc PC (FieldAbstractType proc PC) p) ha hi ht,
     vc_step (CheckFile_no_takeover (Theory proc PC) (State (FieldAbstractType proc PC)) proc PC (FieldAbstractType proc PC) p) ha hi ht,
     vc_step (CheckFile_never_stale_path (Theory proc PC) (State (FieldAbstractType proc PC)) proc PC (FieldAbstractType proc PC) p) ha hi ht,
     vc_step (CheckFile_lean_rec (Theory proc PC) (State (FieldAbstractType proc PC)) proc PC (FieldAbstractType proc PC) p) ha hi ht,
@@ -520,6 +556,8 @@ theorem ComputeAbsent_invariants (proc PC : Type) [Inhabited proc] [Inhabited PC
     vc_step (ComputeAbsent_holding_owns (Theory proc PC) (State (FieldAbstractType proc PC)) proc PC (FieldAbstractType proc PC) p) ha hi ht,
     vc_step (ComputeAbsent_late_bound (Theory proc PC) (State (FieldAbstractType proc PC)) proc PC (FieldAbstractType proc PC) p) ha hi ht,
     vc_step (ComputeAbsent_age_late (Theory proc PC) (State (FieldAbstractType proc PC)) proc PC (FieldAbstractType proc PC) p) ha hi ht,
+    vc_step (ComputeAbsent_gap_bound (Theory proc PC) (State (FieldAbstractType proc PC)) proc PC (FieldAbstractType proc PC) p) ha hi ht,
+    vc_step (ComputeAbsent_seen_age (Theory proc PC) (State (FieldAbstractType proc PC)) proc PC (FieldAbstractType proc PC) p) ha hi ht,
     vc_step (ComputeAbsent_no_takeover (Theory proc PC) (State (FieldAbstractType proc PC)) proc PC (FieldAbstractType proc PC) p) ha hi ht,
     vc_step (ComputeAbsent_never_stale_path (Theory proc PC) (State (FieldAbstractType proc PC)) proc PC (FieldAbstractType proc PC) p) ha hi ht,
     vc_step (ComputeAbsent_lean_rec (Theory proc PC) (State (FieldAbstractType proc PC)) proc PC (FieldAbstractType proc PC) p) ha hi ht,
@@ -548,6 +586,8 @@ theorem Mkdir_invariants (proc PC : Type) [Inhabited proc] [Inhabited PC] [PC_En
     vc_step (Mkdir_holding_owns (Theory proc PC) (State (FieldAbstractType proc PC)) proc PC (FieldAbstractType proc PC) p quit) ha hi ht,
     vc_step (Mkdir_late_bound (Theory proc PC) (State (FieldAbstractType proc PC)) proc PC (FieldAbstractType proc PC) p quit) ha hi ht,
     vc_step (Mkdir_age_late (Theory proc PC) (State (FieldAbstractType proc PC)) proc PC (FieldAbstractType proc PC) p quit) ha hi ht,
+    vc_step (Mkdir_gap_bound (Theory proc PC) (State (FieldAbstractType proc PC)) proc PC (FieldAbstractType proc PC) p quit) ha hi ht,
+    vc_step (Mkdir_seen_age (Theory proc PC) (State (FieldAbstractType proc PC)) proc PC (FieldAbstractType proc PC) p quit) ha hi ht,
     vc_step (Mkdir_no_takeover (Theory proc PC) (State (FieldAbstractType proc PC)) proc PC (FieldAbstractType proc PC) p quit) ha hi ht,
     vc_step (Mkdir_never_stale_path (Theory proc PC) (State (FieldAbstractType proc PC)) proc PC (FieldAbstractType proc PC) p quit) ha hi ht,
     vc_step (Mkdir_lean_rec (Theory proc PC) (State (FieldAbstractType proc PC)) proc PC (FieldAbstractType proc PC) p quit) ha hi ht,
@@ -560,32 +600,64 @@ theorem Mkdir_invariants (proc PC : Type) [Inhabited proc] [Inhabited PC] [PC_En
     vc_step (Mkdir_snap_current (Theory proc PC) (State (FieldAbstractType proc PC)) proc PC (FieldAbstractType proc PC) p quit) ha hi ht⟩
 
 open Classical in
-theorem Stat1_invariants (proc PC : Type) [Inhabited proc] [Inhabited PC] [PC_EnumClass PC] (p : proc) (quit : Bool)
+theorem Stat1_invariants (proc PC : Type) [Inhabited proc] [Inhabited PC] [PC_EnumClass PC] (p : proc)
     (th : Theory proc PC) (s s' : State (FieldAbstractType proc PC))
     (ha : Assumptions (Theory proc PC) proc PC th) (hi : Clauses proc PC th s)
-    (ht : (Stat1.ext p quit : VeilM Mode.external (Theory proc PC)
+    (ht : (Stat1.ext p : VeilM Mode.external (Theory proc PC)
       (State (FieldAbstractType proc PC)) Unit).toTransitionDerived th s s') :
     Clauses proc PC th s' :=
-  ⟨vc_step (Stat1_held_not_stale (Theory proc PC) (State (FieldAbstractType proc PC)) proc PC (FieldAbstractType proc PC) p quit) ha hi ht,
-    vc_step (Stat1_lean_commit_owned (Theory proc PC) (State (FieldAbstractType proc PC)) proc PC (FieldAbstractType proc PC) p quit) ha hi ht,
-    vc_step (Stat1_lean_release_own (Theory proc PC) (State (FieldAbstractType proc PC)) proc PC (FieldAbstractType proc PC) p quit) ha hi ht,
-    vc_step (Stat1_data_kept (Theory proc PC) (State (FieldAbstractType proc PC)) proc PC (FieldAbstractType proc PC) p quit) ha hi ht,
-    vc_step (Stat1_distrust_kept (Theory proc PC) (State (FieldAbstractType proc PC)) proc PC (FieldAbstractType proc PC) p quit) ha hi ht,
-    vc_step (Stat1_owns_holder (Theory proc PC) (State (FieldAbstractType proc PC)) proc PC (FieldAbstractType proc PC) p quit) ha hi ht,
-    vc_step (Stat1_lock_held (Theory proc PC) (State (FieldAbstractType proc PC)) proc PC (FieldAbstractType proc PC) p quit) ha hi ht,
-    vc_step (Stat1_holding_owns (Theory proc PC) (State (FieldAbstractType proc PC)) proc PC (FieldAbstractType proc PC) p quit) ha hi ht,
-    vc_step (Stat1_late_bound (Theory proc PC) (State (FieldAbstractType proc PC)) proc PC (FieldAbstractType proc PC) p quit) ha hi ht,
-    vc_step (Stat1_age_late (Theory proc PC) (State (FieldAbstractType proc PC)) proc PC (FieldAbstractType proc PC) p quit) ha hi ht,
-    vc_step (Stat1_no_takeover (Theory proc PC) (State (FieldAbstractType proc PC)) proc PC (FieldAbstractType proc PC) p quit) ha hi ht,
-    vc_step (Stat1_never_stale_path (Theory proc PC) (State (FieldAbstractType proc PC)) proc PC (FieldAbstractType proc PC) p quit) ha hi ht,
-    vc_step (Stat1_lean_rec (Theory proc PC) (State (FieldAbstractType proc PC)) proc PC (FieldAbstractType proc PC) p quit) ha hi ht,
-    vc_step (Stat1_lean_pcs (Theory proc PC) (State (FieldAbstractType proc PC)) proc PC (FieldAbstractType proc PC) p quit) ha hi ht,
-    vc_step (Stat1_pi_pcs (Theory proc PC) (State (FieldAbstractType proc PC)) proc PC (FieldAbstractType proc PC) p quit) ha hi ht,
-    vc_step (Stat1_exists_kept (Theory proc PC) (State (FieldAbstractType proc PC)) proc PC (FieldAbstractType proc PC) p quit) ha hi ht,
-    vc_step (Stat1_no_compute (Theory proc PC) (State (FieldAbstractType proc PC)) proc PC (FieldAbstractType proc PC) p quit) ha hi ht,
-    vc_step (Stat1_read_written (Theory proc PC) (State (FieldAbstractType proc PC)) proc PC (FieldAbstractType proc PC) p quit) ha hi ht,
-    vc_step (Stat1_file_current (Theory proc PC) (State (FieldAbstractType proc PC)) proc PC (FieldAbstractType proc PC) p quit) ha hi ht,
-    vc_step (Stat1_snap_current (Theory proc PC) (State (FieldAbstractType proc PC)) proc PC (FieldAbstractType proc PC) p quit) ha hi ht⟩
+  ⟨vc_step (Stat1_held_not_stale (Theory proc PC) (State (FieldAbstractType proc PC)) proc PC (FieldAbstractType proc PC) p) ha hi ht,
+    vc_step (Stat1_lean_commit_owned (Theory proc PC) (State (FieldAbstractType proc PC)) proc PC (FieldAbstractType proc PC) p) ha hi ht,
+    vc_step (Stat1_lean_release_own (Theory proc PC) (State (FieldAbstractType proc PC)) proc PC (FieldAbstractType proc PC) p) ha hi ht,
+    vc_step (Stat1_data_kept (Theory proc PC) (State (FieldAbstractType proc PC)) proc PC (FieldAbstractType proc PC) p) ha hi ht,
+    vc_step (Stat1_distrust_kept (Theory proc PC) (State (FieldAbstractType proc PC)) proc PC (FieldAbstractType proc PC) p) ha hi ht,
+    vc_step (Stat1_owns_holder (Theory proc PC) (State (FieldAbstractType proc PC)) proc PC (FieldAbstractType proc PC) p) ha hi ht,
+    vc_step (Stat1_lock_held (Theory proc PC) (State (FieldAbstractType proc PC)) proc PC (FieldAbstractType proc PC) p) ha hi ht,
+    vc_step (Stat1_holding_owns (Theory proc PC) (State (FieldAbstractType proc PC)) proc PC (FieldAbstractType proc PC) p) ha hi ht,
+    vc_step (Stat1_late_bound (Theory proc PC) (State (FieldAbstractType proc PC)) proc PC (FieldAbstractType proc PC) p) ha hi ht,
+    vc_step (Stat1_age_late (Theory proc PC) (State (FieldAbstractType proc PC)) proc PC (FieldAbstractType proc PC) p) ha hi ht,
+    vc_step (Stat1_gap_bound (Theory proc PC) (State (FieldAbstractType proc PC)) proc PC (FieldAbstractType proc PC) p) ha hi ht,
+    vc_step (Stat1_seen_age (Theory proc PC) (State (FieldAbstractType proc PC)) proc PC (FieldAbstractType proc PC) p) ha hi ht,
+    vc_step (Stat1_no_takeover (Theory proc PC) (State (FieldAbstractType proc PC)) proc PC (FieldAbstractType proc PC) p) ha hi ht,
+    vc_step (Stat1_never_stale_path (Theory proc PC) (State (FieldAbstractType proc PC)) proc PC (FieldAbstractType proc PC) p) ha hi ht,
+    vc_step (Stat1_lean_rec (Theory proc PC) (State (FieldAbstractType proc PC)) proc PC (FieldAbstractType proc PC) p) ha hi ht,
+    vc_step (Stat1_lean_pcs (Theory proc PC) (State (FieldAbstractType proc PC)) proc PC (FieldAbstractType proc PC) p) ha hi ht,
+    vc_step (Stat1_pi_pcs (Theory proc PC) (State (FieldAbstractType proc PC)) proc PC (FieldAbstractType proc PC) p) ha hi ht,
+    vc_step (Stat1_exists_kept (Theory proc PC) (State (FieldAbstractType proc PC)) proc PC (FieldAbstractType proc PC) p) ha hi ht,
+    vc_step (Stat1_no_compute (Theory proc PC) (State (FieldAbstractType proc PC)) proc PC (FieldAbstractType proc PC) p) ha hi ht,
+    vc_step (Stat1_read_written (Theory proc PC) (State (FieldAbstractType proc PC)) proc PC (FieldAbstractType proc PC) p) ha hi ht,
+    vc_step (Stat1_file_current (Theory proc PC) (State (FieldAbstractType proc PC)) proc PC (FieldAbstractType proc PC) p) ha hi ht,
+    vc_step (Stat1_snap_current (Theory proc PC) (State (FieldAbstractType proc PC)) proc PC (FieldAbstractType proc PC) p) ha hi ht⟩
+
+open Classical in
+theorem Clock1_invariants (proc PC : Type) [Inhabited proc] [Inhabited PC] [PC_EnumClass PC] (p : proc) (quit : Bool)
+    (th : Theory proc PC) (s s' : State (FieldAbstractType proc PC))
+    (ha : Assumptions (Theory proc PC) proc PC th) (hi : Clauses proc PC th s)
+    (ht : (Clock1.ext p quit : VeilM Mode.external (Theory proc PC)
+      (State (FieldAbstractType proc PC)) Unit).toTransitionDerived th s s') :
+    Clauses proc PC th s' :=
+  ⟨vc_step (Clock1_held_not_stale (Theory proc PC) (State (FieldAbstractType proc PC)) proc PC (FieldAbstractType proc PC) p quit) ha hi ht,
+    vc_step (Clock1_lean_commit_owned (Theory proc PC) (State (FieldAbstractType proc PC)) proc PC (FieldAbstractType proc PC) p quit) ha hi ht,
+    vc_step (Clock1_lean_release_own (Theory proc PC) (State (FieldAbstractType proc PC)) proc PC (FieldAbstractType proc PC) p quit) ha hi ht,
+    vc_step (Clock1_data_kept (Theory proc PC) (State (FieldAbstractType proc PC)) proc PC (FieldAbstractType proc PC) p quit) ha hi ht,
+    vc_step (Clock1_distrust_kept (Theory proc PC) (State (FieldAbstractType proc PC)) proc PC (FieldAbstractType proc PC) p quit) ha hi ht,
+    vc_step (Clock1_owns_holder (Theory proc PC) (State (FieldAbstractType proc PC)) proc PC (FieldAbstractType proc PC) p quit) ha hi ht,
+    vc_step (Clock1_lock_held (Theory proc PC) (State (FieldAbstractType proc PC)) proc PC (FieldAbstractType proc PC) p quit) ha hi ht,
+    vc_step (Clock1_holding_owns (Theory proc PC) (State (FieldAbstractType proc PC)) proc PC (FieldAbstractType proc PC) p quit) ha hi ht,
+    vc_step (Clock1_late_bound (Theory proc PC) (State (FieldAbstractType proc PC)) proc PC (FieldAbstractType proc PC) p quit) ha hi ht,
+    vc_step (Clock1_age_late (Theory proc PC) (State (FieldAbstractType proc PC)) proc PC (FieldAbstractType proc PC) p quit) ha hi ht,
+    vc_step (Clock1_gap_bound (Theory proc PC) (State (FieldAbstractType proc PC)) proc PC (FieldAbstractType proc PC) p quit) ha hi ht,
+    vc_step (Clock1_seen_age (Theory proc PC) (State (FieldAbstractType proc PC)) proc PC (FieldAbstractType proc PC) p quit) ha hi ht,
+    vc_step (Clock1_no_takeover (Theory proc PC) (State (FieldAbstractType proc PC)) proc PC (FieldAbstractType proc PC) p quit) ha hi ht,
+    vc_step (Clock1_never_stale_path (Theory proc PC) (State (FieldAbstractType proc PC)) proc PC (FieldAbstractType proc PC) p quit) ha hi ht,
+    vc_step (Clock1_lean_rec (Theory proc PC) (State (FieldAbstractType proc PC)) proc PC (FieldAbstractType proc PC) p quit) ha hi ht,
+    vc_step (Clock1_lean_pcs (Theory proc PC) (State (FieldAbstractType proc PC)) proc PC (FieldAbstractType proc PC) p quit) ha hi ht,
+    vc_step (Clock1_pi_pcs (Theory proc PC) (State (FieldAbstractType proc PC)) proc PC (FieldAbstractType proc PC) p quit) ha hi ht,
+    vc_step (Clock1_exists_kept (Theory proc PC) (State (FieldAbstractType proc PC)) proc PC (FieldAbstractType proc PC) p quit) ha hi ht,
+    vc_step (Clock1_no_compute (Theory proc PC) (State (FieldAbstractType proc PC)) proc PC (FieldAbstractType proc PC) p quit) ha hi ht,
+    vc_step (Clock1_read_written (Theory proc PC) (State (FieldAbstractType proc PC)) proc PC (FieldAbstractType proc PC) p quit) ha hi ht,
+    vc_step (Clock1_file_current (Theory proc PC) (State (FieldAbstractType proc PC)) proc PC (FieldAbstractType proc PC) p quit) ha hi ht,
+    vc_step (Clock1_snap_current (Theory proc PC) (State (FieldAbstractType proc PC)) proc PC (FieldAbstractType proc PC) p quit) ha hi ht⟩
 
 open Classical in
 theorem Stat2_invariants (proc PC : Type) [Inhabited proc] [Inhabited PC] [PC_EnumClass PC] (p : proc) (quit : Bool)
@@ -604,6 +676,8 @@ theorem Stat2_invariants (proc PC : Type) [Inhabited proc] [Inhabited PC] [PC_En
     vc_step (Stat2_holding_owns (Theory proc PC) (State (FieldAbstractType proc PC)) proc PC (FieldAbstractType proc PC) p quit) ha hi ht,
     vc_step (Stat2_late_bound (Theory proc PC) (State (FieldAbstractType proc PC)) proc PC (FieldAbstractType proc PC) p quit) ha hi ht,
     vc_step (Stat2_age_late (Theory proc PC) (State (FieldAbstractType proc PC)) proc PC (FieldAbstractType proc PC) p quit) ha hi ht,
+    vc_step (Stat2_gap_bound (Theory proc PC) (State (FieldAbstractType proc PC)) proc PC (FieldAbstractType proc PC) p quit) ha hi ht,
+    vc_step (Stat2_seen_age (Theory proc PC) (State (FieldAbstractType proc PC)) proc PC (FieldAbstractType proc PC) p quit) ha hi ht,
     vc_step (Stat2_no_takeover (Theory proc PC) (State (FieldAbstractType proc PC)) proc PC (FieldAbstractType proc PC) p quit) ha hi ht,
     vc_step (Stat2_never_stale_path (Theory proc PC) (State (FieldAbstractType proc PC)) proc PC (FieldAbstractType proc PC) p quit) ha hi ht,
     vc_step (Stat2_lean_rec (Theory proc PC) (State (FieldAbstractType proc PC)) proc PC (FieldAbstractType proc PC) p quit) ha hi ht,
@@ -632,6 +706,8 @@ theorem RmStale_invariants (proc PC : Type) [Inhabited proc] [Inhabited PC] [PC_
     vc_step (RmStale_holding_owns (Theory proc PC) (State (FieldAbstractType proc PC)) proc PC (FieldAbstractType proc PC) p quit) ha hi ht,
     vc_step (RmStale_late_bound (Theory proc PC) (State (FieldAbstractType proc PC)) proc PC (FieldAbstractType proc PC) p quit) ha hi ht,
     vc_step (RmStale_age_late (Theory proc PC) (State (FieldAbstractType proc PC)) proc PC (FieldAbstractType proc PC) p quit) ha hi ht,
+    vc_step (RmStale_gap_bound (Theory proc PC) (State (FieldAbstractType proc PC)) proc PC (FieldAbstractType proc PC) p quit) ha hi ht,
+    vc_step (RmStale_seen_age (Theory proc PC) (State (FieldAbstractType proc PC)) proc PC (FieldAbstractType proc PC) p quit) ha hi ht,
     vc_step (RmStale_no_takeover (Theory proc PC) (State (FieldAbstractType proc PC)) proc PC (FieldAbstractType proc PC) p quit) ha hi ht,
     vc_step (RmStale_never_stale_path (Theory proc PC) (State (FieldAbstractType proc PC)) proc PC (FieldAbstractType proc PC) p quit) ha hi ht,
     vc_step (RmStale_lean_rec (Theory proc PC) (State (FieldAbstractType proc PC)) proc PC (FieldAbstractType proc PC) p quit) ha hi ht,
@@ -660,6 +736,8 @@ theorem ProbeWrite_invariants (proc PC : Type) [Inhabited proc] [Inhabited PC] [
     vc_step (ProbeWrite_holding_owns (Theory proc PC) (State (FieldAbstractType proc PC)) proc PC (FieldAbstractType proc PC) p) ha hi ht,
     vc_step (ProbeWrite_late_bound (Theory proc PC) (State (FieldAbstractType proc PC)) proc PC (FieldAbstractType proc PC) p) ha hi ht,
     vc_step (ProbeWrite_age_late (Theory proc PC) (State (FieldAbstractType proc PC)) proc PC (FieldAbstractType proc PC) p) ha hi ht,
+    vc_step (ProbeWrite_gap_bound (Theory proc PC) (State (FieldAbstractType proc PC)) proc PC (FieldAbstractType proc PC) p) ha hi ht,
+    vc_step (ProbeWrite_seen_age (Theory proc PC) (State (FieldAbstractType proc PC)) proc PC (FieldAbstractType proc PC) p) ha hi ht,
     vc_step (ProbeWrite_no_takeover (Theory proc PC) (State (FieldAbstractType proc PC)) proc PC (FieldAbstractType proc PC) p) ha hi ht,
     vc_step (ProbeWrite_never_stale_path (Theory proc PC) (State (FieldAbstractType proc PC)) proc PC (FieldAbstractType proc PC) p) ha hi ht,
     vc_step (ProbeWrite_lean_rec (Theory proc PC) (State (FieldAbstractType proc PC)) proc PC (FieldAbstractType proc PC) p) ha hi ht,
@@ -688,6 +766,8 @@ theorem ProbeStat_invariants (proc PC : Type) [Inhabited proc] [Inhabited PC] [P
     vc_step (ProbeStat_holding_owns (Theory proc PC) (State (FieldAbstractType proc PC)) proc PC (FieldAbstractType proc PC) p) ha hi ht,
     vc_step (ProbeStat_late_bound (Theory proc PC) (State (FieldAbstractType proc PC)) proc PC (FieldAbstractType proc PC) p) ha hi ht,
     vc_step (ProbeStat_age_late (Theory proc PC) (State (FieldAbstractType proc PC)) proc PC (FieldAbstractType proc PC) p) ha hi ht,
+    vc_step (ProbeStat_gap_bound (Theory proc PC) (State (FieldAbstractType proc PC)) proc PC (FieldAbstractType proc PC) p) ha hi ht,
+    vc_step (ProbeStat_seen_age (Theory proc PC) (State (FieldAbstractType proc PC)) proc PC (FieldAbstractType proc PC) p) ha hi ht,
     vc_step (ProbeStat_no_takeover (Theory proc PC) (State (FieldAbstractType proc PC)) proc PC (FieldAbstractType proc PC) p) ha hi ht,
     vc_step (ProbeStat_never_stale_path (Theory proc PC) (State (FieldAbstractType proc PC)) proc PC (FieldAbstractType proc PC) p) ha hi ht,
     vc_step (ProbeStat_lean_rec (Theory proc PC) (State (FieldAbstractType proc PC)) proc PC (FieldAbstractType proc PC) p) ha hi ht,
@@ -716,6 +796,8 @@ theorem Record_invariants (proc PC : Type) [Inhabited proc] [Inhabited PC] [PC_E
     vc_step (Record_holding_owns (Theory proc PC) (State (FieldAbstractType proc PC)) proc PC (FieldAbstractType proc PC) p) ha hi ht,
     vc_step (Record_late_bound (Theory proc PC) (State (FieldAbstractType proc PC)) proc PC (FieldAbstractType proc PC) p) ha hi ht,
     vc_step (Record_age_late (Theory proc PC) (State (FieldAbstractType proc PC)) proc PC (FieldAbstractType proc PC) p) ha hi ht,
+    vc_step (Record_gap_bound (Theory proc PC) (State (FieldAbstractType proc PC)) proc PC (FieldAbstractType proc PC) p) ha hi ht,
+    vc_step (Record_seen_age (Theory proc PC) (State (FieldAbstractType proc PC)) proc PC (FieldAbstractType proc PC) p) ha hi ht,
     vc_step (Record_no_takeover (Theory proc PC) (State (FieldAbstractType proc PC)) proc PC (FieldAbstractType proc PC) p) ha hi ht,
     vc_step (Record_never_stale_path (Theory proc PC) (State (FieldAbstractType proc PC)) proc PC (FieldAbstractType proc PC) p) ha hi ht,
     vc_step (Record_lean_rec (Theory proc PC) (State (FieldAbstractType proc PC)) proc PC (FieldAbstractType proc PC) p) ha hi ht,
@@ -744,6 +826,8 @@ theorem Read_invariants (proc PC : Type) [Inhabited proc] [Inhabited PC] [PC_Enu
     vc_step (Read_holding_owns (Theory proc PC) (State (FieldAbstractType proc PC)) proc PC (FieldAbstractType proc PC) p) ha hi ht,
     vc_step (Read_late_bound (Theory proc PC) (State (FieldAbstractType proc PC)) proc PC (FieldAbstractType proc PC) p) ha hi ht,
     vc_step (Read_age_late (Theory proc PC) (State (FieldAbstractType proc PC)) proc PC (FieldAbstractType proc PC) p) ha hi ht,
+    vc_step (Read_gap_bound (Theory proc PC) (State (FieldAbstractType proc PC)) proc PC (FieldAbstractType proc PC) p) ha hi ht,
+    vc_step (Read_seen_age (Theory proc PC) (State (FieldAbstractType proc PC)) proc PC (FieldAbstractType proc PC) p) ha hi ht,
     vc_step (Read_no_takeover (Theory proc PC) (State (FieldAbstractType proc PC)) proc PC (FieldAbstractType proc PC) p) ha hi ht,
     vc_step (Read_never_stale_path (Theory proc PC) (State (FieldAbstractType proc PC)) proc PC (FieldAbstractType proc PC) p) ha hi ht,
     vc_step (Read_lean_rec (Theory proc PC) (State (FieldAbstractType proc PC)) proc PC (FieldAbstractType proc PC) p) ha hi ht,
@@ -772,6 +856,8 @@ theorem Write_invariants (proc PC : Type) [Inhabited proc] [Inhabited PC] [PC_En
     vc_step (Write_holding_owns (Theory proc PC) (State (FieldAbstractType proc PC)) proc PC (FieldAbstractType proc PC) p) ha hi ht,
     vc_step (Write_late_bound (Theory proc PC) (State (FieldAbstractType proc PC)) proc PC (FieldAbstractType proc PC) p) ha hi ht,
     vc_step (Write_age_late (Theory proc PC) (State (FieldAbstractType proc PC)) proc PC (FieldAbstractType proc PC) p) ha hi ht,
+    vc_step (Write_gap_bound (Theory proc PC) (State (FieldAbstractType proc PC)) proc PC (FieldAbstractType proc PC) p) ha hi ht,
+    vc_step (Write_seen_age (Theory proc PC) (State (FieldAbstractType proc PC)) proc PC (FieldAbstractType proc PC) p) ha hi ht,
     vc_step (Write_no_takeover (Theory proc PC) (State (FieldAbstractType proc PC)) proc PC (FieldAbstractType proc PC) p) ha hi ht,
     vc_step (Write_never_stale_path (Theory proc PC) (State (FieldAbstractType proc PC)) proc PC (FieldAbstractType proc PC) p) ha hi ht,
     vc_step (Write_lean_rec (Theory proc PC) (State (FieldAbstractType proc PC)) proc PC (FieldAbstractType proc PC) p) ha hi ht,
@@ -800,6 +886,8 @@ theorem Release_invariants (proc PC : Type) [Inhabited proc] [Inhabited PC] [PC_
     vc_step (Release_holding_owns (Theory proc PC) (State (FieldAbstractType proc PC)) proc PC (FieldAbstractType proc PC) p) ha hi ht,
     vc_step (Release_late_bound (Theory proc PC) (State (FieldAbstractType proc PC)) proc PC (FieldAbstractType proc PC) p) ha hi ht,
     vc_step (Release_age_late (Theory proc PC) (State (FieldAbstractType proc PC)) proc PC (FieldAbstractType proc PC) p) ha hi ht,
+    vc_step (Release_gap_bound (Theory proc PC) (State (FieldAbstractType proc PC)) proc PC (FieldAbstractType proc PC) p) ha hi ht,
+    vc_step (Release_seen_age (Theory proc PC) (State (FieldAbstractType proc PC)) proc PC (FieldAbstractType proc PC) p) ha hi ht,
     vc_step (Release_no_takeover (Theory proc PC) (State (FieldAbstractType proc PC)) proc PC (FieldAbstractType proc PC) p) ha hi ht,
     vc_step (Release_never_stale_path (Theory proc PC) (State (FieldAbstractType proc PC)) proc PC (FieldAbstractType proc PC) p) ha hi ht,
     vc_step (Release_lean_rec (Theory proc PC) (State (FieldAbstractType proc PC)) proc PC (FieldAbstractType proc PC) p) ha hi ht,
@@ -828,6 +916,8 @@ theorem RelStat_invariants (proc PC : Type) [Inhabited proc] [Inhabited PC] [PC_
     vc_step (RelStat_holding_owns (Theory proc PC) (State (FieldAbstractType proc PC)) proc PC (FieldAbstractType proc PC) p) ha hi ht,
     vc_step (RelStat_late_bound (Theory proc PC) (State (FieldAbstractType proc PC)) proc PC (FieldAbstractType proc PC) p) ha hi ht,
     vc_step (RelStat_age_late (Theory proc PC) (State (FieldAbstractType proc PC)) proc PC (FieldAbstractType proc PC) p) ha hi ht,
+    vc_step (RelStat_gap_bound (Theory proc PC) (State (FieldAbstractType proc PC)) proc PC (FieldAbstractType proc PC) p) ha hi ht,
+    vc_step (RelStat_seen_age (Theory proc PC) (State (FieldAbstractType proc PC)) proc PC (FieldAbstractType proc PC) p) ha hi ht,
     vc_step (RelStat_no_takeover (Theory proc PC) (State (FieldAbstractType proc PC)) proc PC (FieldAbstractType proc PC) p) ha hi ht,
     vc_step (RelStat_never_stale_path (Theory proc PC) (State (FieldAbstractType proc PC)) proc PC (FieldAbstractType proc PC) p) ha hi ht,
     vc_step (RelStat_lean_rec (Theory proc PC) (State (FieldAbstractType proc PC)) proc PC (FieldAbstractType proc PC) p) ha hi ht,
@@ -856,6 +946,8 @@ theorem RelRm_invariants (proc PC : Type) [Inhabited proc] [Inhabited PC] [PC_En
     vc_step (RelRm_holding_owns (Theory proc PC) (State (FieldAbstractType proc PC)) proc PC (FieldAbstractType proc PC) p) ha hi ht,
     vc_step (RelRm_late_bound (Theory proc PC) (State (FieldAbstractType proc PC)) proc PC (FieldAbstractType proc PC) p) ha hi ht,
     vc_step (RelRm_age_late (Theory proc PC) (State (FieldAbstractType proc PC)) proc PC (FieldAbstractType proc PC) p) ha hi ht,
+    vc_step (RelRm_gap_bound (Theory proc PC) (State (FieldAbstractType proc PC)) proc PC (FieldAbstractType proc PC) p) ha hi ht,
+    vc_step (RelRm_seen_age (Theory proc PC) (State (FieldAbstractType proc PC)) proc PC (FieldAbstractType proc PC) p) ha hi ht,
     vc_step (RelRm_no_takeover (Theory proc PC) (State (FieldAbstractType proc PC)) proc PC (FieldAbstractType proc PC) p) ha hi ht,
     vc_step (RelRm_never_stale_path (Theory proc PC) (State (FieldAbstractType proc PC)) proc PC (FieldAbstractType proc PC) p) ha hi ht,
     vc_step (RelRm_lean_rec (Theory proc PC) (State (FieldAbstractType proc PC)) proc PC (FieldAbstractType proc PC) p) ha hi ht,
@@ -882,7 +974,7 @@ theorem initializer_clauses (proc PC : Type) [Inhabited proc] [Inhabited PC] [PC
   simp only [setIn] at ht
   subst ht
   simp only [Clauses, Invariants, held_not_stale, lean_commit_owned, lean_release_own, data_kept,
-    distrust_kept, owns_holder, lock_held, holding_owns, late_bound, age_late, no_takeover,
+    distrust_kept, owns_holder, lock_held, holding_owns, late_bound, age_late, gap_bound, seen_age, no_takeover,
     never_stale_path, lean_rec, lean_pcs, pi_pcs, exists_kept, no_compute, read_written,
     file_current, snap_current]
   simp only [getFrom, readFrom, id, dsimpFieldRepresentationGet, lockedReads, holding]
@@ -907,7 +999,8 @@ theorem reachable_invariants (proc PC : Type) [Inhabited proc] [Inhabited PC] [P
   | CheckFile p => exact CheckFile_invariants proc PC p th s s' ha hi ht
   | ComputeAbsent p => exact ComputeAbsent_invariants proc PC p th s s' ha hi ht
   | Mkdir p quit => exact Mkdir_invariants proc PC p quit th s s' ha hi ht
-  | Stat1 p quit => exact Stat1_invariants proc PC p quit th s s' ha hi ht
+  | Stat1 p => exact Stat1_invariants proc PC p th s s' ha hi ht
+  | Clock1 p quit => exact Clock1_invariants proc PC p quit th s s' ha hi ht
   | Stat2 p quit => exact Stat2_invariants proc PC p quit th s s' ha hi ht
   | RmStale p quit => exact RmStale_invariants proc PC p quit th s s' ha hi ht
   | ProbeWrite p => exact ProbeWrite_invariants proc PC p th s s' ha hi ht

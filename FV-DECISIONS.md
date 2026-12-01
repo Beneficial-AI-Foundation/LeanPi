@@ -461,8 +461,14 @@ package root, and the quoted lines are from those files.
   What bounds stalls when the number of processes is not fixed?
 - **Default.** A budget per hold. A hold runs from a successful `mkdir` through the end of its
   release, including after its lock was replaced. Each hold may be late by at most `MaxPause`
-  ticks in total, and a process with no hold may be late without limit. The clock moves only
-  while every process in a hold has budget left, and it charges each of them one tick.
+  ticks in total. In the settings and trust model every process in a hold must take its next step
+  before the clock moves, so each tick charges every holder one tick. A second budget covers the
+  window between a stat and the clock read that judges it (Pi: `fs.stat` then `isLockStale`,
+  `chunk-4KSTFUIK.js:3`; LeanPi: `lockTime` then `nowMs`, `Settings.lean:62-66`): each tick charges
+  every process in such a window one tick, at most `MaxGap` per window, and the age it saw grows
+  by one. A process neither in a hold nor in a window may be late without limit. The clock moves
+  only while every charged process has budget left. K9 assumes `MaxPause + MaxGap ≤ 10`: the age
+  a clock read judges is at most the holder's late ticks plus the window's.
 - **Evidence.** "One staller per run" (`LeanPiSpec/ConfigLock.lean:210-220`,
   `LeanPiSpec/AuthLock.lean:189-192`) says nothing about a run with more processes. In the
   settings and trust model every holder must take its next step before the clock moves, so a
@@ -470,7 +476,13 @@ package root, and the quoted lines are from those files.
   The bound is sharp in the new model: `ConfigLockKernel` replays ten ticks at `MaxPause = 10`,
   rejects the eleventh, and at 11 replays a takeover that breaks ownership and data. Row K7
   keeps phase 2's 10/11 pins under phase 2's scheduler.
-- **Flip.** Make `late` one shared counter that every late process charges.
+- **Evidence for the window.** Without its budget the settings lock fails with no hold late: Pi
+  stats LeanPi's lock, LeanPi releases, 11 ticks pass, LeanPi takes a new lock, and Pi judges the
+  age it saw plus the 11 ticks stale and removes the new lock without a second stat; LeanPi then
+  commits without its lock (`ConfigLockKernel`, replay `gapTakeover`, `MaxPause = 0`,
+  `MaxGap = 11`). At `MaxGap = 10` the eleventh tick in the window is not enabled.
+- **Flip.** Make `late` one shared counter that every late process charges; or drop the window
+  budget and assume each clock read in the tick of its stat (`MaxGap = 0`).
 
 ## D31. One theorem for every reachable state of a Veil model
 
@@ -492,7 +504,7 @@ package root, and the quoted lines are from those files.
 
 - **Question.** What if Veil cannot rebuild cvc5's answer for a verification condition as a
   proof?
-- **Default.** Prove it with `prove_veil_invariant_goal`. Two of the 357 conditions of
+- **Default.** Prove it with `prove_veil_invariant_goal`. Two of the 374 conditions of
   `ConfigLockAll` are proved this way: `Tick` keeps `late_bound` and `age_late`. The clauses at
   the initial state are proved from the state the initializer writes.
 - **Evidence.** For the two `Tick` goals, rebuilding fails with "Tactic `assumption` failed" on

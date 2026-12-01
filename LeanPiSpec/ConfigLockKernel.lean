@@ -9,16 +9,16 @@ Row K9 of `FV-LEDGER.md`. The system here has any finite number of LeanPi and Pi
 LeanPi process holds its own `LeanPi.Lock.LockClient` and takes every lock decision from
 `LockModel.configStep`, that is `LeanPi.Lock.lockStep` with `LockConfig.config` and the run's
 attempt limit, and each Pi process counts its own attempts. Its other steps are those of the
-abstract model `ConfigLockAll` (`LeanPiSpec/ConfigLockAll.lean`), one action each, so a stat and
-the `rmdir` that follows it stay separate steps.
+abstract model `ConfigLockAll` (`LeanPiSpec/ConfigLockAll.lean`), one action each, so a stat, the
+clock read that judges its result, and the `rmdir` that follows stay separate steps.
 
 - `step` is the system as a function: a state and a step give the next state, or `none` when the
   step is not enabled. The `#guard` replays below run it.
 - `refines`: with `LockVariant.real`, the abstraction `abs` maps the initial state to the
   model's, and every step to a step of the model or to no step at all. Breach flags map to
   themselves, so a breach here is a breach there.
-- `safe`: with `MaxPause ≤ 10`, every reachable state has no held lock seen stale, no LeanPi
-  commit or removal without its own lock, no lost entry when the file is present at the start,
+- `safe`: with `MaxPause + MaxGap ≤ 10`, every reachable state has no lock judged stale, no
+  LeanPi commit or removal without its own lock, no lost entry when the file is present at the start,
   the file is a trust file or Pi locks first, and keeps every distrust decision in a trust file.
   `safe_production` states it for the attempt limit of `LockConfig.config`.
 -/
@@ -42,6 +42,8 @@ structure Params (P : Type) where
   startExists : Bool
   piLockFirst : Bool
   MaxPause : Nat
+  /-- How many ticks a process may be late between a stat and its clock read. -/
+  MaxGap : Nat
   /-- Each process's `mkdir` attempts (production: ten). -/
   attempts : Nat
   /-- LeanPi's lock client: `LockVariant.real` in production. -/
@@ -59,6 +61,9 @@ structure CState (P : Type) where
   holder : P
   obs : P → Bool
   recMatch : P → Bool
+  seenOn : P → Bool
+  seenAge : P → Nat
+  gap : P → Nat
   fileExists : Bool
   initKept : Bool
   fileHas : P → Bool
@@ -81,6 +86,7 @@ inductive Label (P : Type) where
   | computeAbsent (p : P)
   | mkdir (p : P)
   | stat1 (p : P)
+  | clock1 (p : P)
   | stat2 (p : P)
   | rmStale (p : P)
   | probeWrite (p : P)
@@ -126,6 +132,9 @@ def init [Inhabited P] (pr : Params P) : CState P where
   holder := default
   obs _ := false
   recMatch _ := false
+  seenOn _ := false
+  seenAge _ := 0
+  gap _ := 0
   fileExists := pr.startExists
   initKept := true
   fileHas _ := true
@@ -170,9 +179,12 @@ def piRetry (pr : Params P) (c : CState P) (p : P) : CState P :=
 /-- The next state after a step, or `none` when the step is not enabled. -/
 def step (pr : Params P) (c : CState P) : Label P → Option (CState P)
   | .tick =>
-    if ∀ p ∈ pr.procs, holding pr c p → c.late p < pr.MaxPause then
+    if (∀ p ∈ pr.procs, holding pr c p → c.late p < pr.MaxPause) ∧
+        (∀ p ∈ pr.procs, c.pc p = .Clock1 → c.gap p < pr.MaxGap) then
       some { c with lockAge := if c.lockOn then c.lockAge + 1 else 0,
-                    late := fun q => if holding pr c q then c.late q + 1 else c.late q }
+                    late := fun q => if holding pr c q then c.late q + 1 else c.late q,
+                    gap := fun q => if c.pc q = .Clock1 then c.gap q + 1 else c.gap q,
+                    seenAge := fun q => if c.pc q = .Clock1 then c.seenAge q + 1 else c.seenAge q }
     else none
   | .start p =>
     if c.pc p = .Idle then
@@ -210,14 +222,19 @@ def step (pr : Params P) (c : CState P) : Label P → Option (CState P)
     else none
   | .stat1 p =>
     if c.pc p = .Stat1 then
-      let c1 := { c with obs := if c.lockOn then upd c.obs p true else c.obs,
-                         staleSeen := if c.lockOn ∧ c.lockAge > 10 then true else c.staleSeen }
+      some { c with obs := if c.lockOn then upd c.obs p true else c.obs,
+                    seenOn := upd c.seenOn p c.lockOn, seenAge := upd c.seenAge p c.lockAge,
+                    gap := upd c.gap p 0, pc := upd c.pc p .Clock1 }
+    else none
+  | .clock1 p =>
+    if c.pc p = .Clock1 then
+      let c1 := { c with staleSeen := if c.seenOn p ∧ c.seenAge p > 10 then true else c.staleSeen }
       if pr.lean p then
-        let r2 := afterWait pr (kstep pr (c.lk p) (.statResult c.lockOn (c.lockAge * 1000)))
+        let r2 := afterWait pr (kstep pr (c.lk p) (.statResult (c.seenOn p) (c.seenAge p * 1000)))
         let pc' : PCT := if r2.2 = .stat2 then .Stat2 else if r2.2 = .gaveUp then .Idle else .Want
         some { c1 with lk := upd c.lk p r2.1, pc := upd c.pc p pc' }
-      else if c.lockOn then
-        if c.lockAge > 10 then some { c1 with pc := upd c.pc p .RmStale }
+      else if c.seenOn p then
+        if c.seenAge p > 10 then some { c1 with pc := upd c.pc p .RmStale }
         else some (piRetry pr c1 p)
       else some { c1 with pc := upd c.pc p .Mkdir0 }
     else none
@@ -309,6 +326,7 @@ variable {P : Type} [DecidableEq P]
 @[simp] theorem pc_Compute : (ConfigLockAll.PC_EnumClass.Compute : PCT) = PC_IndT.Compute := rfl
 @[simp] theorem pc_Want : (ConfigLockAll.PC_EnumClass.Want : PCT) = PC_IndT.Want := rfl
 @[simp] theorem pc_Stat1 : (ConfigLockAll.PC_EnumClass.Stat1 : PCT) = PC_IndT.Stat1 := rfl
+@[simp] theorem pc_Clock1 : (ConfigLockAll.PC_EnumClass.Clock1 : PCT) = PC_IndT.Clock1 := rfl
 @[simp] theorem pc_Stat2 : (ConfigLockAll.PC_EnumClass.Stat2 : PCT) = PC_IndT.Stat2 := rfl
 @[simp] theorem pc_RmStale : (ConfigLockAll.PC_EnumClass.RmStale : PCT) = PC_IndT.RmStale := rfl
 @[simp] theorem pc_Mkdir0 : (ConfigLockAll.PC_EnumClass.Mkdir0 : PCT) = PC_IndT.Mkdir0 := rfl
@@ -324,12 +342,13 @@ variable {P : Type} [DecidableEq P]
 /-- The model's theory for a run. -/
 def thOf (pr : Params P) : ConfigLockAll.Theory P PCT :=
   { lean := pr.lean, trustFile := pr.trustFile, startExists := pr.startExists,
-    piLockFirst := pr.piLockFirst, MaxPause := pr.MaxPause }
+    piLockFirst := pr.piLockFirst, MaxPause := pr.MaxPause, MaxGap := pr.MaxGap }
 
 /-- The model's state: the system's state without the lock clients and Pi's attempt counts. -/
 def abs (c : CState P) : ConfigLockAll.State (ConfigLockAll.FieldAbstractType P PCT) :=
   { pc := c.pc, lockOn := c.lockOn, lockAge := c.lockAge, owns := c.owns, holder := c.holder,
-    obs := c.obs, recMatch := c.recMatch, fileExists := c.fileExists, initKept := c.initKept,
+    obs := c.obs, recMatch := c.recMatch, seenOn := c.seenOn, seenAge := c.seenAge, gap := c.gap,
+    fileExists := c.fileExists, initKept := c.initKept,
     fileHas := c.fileHas, snapCur := c.snapCur, snapInit := c.snapInit, read := c.read,
     committed := c.committed, late := c.late, dataLost := c.dataLost,
     leanNotOwned := c.leanNotOwned, leanReleasedOther := c.leanReleasedOther,
@@ -341,6 +360,7 @@ def abs (c : CState P) : ConfigLockAll.State (ConfigLockAll.FieldAbstractType P 
 def phaseOf : PCT → Option LockPhase
   | .Want => some .mkdir
   | .Stat1 => some .stat
+  | .Clock1 => some .stat
   | .Stat2 => some .stat2
   | .RmStale => some .removeStale
   | .Record => some .record
@@ -624,52 +644,71 @@ theorem sim_tick (pr : Params P) (hall : ∀ p, p ∈ pr.procs) (c c' : CState P
     refine ⟨hc, ?_⟩
     (simp only [Tr, ConfigLockAll.relationalTransitionSystem, ConfigLockAll.Next, ConfigLockAll.NextAct, ConfigLockAll.Tick.ext.derived_eq, ConfigLockAll.Tick.ext.tr, substateSimp, dsimpFieldRepresentationGet, dsimpFieldRepresentationSet, fieldRepresentationSetSimpPost, getFrom, setIn, id])
     simp only [abs, thOf, ConfigLockAll.holding, readFrom, getFrom, id, dsimpFieldRepresentationGet,
-      pc_Record, pc_Read, pc_Write, pc_RelStat, pc_RelRm, pc_Probe, pc_ProbeStat, pc_Release]
-    refine ⟨fun q hq => hg q (hall q) (by simpa [holding] using hq), ?_⟩
+      pc_Record, pc_Read, pc_Write, pc_RelStat, pc_RelRm, pc_Probe, pc_ProbeStat, pc_Release, pc_Clock1]
+    refine ⟨fun q hq => hg.1 q (hall q) (by simpa [holding] using hq), fun q hq => hg.2 q (hall q) hq, ?_⟩
     simp only [holding]
     congr 1
   · cases h
 
 theorem sim_stat1 (pr : Params P) (c c' : CState P) (p : P)
     (hc : Coupled pr c) (h : step pr c (.stat1 p) = some c') :
-    Coupled pr c' ∧ ∃ quit, Tr pr (abs c) (.Stat1 p quit) (abs c') := by
+    Coupled pr c' ∧ Tr pr (abs c) (.Stat1 p) (abs c') := by
+  simp only [step] at h
+  split at h
+  · rename_i hpc
+    cases h
+    refine ⟨?_, ?_⟩
+    · apply coupled_upd pr c _ p _ (c.lk p) hc rfl (by funext q; by_cases hq : p = q <;> simp [upd, hq])
+      intro hl
+      refine ⟨by decide, fun ph hph => ?_⟩
+      have := (hc p hl).2 .stat (by simp [hpc, phaseOf])
+      simp only [phaseOf, Option.some.injEq] at hph
+      rw [← hph]; exact this
+    · (simp only [Tr, ConfigLockAll.relationalTransitionSystem, ConfigLockAll.Next, ConfigLockAll.NextAct, ConfigLockAll.Stat1.ext.derived_eq, ConfigLockAll.Stat1.ext.tr, substateSimp, dsimpFieldRepresentationGet, dsimpFieldRepresentationSet, fieldRepresentationSetSimpPost, getFrom, setIn, id])
+      simp only [abs, pc_Stat1, pc_Clock1, hpc, true_and]
+      by_cases hon : c.lockOn = true <;> simp [hon, upd]
+  · cases h
+
+theorem sim_clock1 (pr : Params P) (c c' : CState P) (p : P)
+    (hc : Coupled pr c) (h : step pr c (.clock1 p) = some c') :
+    Coupled pr c' ∧ ∃ quit, Tr pr (abs c) (.Clock1 p quit) (abs c') := by
   simp only [step] at h
   split at h
   · rename_i hpc
     by_cases hl : pr.lean p = true
     · have hk : (c.lk p).phase = .stat := (hc p hl).2 .stat (by simp [hpc, phaseOf])
       simp only [hl, ite_true] at h
-      have K := k_stat pr (c.lk p) hk c.lockOn c.lockAge
+      have K := k_stat pr (c.lk p) hk (c.seenOn p) (c.seenAge p)
       simp only at K
-      generalize afterWait pr (kstep pr (c.lk p) (.statResult c.lockOn (c.lockAge * 1000))) = r2 at K h
+      generalize afterWait pr (kstep pr (c.lk p) (.statResult (c.seenOn p) (c.seenAge p * 1000))) = r2 at K h
       cases h
       refine ⟨?_, decide (r2.2 = .gaveUp), ?_⟩
       · apply coupled_upd pr c _ p _ r2.1 hc rfl rfl
         intro _
         rcases K with ⟨-, -, he, hph⟩ | ⟨-, ⟨he, hph⟩ | ⟨he, hph⟩⟩ <;> simp [he, hph, phaseOf]
-      · (simp only [Tr, ConfigLockAll.relationalTransitionSystem, ConfigLockAll.Next, ConfigLockAll.NextAct, ConfigLockAll.Stat1.ext.derived_eq, ConfigLockAll.Stat1.ext.tr, substateSimp, dsimpFieldRepresentationGet, dsimpFieldRepresentationSet, fieldRepresentationSetSimpPost, getFrom, setIn, id])
-        simp only [abs, thOf, pc_Stat1, pc_Stat2, pc_Idle, pc_Want, pc_RmStale, pc_Mkdir0, hpc, hl,
+      · (simp only [Tr, ConfigLockAll.relationalTransitionSystem, ConfigLockAll.Next, ConfigLockAll.NextAct, ConfigLockAll.Clock1.ext.derived_eq, ConfigLockAll.Clock1.ext.tr, substateSimp, dsimpFieldRepresentationGet, dsimpFieldRepresentationSet, fieldRepresentationSetSimpPost, getFrom, setIn, id])
+        simp only [abs, thOf, pc_Clock1, pc_Stat2, pc_Idle, pc_Want, pc_RmStale, pc_Mkdir0, hpc, hl,
           true_and, ite_true]
         rcases K with ⟨hon, hage, he, -⟩ | ⟨hs, ⟨he, -⟩ | ⟨he, -⟩⟩
         · simp [hon, hage, he, upd]
-        · by_cases hon : c.lockOn = true
-          · have hage : ¬ c.lockAge > 10 := fun h => hs ⟨hon, h⟩
+        · by_cases hon : c.seenOn p = true
+          · have hage : ¬ c.seenAge p > 10 := fun h => hs ⟨hon, h⟩
             simp [hon, hage, he, upd]
           · simp [hon, he, upd]
-        · by_cases hon : c.lockOn = true
-          · have hage : ¬ c.lockAge > 10 := fun h => hs ⟨hon, h⟩
+        · by_cases hon : c.seenOn p = true
+          · have hage : ¬ c.seenAge p > 10 := fun h => hs ⟨hon, h⟩
             simp [hon, hage, he, upd]
           · simp [hon, he, upd]
     · have hp : pr.lean p = false := by simpa using hl
       simp only [hp, Bool.false_eq_true, ite_false] at h
       refine ⟨?_, decide (c.piTries p + 1 ≥ pr.attempts), ?_⟩
-      · by_cases hon : c.lockOn = true <;> by_cases hage : c.lockAge > 10 <;>
+      · by_cases hon : c.seenOn p = true <;> by_cases hage : c.seenAge p > 10 <;>
           simp only [hon, hage, ite_true, ite_false, Bool.false_eq_true] at h <;> cases h <;>
           exact coupled_pi_pc pr c _ p _ hc hp rfl rfl
-      · (simp only [Tr, ConfigLockAll.relationalTransitionSystem, ConfigLockAll.Next, ConfigLockAll.NextAct, ConfigLockAll.Stat1.ext.derived_eq, ConfigLockAll.Stat1.ext.tr, substateSimp, dsimpFieldRepresentationGet, dsimpFieldRepresentationSet, fieldRepresentationSetSimpPost, getFrom, setIn, id])
-        by_cases hon : c.lockOn = true <;> by_cases hage : c.lockAge > 10 <;>
+      · (simp only [Tr, ConfigLockAll.relationalTransitionSystem, ConfigLockAll.Next, ConfigLockAll.NextAct, ConfigLockAll.Clock1.ext.derived_eq, ConfigLockAll.Clock1.ext.tr, substateSimp, dsimpFieldRepresentationGet, dsimpFieldRepresentationSet, fieldRepresentationSetSimpPost, getFrom, setIn, id])
+        by_cases hon : c.seenOn p = true <;> by_cases hage : c.seenAge p > 10 <;>
           simp only [hon, hage, ite_true, ite_false, Bool.false_eq_true] at h <;> cases h <;>
-          simp [abs, thOf, pc_Stat1, pc_RmStale, pc_Idle, pc_Want, pc_Mkdir0, hpc, hp, hon, hage, upd,
+          simp [abs, thOf, pc_Clock1, pc_RmStale, pc_Idle, pc_Want, pc_Mkdir0, hpc, hp, hon, hage, upd,
             piRetry]
   · cases h
 
@@ -916,7 +955,8 @@ theorem sim_step (pr : Params P) (hv : pr.variant.ignoreHeldLock = false) (hall 
   | checkFile p => exact (sim_checkFile pr c c' p hc h).imp_right fun h => ⟨_, h⟩
   | computeAbsent p => exact (sim_computeAbsent pr c c' p hc h).imp_right fun h => ⟨_, h⟩
   | mkdir p => exact (sim_mkdir pr hv c c' p hc h).imp_right fun ⟨_, h⟩ => ⟨_, h⟩
-  | stat1 p => exact (sim_stat1 pr c c' p hc h).imp_right fun ⟨_, h⟩ => ⟨_, h⟩
+  | stat1 p => exact (sim_stat1 pr c c' p hc h).imp_right fun h => ⟨_, h⟩
+  | clock1 p => exact (sim_clock1 pr c c' p hc h).imp_right fun ⟨_, h⟩ => ⟨_, h⟩
   | stat2 p => exact (sim_stat2 pr c c' p hc h).imp_right fun ⟨_, h⟩ => ⟨_, h⟩
   | rmStale p => exact (sim_rmStale pr c c' p hc h).imp_right fun ⟨_, h⟩ => ⟨_, h⟩
   | probeWrite p => exact (sim_probeWrite pr c c' p hc h).imp_right fun h => ⟨_, h⟩
@@ -948,7 +988,7 @@ theorem init_abs (pr : Params P) :
 does; only the `ignoreHeldLock` switch matters here), every reachable state of the system is
 coupled, and abstracts to a reachable state of `ConfigLockAll`. -/
 theorem refines (pr : Params P) (hv : pr.variant.ignoreHeldLock = false) (hall : ∀ p, p ∈ pr.procs)
-    (hmax : pr.MaxPause ≤ 10) {c : CState P} (hr : Reachable pr c) :
+    (hmax : pr.MaxPause + pr.MaxGap ≤ 10) {c : CState P} (hr : Reachable pr c) :
     Coupled pr c ∧ (ConfigLockAll.relationalTransitionSystem P PCT).reachable (thOf pr) (abs c) := by
   induction hr with
   | init =>
@@ -963,12 +1003,13 @@ theorem refines (pr : Params P) (hv : pr.variant.ignoreHeldLock = false) (hall :
 /-! ## The result -/
 
 /-- Row K9. With a LeanPi lock client that stats a held lock, any attempt limit and any number of
-processes, each hold late by at most `MaxPause ≤ 10` ticks: no stat sees a held lock as stale,
+processes, each hold late by at most `MaxPause` ticks and each process by at most `MaxGap` ticks
+between a stat and its clock read, `MaxPause + MaxGap ≤ 10`: no clock read judges a lock stale,
 LeanPi commits and removes only its own lock, no commit drops another writer's latest entry when
 the file is present at the start, the file is a trust file or Pi locks first, and a trust file
 keeps its starting entries and every LeanPi decision. -/
 theorem safe (pr : Params P) (hv : pr.variant.ignoreHeldLock = false) (hall : ∀ p, p ∈ pr.procs)
-    (hmax : pr.MaxPause ≤ 10) {c : CState P} (hr : Reachable pr c) :
+    (hmax : pr.MaxPause + pr.MaxGap ≤ 10) {c : CState P} (hr : Reachable pr c) :
     c.staleSeen = false ∧ c.leanNotOwned = false ∧ c.leanReleasedOther = false ∧
       ((pr.startExists = true ∨ pr.trustFile = true ∨ pr.piLockFirst = true) → c.dataLost = false) ∧
       (pr.trustFile = true →
@@ -993,7 +1034,7 @@ theorem kstep_production (pr : Params P) (hv : pr.variant = .real) (ha : pr.atte
 
 /-- `safe` for production's client: `lockStep .real .config`, ten attempts. -/
 theorem safe_production (pr : Params P) (hv : pr.variant = .real) (ha : pr.attempts = 10)
-    (hall : ∀ p, p ∈ pr.procs) (hmax : pr.MaxPause ≤ 10) {c : CState P} (hr : Reachable pr c) :
+    (hall : ∀ p, p ∈ pr.procs) (hmax : pr.MaxPause + pr.MaxGap ≤ 10) {c : CState P} (hr : Reachable pr c) :
     kstep pr = lockStep .real .config ∧
     c.staleSeen = false ∧ c.leanNotOwned = false ∧ c.leanReleasedOther = false ∧
       ((pr.startExists = true ∨ pr.trustFile = true ∨ pr.piLockFirst = true) → c.dataLost = false) ∧
@@ -1018,7 +1059,7 @@ def run (pr : Params P) (c : CState P) : List (Label P) → Option (CState P)
 /-- Settings, file present at the start: processes 0 and 1 run LeanPi, 2 runs Pi. -/
 def three (maxPause : Nat) (v : LockVariant := .real) : Params (Fin 3) :=
   { procs := [0, 1, 2], lean := fun p => p != 2, trustFile := false, startExists := true,
-    piLockFirst := false, MaxPause := maxPause, attempts := 10, variant := v }
+    piLockFirst := false, MaxPause := maxPause, MaxGap := 0, attempts := 10, variant := v }
 
 /-- A LeanPi write from start to release. -/
 def leanWrite (p : Fin 3) : List (Label (Fin 3)) :=
@@ -1031,7 +1072,7 @@ def piWrite (p : Fin 3) : List (Label (Fin 3)) :=
 /-- All three write in turn; LeanPi 1 finds the lock held by LeanPi 0 first and retries, and a
 tick passes while LeanPi 0 holds it. -/
 def allCommit : List (Label (Fin 3)) :=
-  [.start 0, .start 1, .start 2, .checkFile 2, .mkdir 0, .mkdir 1, .stat1 1, .record 0, .tick] ++
+  [.start 0, .start 1, .start 2, .checkFile 2, .mkdir 0, .mkdir 1, .stat1 1, .clock1 1, .record 0, .tick] ++
     [.read 0, .write 0, .relStat 0, .relRm 0] ++ leanWrite 1 ++ piWrite 2
 
 /-- No breach flag is set. -/
@@ -1048,7 +1089,7 @@ def clean (c : CState (Fin 3)) : Bool :=
 writes and releases; LeanPi 0 writes. -/
 def takeover : List (Label (Fin 3)) :=
   [.start 0, .mkdir 0, .record 0, .read 0] ++ List.replicate 11 .tick ++
-    [.start 2, .checkFile 2, .mkdir 2, .stat1 2, .rmStale 2] ++ piWrite 2 ++ [.write 0]
+    [.start 2, .checkFile 2, .mkdir 2, .stat1 2, .clock1 2, .rmStale 2] ++ piWrite 2 ++ [.write 0]
 
 -- The 11-tick boundary: with each hold late by at most 10 ticks the eleventh tick is not
 -- enabled; at 11 a stat sees the held lock stale, the lock is taken over, and LeanPi commits
@@ -1060,6 +1101,27 @@ def takeover : List (Label (Fin 3)) :=
       ([.start 0, .mkdir 0, .record 0, .read 0] ++ List.replicate 11 .tick)).isNone &&
   (run (three 11) (init (three 11)) takeover).any fun c =>
     c.staleSeen && c.tookOver && c.leanNotOwned && c.dataLost
+
+/-- Pi 2 stats LeanPi 0's lock and is late before it reads the clock. LeanPi 0 writes and releases;
+11 ticks pass; LeanPi 1 takes a new lock and reads. Pi judges the age it saw, plus the ticks since,
+stale and removes LeanPi 1's lock, without a second stat; it writes and releases, and LeanPi 1
+commits without its lock. -/
+def gapTakeover : List (Label (Fin 3)) :=
+  [.start 0, .mkdir 0, .start 2, .checkFile 2, .mkdir 2, .stat1 2] ++ List.drop 1 (leanWrite 0) ++
+    List.replicate 11 .tick ++ [.start 1, .mkdir 1, .record 1, .read 1, .clock1 2, .rmStale 2] ++
+    piWrite 2 ++ [.write 1]
+
+/-- The run's settings with `MaxGap` ticks allowed between a stat and its clock read. -/
+def threeGap (maxGap : Nat) : Params (Fin 3) := { three 0 with MaxGap := maxGap }
+
+-- The window between a stat and its clock read: with `MaxPause + MaxGap = 10` the eleventh tick
+-- in it is not enabled; at 11 Pi removes a lock taken after its stat, and LeanPi commits without
+-- its lock and drops Pi's entry, though no hold is ever late.
+-- ledger: K9 canary
+#guard (run (threeGap 10) (init (threeGap 10)) (gapTakeover.take 11 ++ List.replicate 10 .tick)).isSome &&
+  (run (threeGap 10) (init (threeGap 10)) (gapTakeover.take 11 ++ List.replicate 11 .tick)).isNone &&
+  (run (threeGap 11) (init (threeGap 11)) gapTakeover).any fun c =>
+    c.staleSeen && c.tookOver && c.leanNotOwned && c.dataLost && c.late 1 == 0
 
 /-- Pi 2 holds the lock and has read the file; LeanPi 0 tries `mkdir`, writes, and releases; Pi
 writes. -/
