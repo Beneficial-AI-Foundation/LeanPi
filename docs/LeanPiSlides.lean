@@ -41,9 +41,14 @@ structure SlideDeclCardSpec where
   metaLabel : String
   moduleName : String
   repoPath : String
-  cardHint : String
+  cardHintSuffix : String := "hover for types"
   declarations : Array DeclSlice
 deriving Repr, Inhabited
+
+structure LoadedDeclCard where
+  code : Highlighted
+  lineSummary : String
+deriving Inhabited
 
 def slideDeclCards : Array SlideDeclCardSpec := #[
   { id := "lifecycle"
@@ -53,7 +58,6 @@ def slideDeclCards : Array SlideDeclCardSpec := #[
     metaLabel := "LeanPi/LifecycleTheorems.lean · axioms: [propext, Quot.sound]"
     moduleName := "LeanPi.LifecycleTheorems"
     repoPath := "LeanPi/LifecycleTheorems.lean"
-    cardHint := "182-185, 188-192, 314-316 · hover for types"
     declarations := #[
       { declName := ``LeanPi.Lifecycle.ack, part := "full", docstrings := false },
       { declName := ``LeanPi.Lifecycle.Alternates, part := "full", docstrings := false },
@@ -200,8 +204,11 @@ private def boundaries (source : String) : Nat × Option Nat := Id.run do
     else if !c.isWhitespace then atLineStart := false
   return (docEnd, none)
 
+private def countNewlines (s : String) : Nat :=
+  s.toList.foldl (init := 0) fun acc c => if c == '\n' then acc + 1 else acc
+
 private def declarationWindow (name : Name) (part : String) (docstrings : Bool)
-    (hl : Highlighted) : Except String Highlighted := do
+    (hl : Highlighted) : Except String (Highlighted × Nat × Nat) := do
   let source := hl.toString
   let (docEnd, signatureEnd?) := boundaries source
   let start := if docstrings then 0 else docEnd
@@ -218,7 +225,9 @@ private def declarationWindow (name : Name) (part : String) (docstrings : Bool)
   let result := window hl beginAt (beginAt + trimmed.length)
   unless result.toString == trimmed do
     throw s!"Highlighted source range mismatch for {name} ({part})"
-  return result
+  let startLineOffset := countNewlines (SubVerso.Compat.String.take source beginAt)
+  let spanLines := countNewlines trimmed
+  return (result, startLineOffset, spanLines)
 
 private def resolveProjectDirs : IO (System.FilePath × System.FilePath) := do
   if (← ("lakefile.toml" : System.FilePath).pathExists) &&
@@ -264,57 +273,61 @@ private def readModuleItems (jsonFile : System.FilePath) : IO (Array ModuleItem)
   | .error err => throw <| IO.userError s!"Cannot decode SubVerso Module in {jsonFile}: {err}"
 
 private def extractVerifiedDeclSlice (original : String) (items : Array ModuleItem)
-    (slice : DeclSlice) : Except String Highlighted := do
+    (slice : DeclSlice) : Except String (Highlighted × Nat × Nat) := do
   let hits := items.filter (·.defines.contains slice.declName)
   unless hits.size == 1 do
     throw s!"Expected one SubVerso command for {slice.declName}, found {hits.size}"
   let item := hits[0]!
+  let some (first, last) := item.range
+    | throw s!"No source range recorded for {slice.declName}"
+  let positions := FileMap.ofString original
+  let source := (SubVerso.Compat.String.Pos.extract original
+    (positions.ofPosition first) (positions.ofPosition last)).trimAscii.toString
   let normalized := item.code.toString
+  let leftTrim := (normalized.takeWhile Char.isWhitespace).toString.length
+  let trimmed := normalized.trimAscii.toString
+  let trimmedCode := window item.code leftTrim (leftTrim + trimmed.length)
   let verifiedCode ←
-    if (original.splitOn normalized.trimAscii.toString).length > 1 then
-      pure item.code
-    else do
-      let some (first, last) := item.range
-        | throw s!"No source range recorded for {slice.declName}"
-      let positions := FileMap.ofString original
-      let source := (SubVerso.Compat.String.Pos.extract original
-        (positions.ofPosition first) (positions.ofPosition last)).trimAscii.toString
-      let leftTrim := (normalized.takeWhile Char.isWhitespace).toString.length
-      let trimmed := normalized.trimAscii.toString
-      let code := window item.code leftTrim (leftTrim + trimmed.length)
-      sourceSpelling source code
-  declarationWindow slice.declName slice.part slice.docstrings verifiedCode
+    if trimmedCode.toString == source then
+      pure trimmedCode
+    else
+      sourceSpelling source trimmedCode
+  let (hl, startOff, spanLines) ←
+    declarationWindow slice.declName slice.part slice.docstrings verifiedCode
+  let startLine := first.line + startOff
+  let endLine := startLine + spanLines
+  unless endLine <= last.line do
+    throw s!"Computed line range {startLine}-{endLine} exceeds declaration range {first.line}-{last.line} for {slice.declName}"
+  return (hl, startLine, endLine)
 
-/-- Load SubVerso-highlighted Lean declarations for a slide card and check that every
-highlighted token matches the live source file on disk (`LeanPi/...`). -/
-def loadVerifiedDeclCard (spec : SlideDeclCardSpec) : IO Highlighted := do
+private def formatLineRange (startLine endLine : Nat) : String :=
+  if startLine == endLine then s!"{startLine}" else s!"{startLine}-{endLine}"
+
+/-- Load SubVerso-highlighted Lean declarations for a slide card. Always asks Lake to check
+and rebuild the `:highlighted` facet so imported types and docstrings cannot stay stale,
+checks every highlighted token against the live source file on disk (`LeanPi/...`), and
+derives the displayed line ranges from the verified positions. -/
+def loadVerifiedDeclCard (spec : SlideDeclCardSpec) : IO LoadedDeclCard := do
   let (docsDir, repoDir) ← resolveProjectDirs
   let sourceFile := repoDir / spec.repoPath
   unless (← sourceFile.pathExists) do
     throw <| IO.userError s!"Slide declaration source file not found: {sourceFile}"
   let original ← IO.FS.readFile sourceFile
+  buildHighlightedFacet docsDir spec.moduleName
   let jsonFile := highlightedJsonPath docsDir spec.moduleName
-  unless (← jsonFile.pathExists) do
-    buildHighlightedFacet docsDir spec.moduleName
-  let extractAll (items : Array ModuleItem) : Except String (Array Highlighted) :=
-    spec.declarations.mapM (extractVerifiedDeclSlice original items)
-  let slices ← do
-    let items ← readModuleItems jsonFile
-    match extractAll items with
+  let items ← readModuleItems jsonFile
+  let slices ← match spec.declarations.mapM (extractVerifiedDeclSlice original items) with
     | .ok res => pure res
-    | .error _ =>
-      -- Rebuild the SubVerso highlighted JSON once in case the source file changed.
-      buildHighlightedFacet docsDir spec.moduleName
-      let freshItems ← readModuleItems jsonFile
-      match extractAll freshItems with
-      | .ok res => pure res
-      | .error err => throw <| IO.userError s!"Slide card '{spec.id}' ({spec.repoPath}): {err}"
+    | .error err => throw <| IO.userError s!"Slide card '{spec.id}' ({spec.repoPath}): {err}"
   let mut combined : Array Highlighted := #[]
+  let mut ranges : Array String := #[]
   for h : i in [:slices.size] do
+    let (hl, startLine, endLine) := slices[i]
     if i > 0 then
       combined := combined.push (.text "\n\n")
-    combined := combined.push slices[i]
-  return .seq combined
+    combined := combined.push hl
+    ranges := ranges.push (formatLineRange startLine endLine)
+  return { code := .seq combined, lineSummary := ", ".intercalate ranges.toList }
 
 def verifyAllSlideDecls : IO Unit := do
   for spec in slideDeclCards do
@@ -442,7 +455,7 @@ set_option verso.code.warnLineLength 500
       <rect x="804" y="16" width="356" height="44" rx="6" fill="#eff6ff" stroke="#075985" stroke-width="1.2"/>
       <rect x="816" y="26" width="76" height="24" rx="3" fill="#ffffff" stroke="#075985" stroke-width="0.8"/>
       <text x="854" y="42" fill="#075985" font-size="9.5" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">WHY LEAN 4</text>
-      <text x="1026" y="43" fill="#0f172a" font-size="12" font-weight="600" font-family="Helvetica Neue, Segoe UI, Arial, sans-serif" text-anchor="middle">Theorems prove the compiled code</text>
+      <text x="1026" y="43" fill="#0f172a" font-size="11" font-weight="600" font-family="Helvetica Neue, Segoe UI, Arial, sans-serif" text-anchor="middle">Theorems cover pure functions in the binary</text>
 
       <!-- Zones -->
       <rect x="24" y="80" width="836" height="372" rx="8" fill="rgba(15,23,42,0.02)" stroke="#cbd5e1" stroke-width="1"/>
@@ -596,7 +609,7 @@ Minute 1. LeanPi is an AI-built, work-in-progress Lean 4.35.0 port of the Pi 1.5
       <rect x="60" y="48" width="68" height="16" rx="2" fill="#f8fafc" stroke="#94a3b8" stroke-width="0.8"/>
       <text x="94" y="59" fill="#475569" font-size="9" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">ASSUMED</text>
       <text x="426" y="64" fill="#0f172a" font-size="14" font-weight="600" font-family="Helvetica Neue, Segoe UI, Arial, sans-serif" text-anchor="middle">Runtime IO Callers (Agent · Rpc · RpcSession · Auth · Settings)</text>
-      <text x="426" y="85" fill="#475569" font-size="10.8" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">35 cksum-pinned spans · Std.Mutex · 33 @[extern] C decls · OS mkdir/rename</text>
+      <text x="426" y="85" fill="#475569" font-size="10.8" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">35 cksum-pinned spans · Std.Mutex · 33 @[extern] decls · OS mkdir/rename</text>
 
       <!-- Connectors from IO callers into pure core -->
       <line x1="156" y1="100" x2="156" y2="148" stroke="#075985" stroke-width="1.2" marker-end="url(#s2-arrow-blue)"/>
@@ -638,7 +651,7 @@ Minute 1. LeanPi is an AI-built, work-in-progress Lean 4.35.0 port of the Pi 1.5
       <text x="156" y="226" fill="#075985" font-size="11" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">closePending (T1, T2)</text>
       <text x="156" y="248" fill="#075985" font-size="11" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">Session (T3, T4, R5)</text>
       <text x="156" y="270" fill="#075985" font-size="10.5" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">PackageSource.parse_safe</text>
-      <text x="156" y="292" fill="#334155" font-size="10" font-family="Helvetica Neue, Segoe UI, Arial, sans-serif" text-anchor="middle">Arbitrary inputs</text>
+      <text x="156" y="292" fill="#334155" font-size="10" font-family="Helvetica Neue, Segoe UI, Arial, sans-serif" text-anchor="middle">Under stated hypotheses</text>
 
       <!-- Card 2: Private Witnesses -->
       <rect x="284" y="148" width="216" height="160" rx="6" fill="#eff6ff" stroke="#075985" stroke-width="1.4"/>
@@ -705,7 +718,7 @@ Minute 1. LeanPi is an AI-built, work-in-progress Lean 4.35.0 port of the Pi 1.5
 ```
 
 :::notes
-Minute 2. Verification attaches to three shapes inside the `IO` binary: pure functions (`Transcript.closePending`, `Session`, `PackageSource.parse`), private-constructor witnesses (`Permit`, `ProjectAccess`, `CheckedSplice`), and two mutex-guarded step kernels (`lifecycleStep .real` and `lockStep .real`). Lean has indirect ways around `private mk`, so `LeanPi.Audit.run` inspects elaborated terms across `LeanPi.*` and `Main` at build time. `LeanPi/Verified.lean` pins `#print axioms`, and `scripts/fv-check.sh` checks all 28 ledger rows, their mutant guards, and 35 checksum-pinned source spans. Veil (`verse-lab/veil`) is used because the risky parts are concurrent. Veil checks transition systems in the style of TLA+ inside Lean (`#model_check interpreted` and `#temporal_check`), so its models call `lifecycleStep` and `lockStep` directly.
+Minute 2. Verification attaches to three shapes inside the `IO` binary: pure functions (`Transcript.closePending`, `Session`, `PackageSource.parse`), private-constructor witnesses (`Permit`, `ProjectAccess`, `CheckedSplice`), and two pure step kernels (`lifecycleStep .real` and `lockStep .real`). Lean has indirect ways around `private mk`, so `LeanPi.Audit.run` inspects elaborated terms across `LeanPi.*` and `Main` at build time. `LeanPi/Verified.lean` pins `#print axioms`, and `scripts/fv-check.sh` checks all 28 ledger rows, their mutant guards, and 35 checksum-pinned source spans. Veil (`verse-lab/veil`) is used because the risky parts are concurrent. Veil checks transition systems in the style of TLA+ inside Lean (`#model_check interpreted` and `#temporal_check`), so its models call `lifecycleStep` and `lockStep` directly.
 :::
 
 # Worked example: `real_settled_once` and two RPC races Veil caught
@@ -746,7 +759,7 @@ From any state with `s.owed = 0` on any event sequence without {name Lifecycle.E
       <rect x="32" y="28" width="128" height="16" rx="2" fill="#ffffff" stroke="#166534" stroke-width="0.8"/>
       <text x="96" y="39" fill="#166534" font-size="9" font-weight="600" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">VEIL RPC MODEL</text>
       <text x="164" y="68" fill="#0f172a" font-size="14" font-weight="600" font-family="Helvetica Neue, Segoe UI, Arial, sans-serif" text-anchor="middle">LeanPiSpec/Lifecycle.lean</text>
-      <text x="164" y="92" fill="#166534" font-size="10.8" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">42 actions calling lifecycleStep</text>
+      <text x="164" y="92" fill="#166534" font-size="10.8" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">42 actions around lifecycleStep</text>
       <text x="164" y="112" fill="#334155" font-size="10.5" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">10,461,506 safety states (6 flags)</text>
       <text x="164" y="130" fill="#334155" font-size="10.5" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">60,318 &amp; 87,993 product states (L9)</text>
 
@@ -782,7 +795,7 @@ From any state with `s.owed = 0` on any event sequence without {name Lifecycle.E
 ```
 
 :::notes
-Minute 3. `LeanPi/LifecycleTheorems.lean` proves unbounded-trace theorems on `lifecycleStep .real`: single-flight admission (`L1`), prompt and compaction exclusion (`L2`), abort stopping runs (`L3`, `L4`), queue conservation up to handoff (`L5`), start and settlement alternation (`L7`, shown above), and held-bash flush before settlement (`L8`). Applying `real_settled_once` to RPC assumes `Std.Mutex` exclusion, `started` and `agent_settled` emitted inside `Queues.applyWith`, ordered stdout, and no `.abandon` write failure. Around that kernel, `LeanPiSpec/Lifecycle.lean` models the RPC reader, worker, compaction, bash counter, `lifecycle` mutex, and three lock-free flags across 42 actions. `#model_check interpreted` explores `10,461,506` states (63-bit fingerprint collision bound below `6.0 * 10^-6`, `D13`), and `#temporal_check` checks `settles` (`L9`) on `60,318` and `87,993` product states under `D14` fairness. Races `R1`, `R2`, and `R4` were confirmed and fixed (`7,354`, `42`, and `50` states), `R5` and `R6` were refuted, `R7` and `R8` were found by Veil and fixed, and `L6` and `R3` (`steeringAcrossRuns`) stay failing for Pi 1.5.2 parity.
+Minute 3. `LeanPi/LifecycleTheorems.lean` proves unbounded-trace theorems on `lifecycleStep .real`: single-flight admission (`L1`), prompt and compaction exclusion (`L2`), abort stopping runs (`L3`, `L4`), queue conservation up to handoff (`L5`), start and settlement alternation (`L7`, shown above), and release of held bash records for writing before settlement, except after a failed append (`L8`). Applying `real_settled_once` to RPC assumes `Std.Mutex` exclusion, `started` and `agent_settled` emitted inside `Queues.applyWith`, ordered stdout, and no `.abandon` write failure. Around that kernel, `LeanPiSpec/Lifecycle.lean` models the RPC reader, worker, compaction, bash counter, `lifecycle` mutex, and three lock-free flags across 42 actions. `#model_check interpreted` explores `10,461,506` states (63-bit fingerprint collision bound below `6.0 * 10^-6`, `D13`), and `#temporal_check` checks `settles` (`L9`) on `60,318` and `87,993` product states under `D14` fairness. Races `R1`, `R2`, and `R4` were confirmed and fixed (`7,354`, `42`, and `50` states), `R5` and `R6` were refuted, `R7` and `R8` were found by Veil and fixed, and `L6` and `R3` (`steeringAcrossRuns`) stay failing for Pi 1.5.2 parity.
 :::
 
 # Shared locks hold under stall bounds and fail next to Pi's refresher
@@ -826,7 +839,7 @@ Minute 3. `LeanPi/LifecycleTheorems.lean` proves unbounded-trace theorems on `li
       <rect x="36" y="30" width="120" height="16" rx="2" fill="#ffffff" stroke="#075985" stroke-width="0.8"/>
       <text x="96" y="41" fill="#075985" font-size="9" font-weight="600" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">PURE LOCK KERNEL</text>
       <text x="152" y="74" fill="#0f172a" font-size="15.5" font-weight="600" font-family="Helvetica Neue, Segoe UI, Arial, sans-serif" text-anchor="middle">Lock.lockStep .real</text>
-      <text x="152" y="96" fill="#334155" font-size="10.2" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">LockClient (17 phases · private mk)</text>
+      <text x="152" y="96" fill="#334155" font-size="10.2" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">LockClient (18 phases · private mk)</text>
       <line x1="44" y1="114" x2="260" y2="114" stroke="#bfdbfe" stroke-width="1"/>
       <text x="152" y="138" fill="#075985" font-size="11" font-weight="600" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">LockConfig.config</text>
       <text x="152" y="158" fill="#334155" font-size="10.2" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">10 s stale · 10 attempts · no renew</text>
@@ -876,20 +889,13 @@ Minute 3. `LeanPi/LifecycleTheorems.lean` proves unbounded-trace theorems on `li
       <text x="978" y="290" fill="#991b1b" font-size="10.3" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">Pi unchecked rmdir removes LeanPi's lock,</text>
       <text x="978" y="308" fill="#991b1b" font-size="10.3" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">or both refreshers spend refresh token 0</text>
 
-      <!-- Bottom-Left: Model Assumptions & Scope -->
-      <rect x="24" y="344" width="696" height="104" rx="6" fill="#f8fafc" stroke="#64748b" stroke-width="1.1" stroke-dasharray="5,4"/>
+      <!-- Bottom: Model Assumptions & Scope -->
+      <rect x="24" y="344" width="1136" height="104" rx="6" fill="#f8fafc" stroke="#64748b" stroke-width="1.1" stroke-dasharray="5,4"/>
       <rect x="36" y="354" width="228" height="16" rx="2" fill="#ffffff" stroke="#94a3b8" stroke-width="0.8"/>
       <text x="150" y="365" fill="#475569" font-size="9" font-weight="600" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">TRUSTED SHELL &amp; SCOPE (D13, D25-D28)</text>
-      <text x="372" y="390" fill="#0f172a" font-size="13.5" font-weight="600" font-family="Helvetica Neue, Segoe UI, Arial, sans-serif" text-anchor="middle">Hand-Modeled IO Shells &amp; Node.js Pi 1.5.2 (proper-lockfile 4.1.2)</text>
-      <text x="372" y="412" fill="#334155" font-size="10.3" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">Auth.withLock, OAuth.requestTokens &amp; Settings.withConfigLock pinned in CITED_SPANS</text>
-      <text x="372" y="432" fill="#475569" font-size="10" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">2 mkdir attempts in ConfigLock (20 ms retry = 0 ticks, D25) · atomic Write (D28) · 63-bit hash &lt; 3e-6</text>
-
-      <!-- Bottom-Right: Small In-Review Label (PRs #24-#26, zero results) -->
-      <rect x="740" y="344" width="420" height="104" rx="6" fill="#f8fafc" stroke="#64748b" stroke-width="1.1" stroke-dasharray="5,4"/>
-      <rect x="752" y="354" width="144" height="16" rx="2" fill="#ffffff" stroke="#94a3b8" stroke-width="0.8"/>
-      <text x="824" y="365" fill="#475569" font-size="9" font-weight="600" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">IN REVIEW · PRs #24-#26</text>
-      <text x="950" y="396" fill="#334155" font-size="12.5" font-weight="600" font-family="Helvetica Neue, Segoe UI, Arial, sans-serif" text-anchor="middle">Proofs for any number of processes and</text>
-      <text x="950" y="418" fill="#334155" font-size="12.5" font-weight="600" font-family="Helvetica Neue, Segoe UI, Arial, sans-serif" text-anchor="middle">a TLC cross-check are in review.</text>
+      <text x="592" y="390" fill="#0f172a" font-size="13.5" font-weight="600" font-family="Helvetica Neue, Segoe UI, Arial, sans-serif" text-anchor="middle">Hand-Modeled IO Shells &amp; Node.js Pi 1.5.2 (proper-lockfile 4.1.2)</text>
+      <text x="592" y="412" fill="#334155" font-size="10.3" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">Auth.withLock, OAuth.requestTokens &amp; Settings.withConfigLock pinned in CITED_SPANS</text>
+      <text x="592" y="432" fill="#475569" font-size="10" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">2 mkdir attempts in ConfigLock (20 ms retry = 0 ticks, D25) · atomic Write (D28) · 63-bit hash &lt; 3e-6 assuming uniform hashing</text>
 
       <!-- Legend strip -->
       <line x1="24" y1="468" x2="1160" y2="468" stroke="#e2e8f0" stroke-width="1"/>
@@ -900,14 +906,14 @@ Minute 3. `LeanPi/LifecycleTheorems.lean` proves unbounded-trace theorems on `li
       <rect x="632" y="482" width="16" height="16" rx="3" fill="#fef2f2" stroke="#b91c1c" stroke-width="1.3"/>
       <text x="656" y="494" fill="#334155" font-size="12" font-family="Helvetica Neue, Segoe UI, Arial, sans-serif">Pinned 0-stall failure (absent settings K3/K6; Pi refresher K1)</text>
       <rect x="1032" y="482" width="16" height="16" rx="3" fill="#f8fafc" stroke="#64748b" stroke-width="1.1" stroke-dasharray="4,3"/>
-      <text x="1056" y="494" fill="#334155" font-size="12" font-family="Helvetica Neue, Segoe UI, Arial, sans-serif">Assumed / review</text>
+      <text x="1056" y="494" fill="#334155" font-size="12" font-family="Helvetica Neue, Segoe UI, Arial, sans-serif">Assumed</text>
     </svg>
   </div>
 </figure>
 ```
 
 :::notes
-Minute 4. Both programs guard `auth.json`, `settings.json`, and `trust.json` with `<file>.lock` directories (`LeanPi/Lock.lean`). One pure kernel, `lockStep .real`, drives both `Settings.withConfigLock` (`10 s` stale, ten attempts, no renew) and `Auth.withLock` (`30 s` stale, `2 s` renew during HTTP polls and before `rename`). In `LeanPiSpec/ConfigLock.lean`, existing `settings.json` (`K2`) and both `trust.json` cases (`K4`, `K5`) pass at zero stall (`122` states each) and hold up to `10` ticks of stall (`7,287` states each, failing at `11`, `K7`). Absent `settings.json` fails at zero stall (`K3`, `K6`, `D23`) because Pi computes its first write before taking the lock. In `LeanPiSpec/AuthLock.lean` and `AuthLockThreshold.lean` (`K1`), LeanPi with Pi's startup reader and writer passes at zero stall (`100,096` states) and up to `8` ticks (`5,487,352` states, failing lock and data at `9` and freshness at `10`, while a `7.95 s` real-time stall after a `2.1 s` mtime can already cross `10 s`). Next to Pi's refresher at zero stall, LeanPi's freshness holds (`774,782` states), while Pi's `15 s` renew loses its lock to a starting Pi at `11 s` and breaks lock ownership and single token use. Proofs for any number of processes and a standalone TLC cross-check are in review in PRs #24 to #26.
+Minute 4. Both programs guard `auth.json`, `settings.json`, and `trust.json` with `<file>.lock` directories (`LeanPi/Lock.lean`). One pure kernel, `lockStep .real`, drives both `Settings.withConfigLock` (`10 s` stale, ten attempts, no renew) and `Auth.withLock` (`30 s` stale, `2 s` renew during HTTP polls and before `rename`). In `LeanPiSpec/ConfigLock.lean`, existing `settings.json` (`K2`) and both `trust.json` cases (`K4`, `K5`) pass at zero stall (`122` states each) and hold up to `10` ticks of stall (`7,287` states each, failing at `11`, `K7`). Absent `settings.json` fails at zero stall (`K3`, `K6`, `D23`) because Pi computes its first write before taking the lock. In `LeanPiSpec/AuthLock.lean` and `AuthLockThreshold.lean` (`K1`), LeanPi with Pi's startup reader and writer passes at zero stall (`100,096` states) and up to `8` ticks (`5,487,352` states, failing lock and data at `9` and freshness at `10`, while a `7.95 s` real-time stall after a `2.1 s` mtime can already cross `10 s`). Next to Pi's refresher at zero stall, LeanPi's freshness holds (`774,782` states), while Pi's `15 s` renew loses its lock to a starting Pi at `11 s` and breaks lock ownership and single token use.
 :::
 
 # Coverage map and four commands to check every proof and model
@@ -973,7 +979,7 @@ Minute 4. Both programs guard `auth.json`, `settings.json`, and `trust.json` wit
 
       <rect x="820" y="42" width="320" height="74" rx="6" fill="#ffffff" stroke="#f59e0b" stroke-width="1" stroke-dasharray="4,3"/>
       <text x="980" y="66" fill="#0f172a" font-size="13.5" font-weight="600" font-family="Helvetica Neue, Segoe UI, Arial, sans-serif" text-anchor="middle">Network, C Shims &amp; Terminal UI</text>
-      <text x="980" y="88" fill="#334155" font-size="10.5" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">HTTP/SSE providers · 33 C @[extern]s</text>
+      <text x="980" y="88" fill="#334155" font-size="10.5" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">HTTP/SSE providers · 33 @[extern] decls</text>
       <text x="980" y="104" fill="#475569" font-size="10.2" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">TUI · Powerline · OAuth server</text>
 
       <rect x="820" y="128" width="320" height="74" rx="6" fill="#ffffff" stroke="#f59e0b" stroke-width="1" stroke-dasharray="4,3"/>
@@ -992,29 +998,31 @@ Minute 4. Both programs guard `auth.json`, `settings.json`, and `trust.json` wit
       <text x="276" y="340" fill="#0f172a" font-size="10" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle" letter-spacing="0.06em">CHECK IT YOURSELF FROM REPO ROOT (STAGE-C LINUX TIMINGS)</text>
 
       <!-- Pipeline Arrows (drawn before command boxes) -->
-      <line x1="296" y1="396" x2="324" y2="396" stroke="#075985" stroke-width="1.2" marker-end="url(#s5-arrow)"/>
-      <line x1="576" y1="396" x2="604" y2="396" stroke="#075985" stroke-width="1.2" marker-end="url(#s5-arrow)"/>
-      <line x1="856" y1="396" x2="884" y2="396" stroke="#075985" stroke-width="1.2" marker-end="url(#s5-arrow)"/>
+      <line x1="296" y1="391" x2="324" y2="391" stroke="#075985" stroke-width="1.2" marker-end="url(#s5-arrow)"/>
+      <line x1="576" y1="391" x2="604" y2="391" stroke="#075985" stroke-width="1.2" marker-end="url(#s5-arrow)"/>
+      <line x1="856" y1="391" x2="884" y2="391" stroke="#075985" stroke-width="1.2" marker-end="url(#s5-arrow)"/>
 
-      <rect x="44" y="358" width="252" height="76" rx="6" fill="#ffffff" stroke="#075985" stroke-width="1.1"/>
-      <text x="170" y="382" fill="#075985" font-size="11.5" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">lake build LeanPi</text>
-      <text x="170" y="402" fill="#334155" font-size="10.2" font-family="Helvetica Neue, Segoe UI, Arial, sans-serif" text-anchor="middle">Audit.run + Verified.lean</text>
-      <text x="170" y="420" fill="#475569" font-size="9.8" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">59 s clean · 16.4 s cached</text>
+      <rect x="44" y="356" width="252" height="70" rx="6" fill="#ffffff" stroke="#075985" stroke-width="1.1"/>
+      <text x="170" y="378" fill="#075985" font-size="11.5" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">lake build LeanPi</text>
+      <text x="170" y="396" fill="#334155" font-size="10.2" font-family="Helvetica Neue, Segoe UI, Arial, sans-serif" text-anchor="middle">Audit.run + Verified.lean</text>
+      <text x="170" y="414" fill="#475569" font-size="9.8" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">59 s clean · 16.4 s cached</text>
 
-      <rect x="324" y="358" width="252" height="76" rx="6" fill="#ffffff" stroke="#075985" stroke-width="1.1"/>
-      <text x="450" y="382" fill="#075985" font-size="11.5" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">sh scripts/fv-check.sh</text>
-      <text x="450" y="402" fill="#334155" font-size="10.2" font-family="Helvetica Neue, Segoe UI, Arial, sans-serif" text-anchor="middle">28 rows, mutants, 35 spans</text>
-      <text x="450" y="420" fill="#475569" font-size="9.8" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">2 s (after LeanPi)</text>
+      <rect x="324" y="356" width="252" height="70" rx="6" fill="#ffffff" stroke="#075985" stroke-width="1.1"/>
+      <text x="450" y="378" fill="#075985" font-size="11.5" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">sh scripts/fv-check.sh</text>
+      <text x="450" y="396" fill="#334155" font-size="10.2" font-family="Helvetica Neue, Segoe UI, Arial, sans-serif" text-anchor="middle">28 rows, mutants, 35 spans</text>
+      <text x="450" y="414" fill="#475569" font-size="9.8" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">2 s (after LeanPi)</text>
 
-      <rect x="604" y="358" width="252" height="76" rx="6" fill="#ffffff" stroke="#166534" stroke-width="1.1"/>
-      <text x="730" y="382" fill="#166534" font-size="11.5" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">lake build LeanPiSpec</text>
-      <text x="730" y="402" fill="#334155" font-size="10.2" font-family="Helvetica Neue, Segoe UI, Arial, sans-serif" text-anchor="middle">Lifecycle, AuthLock, ConfigLock</text>
-      <text x="730" y="420" fill="#475569" font-size="9.8" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">969 s clean · 380 s cached</text>
+      <rect x="604" y="356" width="252" height="70" rx="6" fill="#ffffff" stroke="#166534" stroke-width="1.1"/>
+      <text x="730" y="378" fill="#166534" font-size="11.5" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">lake build LeanPiSpec</text>
+      <text x="730" y="396" fill="#334155" font-size="10.2" font-family="Helvetica Neue, Segoe UI, Arial, sans-serif" text-anchor="middle">Lifecycle, AuthLock, ConfigLock</text>
+      <text x="730" y="414" fill="#475569" font-size="9.8" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">969 s clean · 380 s cached</text>
 
-      <rect x="884" y="358" width="256" height="76" rx="6" fill="#ffffff" stroke="#166534" stroke-width="1.1"/>
-      <text x="1012" y="382" fill="#166534" font-size="11" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">lake build LeanPiSpecSlow</text>
-      <text x="1012" y="402" fill="#334155" font-size="10.2" font-family="Helvetica Neue, Segoe UI, Arial, sans-serif" text-anchor="middle">AuthLockThreshold (8/9/10 s)</text>
-      <text x="1012" y="420" fill="#475569" font-size="9.8" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">6,323 s clean · 2,496 s cached</text>
+      <rect x="884" y="356" width="256" height="70" rx="6" fill="#ffffff" stroke="#166534" stroke-width="1.1"/>
+      <text x="1012" y="378" fill="#166534" font-size="11" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">lake build LeanPiSpecSlow</text>
+      <text x="1012" y="396" fill="#334155" font-size="10.2" font-family="Helvetica Neue, Segoe UI, Arial, sans-serif" text-anchor="middle">AuthLockThreshold (8/9/10 s)</text>
+      <text x="1012" y="414" fill="#475569" font-size="9.8" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">6,323 s clean · 2,496 s cached</text>
+
+      <text x="592" y="443" fill="#475569" font-size="9.4" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">Clean: clean checkout with Veil deps prebuilt (1e455b6) · Cached: existing caches, overlapping fast/slow builds (cb99d10)</text>
 
       <!-- Legend strip -->
       <line x1="24" y1="468" x2="1160" y2="468" stroke="#e2e8f0" stroke-width="1"/>
@@ -1025,12 +1033,13 @@ Minute 4. Both programs guard `auth.json`, `settings.json`, and `trust.json` wit
       <rect x="372" y="482" width="16" height="16" rx="3" fill="#f8fafc" stroke="#64748b" stroke-width="1.1" stroke-dasharray="4,3"/>
       <text x="396" y="494" fill="#334155" font-size="12" font-family="Helvetica Neue, Segoe UI, Arial, sans-serif">Trusted / assumed</text>
       <rect x="548" y="482" width="16" height="16" rx="3" fill="#fffbeb" stroke="#d97706" stroke-width="1.1" stroke-dasharray="4,3"/>
-      <text x="572" y="494" fill="#334155" font-size="12" font-family="Helvetica Neue, Segoe UI, Arial, sans-serif">Offline test suite only: LEANPI_LIVE=0 tests/run.sh &amp; tests/rpc.py --oracle</text>
+      <text x="572" y="489" fill="#334155" font-size="11.2" font-family="Helvetica Neue, Segoe UI, Arial, sans-serif">Offline tests: LEANPI_LIVE=0 tests/run.sh</text>
+      <text x="572" y="505" fill="#334155" font-size="11.2" font-family="Helvetica Neue, Segoe UI, Arial, sans-serif">Oracle check: python3 -I tests/rpc.py --oracle</text>
     </svg>
   </div>
 </figure>
 ```
 
 :::notes
-Minute 5. Everything outside the pure functions, witnesses, and two step kernels relies on code review and tests (`LEANPI_LIVE=0 tests/run.sh`, `python3 -I tests/rpc.py --oracle`): HTTP and SSE providers, `libcurl` and 33 pinned `@[extern]` C functions, the terminal UI and Powerline, tool bodies after `Guard.Permit` and RPC's direct user `bash`, OAuth's callback server, startup `sessionDir` and `AGENTS.md` or `CLAUDE.md` outside `ProjectAccess`, pre-lock `{}` creation in `storeOAuth`, disk symlinks, `export_html` hard links, `ftruncate` partial writes, and multi-process session edits. The trusted base includes the Lean `4.35.0` kernel and compiler (`[propext, Classical.choice, Quot.sound]`), Veil's explicit-state and temporal checkers (`Smoke.lean` also enforces `veil.smt.trust false`), `Std.Mutex`, and `Compat.Json.parse`. Timings shown are Linux aarch64 wall times from `FV-LEDGER.md` (`1e455b6` clean clone and `cb99d10` cached rerun). Rebuild this deck in `docs/` with `lake build LeanPiSlides leanpi-slides` and `lake exe leanpi-slides`.
+Minute 5. Everything outside the pure functions, witnesses, and two step kernels relies on code review and tests (`LEANPI_LIVE=0 tests/run.sh`, `python3 -I tests/rpc.py --oracle`): HTTP and SSE providers, `libcurl` and 33 pinned Lean `@[extern]` declarations, the terminal UI and Powerline, tool bodies after `Guard.Permit` and RPC's direct user `bash`, OAuth's callback server, startup `sessionDir` and `AGENTS.md` or `CLAUDE.md` outside `ProjectAccess`, pre-lock `{}` creation in `storeOAuth`, disk symlinks, `export_html` hard links, `ftruncate` partial writes, and multi-process session edits. The trusted base includes the Lean `4.35.0` kernel and compiler (`[propext, Classical.choice, Quot.sound]`), Veil's explicit-state and temporal checkers (`Smoke.lean` also enforces `veil.smt.trust false`), `Std.Mutex`, and `Compat.Json.parse`. Timings shown are Linux aarch64 wall times from `FV-LEDGER.md` (clean checkout with Veil dependencies prebuilt at `1e455b6`, and cached rerun with overlapping fast and slow spec builds at `cb99d10`). Rebuild this deck in `docs/` with `lake build LeanPiSlides` and `lake env lean --run LeanPiSlidesMain.lean` (or `lake exe leanpi-slides` on macOS).
 :::

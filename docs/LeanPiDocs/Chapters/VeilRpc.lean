@@ -31,7 +31,7 @@ On `main`, `LeanPiSpec/` and `LeanPiSpecSlow/` use three Veil features:
    Veil checks linear temporal logic properties with weak fairness (`𝒲ℱ`) over the finite product graph of system states and Büchi automaton states, used for eventual RPC prompt settlement (L9).
 3. *SMT-backed inductive invariants (`#check_invariants`).*
    With `set_option veil.smt.trust false` (enforced by `scripts/CheckSmtTrust.lean`, D15), Veil sends per-action verification conditions to `cvc5` and replays each solver answer as a Lean kernel proof.
-   On `main`, `LeanPiSpec/Smoke.lean` exercises `#check_invariants` as a setup check; unbounded-process lock proofs using `#check_invariants` are in review in PRs #24 through #26.
+   On `main`, `LeanPiSpec/Smoke.lean` exercises `#check_invariants` as a setup check.
 
 ## Reading a Veil module: the `Smoke` setup check
 

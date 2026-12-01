@@ -18,7 +18,7 @@ Lean's kernel checks theorems on those pure definitions, while a build-time term
 # Three shapes of verified code
 
 1. *Pure decision and transformation functions.*
-   Functions such as `PackageSource.parse`, `Transcript.closePending`, `Session.insert`, `Session.projectEntries`, `Guard.firstDenial`, `Guard.checkGate`, and `Settings.projectInputs` have no `IO` effects.
+   Functions such as `PackageSource.parse`, `Transcript.closePending`, `Session.insert`, `Session.projectEntries`, the `Id` specialization of `Guard.firstDenial`, `Guard.checkGate`, and `Settings.projectInputs` have no `IO` effects.
    Production `IO` code calls the exact Lean function that the theorems are proved about.
 2. *Private-constructor witness types.*
    Types such as `Guard.Permit`, `Settings.ProjectAccess`, and `Auth.CheckedSplice` mark their constructor `private`.
@@ -40,7 +40,8 @@ When a language model asks to run a tool such as `bash` or `write`, LeanPi must 
 `Permit call` is a zero-field structure indexed by a specific `ToolCall`, with a `private` constructor `mk`.
 Every built-in tool runner in `LeanPi/Tools.lean` and every extension tool `invoke` function requires a `Permit call` argument.
 Only `Guard.authorizeCall` is allowed to construct one.
-Because `Permit` has zero fields, it adds no runtime overhead, yet Lean's type checker rejects any caller that tries to run a tool without obtaining a `Permit` from `authorizeCall`.
+Because `Permit` has zero fields, it adds no runtime overhead.
+Lean's type checker requires a `Permit call`, and the build-time audit restricts its construction to `authorizeCall`.
 :::
 
 Chapter 3 shows `checkGate`, `firstDenial`, and `authorizeCall` in full.
@@ -53,7 +54,7 @@ Marking a constructor `private` stops other modules from writing `Permit.mk` in 
 To close those paths, `lake build LeanPi` elaborates `LeanPi.lean`, which imports `Main` and every `LeanPi.*` module and runs the metaprogram `LeanPi.Audit.run` over the elaborated environment (`Main` never imports `LeanPi.lean`, so the `Lean` elaborator stays out of the compiled `leanpi` binary).
 The audit guarantees four things across all six audited types (`Guard.Permit`, `Settings.ProjectAccess`, `Auth.CheckedSplice`, `Lifecycle.LifecycleState`, `Lock.LockClient`, and `AuditCanary`):
 
-- *Constructor control.* Only the listed minter functions (plus the defining kernel module and its theorem module for kernel states, D16) may construct or refer to the private constructor or its compiler-generated wrappers.
+- *Constructor control.* Only the listed minter functions, the pinned compiler-generated declarations, and (for kernel states, D16) the defining kernel module plus theorems and matchers in its proof module may refer to the private constructor or its constructor-like wrappers.
 - *Foreign signature pinning.* Every `@[extern]` declaration must be `opaque`, cannot mention a witness type in its unfolded type or reachable inductive fields, and must match one of the 33 reviewed signatures in `Audit.foreign`.
 - *No escape hatches.* No scanned declaration may use `isUnsafe`, `@[implemented_by]`, initializers, or any axiom outside Lean's three standard axioms (`propext`, `Classical.choice`, and `Quot.sound`).
 - *Self-test.* The audit is itself tested by a dummy witness type, `AuditCanary`, which only `AuditCanary.mint` may construct, so a forged one must fail the build.

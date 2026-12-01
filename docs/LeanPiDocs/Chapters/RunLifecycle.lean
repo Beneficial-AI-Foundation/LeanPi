@@ -137,7 +137,7 @@ The caller emits `started` or `settled aborted`, runs a continuation turn with `
 
 ::::definition "lifecycle_step" (parent := "lifecycle_kernel") (lean := "LeanPi.Lifecycle.Variant.real, LeanPi.Lifecycle.lifecycleStep") (uses := "lifecycle_state, lifecycle_events, lifecycle_effects")
 :::LeanPiDocs.pair LeanPi.Lifecycle.Variant.real -docstrings -comments
-Production passes `Variant.real`, where every pre-fix and mutant switch in `Variant` is `false`.
+Production passes `Variant.real`, where every switch in `Variant` is `false`.
 :::
 :::LeanPiDocs.pair LeanPi.Lifecycle.lifecycleStep -docstrings -comments
 Given a `Variant` $`v`, a state $`s`, and an `Event` $`e`, `lifecycleStep v s e` returns the next state and an `Effect`.
@@ -152,7 +152,7 @@ Main transitions under `Variant.real`:
 :::
 ::::
 
-The boolean switches of `Variant` exist only to replay pre-fix bugs (`abortContinues`, `splitFail`, `failKeepsBash`, `separateDrain`, `staleCompactEnd`) and deliberate mutants without editing production logic.
+The boolean switches of `Variant` replay pre-fix bugs (`abortContinues`, `splitFail`, `failKeepsBash`, `separateDrain`, `staleCompactEnd`), the passing L6 alternative (`failReportsQueued`), and deliberate mutants without editing production logic.
 When a prompt is active and `pendingBash` is nonempty, `settle` (and `fail` with `writeHeld = true`) handle held bash records in two steps: the first call empties `pendingBash` and returns `flush s.pendingBash none` while `busy` stays `true`.
 The caller writes those records to the session file (`RpcSession.lean:346-370`, `93-104`) and calls `settle` (or `fail`) again.
 Once `pendingBash` is empty, `settle` continues with queued messages or clears `busy` and emits `settled`, and `fail` clears `busy` and emits `settled`.
@@ -185,7 +185,7 @@ In interactive mode, candidate race R6 asked whether a user slash command could 
 
 ::::definition "interactive_refused_while_running" (parent := "lifecycle_properties")
 :::LeanPiDocs.rangePair "LeanPi.Interactive.refusedWhileRunning" (path := "LeanPi/Interactive.lean") (startLine := 295) (endLine := 301) (hash := "e5f64bb169b34b2c")
-`busyCommands` lists all twelve slash commands that wait while an interactive request or compaction is running, and `refusedWhileRunning` checks `running && gate.contains cmd`.
+`busyCommands` lists all twelve slash commands that are refused while an interactive request or compaction is running, and `refusedWhileRunning` checks `running && gate.contains cmd`.
 :::
 :::LeanPiDocs.rangePair "R6 sessionCommands #guard" (path := "LeanPi/Verified.lean") (startLine := 181) (endLine := 186) (hash := "12205878572df45a")
 `LeanPi/Verified.lean:181-186` checks with `#guard` that all ten session-mutating commands (`/new`, `/resume`, `/tree`, `/model`, `/name`, `/fork`, `/thinking`, `/compact`, `/reload`, `/trust`) are refused when `running = true` and allowed when `running = false`.

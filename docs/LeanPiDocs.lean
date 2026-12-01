@@ -22,7 +22,7 @@ LeanPi is an AI-built work in progress: a Lean 4.35.0 port of the Pi 1.5.2 codin
 This manual explains what LeanPi does, why it is written in Lean and checked with Veil, what each verified boundary proves or checks on `main`, and what stays assumed or unverified.
 
 Every definition and theorem box in this book pairs a plain-English statement on the left with live, syntax-highlighted Lean code on the right.
-Hover any name in a code box to inspect its type, signature, and docstring.
+Hover highlighted tokens in a code box to inspect available type, signature, or docstring information.
 Where a property depends on hypotheses, runtime assumptions, or a known failure on production, the text states them directly.
 
 {include 0 LeanPiDocs.Chapters.Overview}

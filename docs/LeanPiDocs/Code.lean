@@ -32,6 +32,32 @@ def sourceRevision : IO String := do
       s!"source-revision must hold one 40-digit lowercase hexadecimal commit hash, found {repr revision}"
   return revision
 
+inline_extension Inline.sourceLink (repoPath anchor : String) where
+  data := toJson (repoPath, anchor)
+  traverse _ _ _ := pure none
+  toTeX := none
+  toHtml := some <| fun go _ data content => do
+    let (repoPath, anchor) :=
+      (fromJson? (α := String × String) data).toOption.getD ("", "")
+    let rev ← sourceRevision
+    let url := (repositorySourceUrl ++ repoPath).replace revisionPlaceholder rev ++ anchor
+    let inner ← content.mapM go
+    pure <| tag "a" #[("href", url)] (.seq inner)
+
+structure SourceLinkConfig where
+  path : String
+  anchor : String := ""
+
+instance {m : Type → Type} [Monad m] [MonadError m] :
+    Verso.ArgParse.FromArgs SourceLinkConfig m where
+  fromArgs := SourceLinkConfig.mk <$> .positional `path .string <*> .namedD `anchor .string ""
+
+@[role]
+def sourceLink : RoleExpanderOf SourceLinkConfig
+  | cfg, contents => do
+    let inlines ← contents.mapM elabInline
+    ``(Verso.Doc.Inline.other (Inline.sourceLink $(quote cfg.path) $(quote cfg.anchor)) #[$[$inlines],*])
+
 /-- Where the source of a module lives: the local file the card is checked against (Lake runs
 the elaborator in `docs/`, whose parent is the repository root) and the public URL it links to. -/
 def moduleSource (modName : String) : Option (String × String) :=
@@ -591,8 +617,10 @@ private def isVeilSpecModule (modName : String) : Bool :=
 private def veilSpecDepSources : String → List String
   | "LeanPiSpec.Smoke" => []
   | "LeanPiSpec.Lifecycle" => ["../LeanPi/Lifecycle.lean", "../LeanPi/LifecycleTheorems.lean"]
-  | "LeanPiSpec.ConfigLock" | "LeanPiSpec.AuthLock" =>
+  | "LeanPiSpec.ConfigLock" =>
       ["../LeanPi/Lock.lean", "../LeanPiSpec/LockModel.lean"]
+  | "LeanPiSpec.AuthLock" =>
+      ["../LeanPi/Lock.lean", "../LeanPiSpec/LockModel.lean", "../LeanPiSpecSlow/AuthLockThreshold.lean"]
   | _ => []
 
 private def veilSpecDepTargets : String → Array String
@@ -698,41 +726,135 @@ private def loadModuleItemsForRange (modName repoPath : String) :
         some (ms.insert modId (forMod.insert ([] : List String) items))
   return items
 
-/-- Extract the SubVerso `Highlighted` slice matching exact lines `[startLine, endLine]`,
-retaining all token hover metadata and verifying that the flattened text matches `expected`. -/
+private def isIdentSegment (s : String) : Bool :=
+  match s.toList with
+  | [] => false
+  | c :: cs =>
+    (c.isAlpha || c == '_') &&
+      cs.all (fun ch => ch.isAlphanum || ch == '_' || ch == '\'')
+
+/-- Whether a slice card title is a dotted Lean declaration name (such as `LeanPi.Session.insert`). -/
+private def isDeclarationTitle (title : String) : Bool :=
+  let parts := title.splitOn "."
+  parts.length ≥ 2 && parts.all isIdentSegment
+
+#guard isDeclarationTitle "LeanPi.Session.insert" == true
+#guard isDeclarationTitle "LeanPi.Settings.mintAccess" == true
+#guard isDeclarationTitle "LeanPi.Interactive.refusedWhileRunning" == true
+#guard isDeclarationTitle "veil module Smoke" == false
+#guard isDeclarationTitle "LockModel.authStep & configStep" == false
+
+private def dropPrivatePrefix : List String → List String
+  | [] => []
+  | p :: ps =>
+    if !p.isEmpty && p.toList.all Char.isDigit then ps
+    else dropPrivatePrefix ps
+
+/-- Normalize a SubVerso `defines` name to its user-facing declaration name, stripping
+`_private.<...>.<n>.` prefixes whether `String.toName` parsed `<n>` as numeric or string. -/
+private def definedUserName (n : Name) : String :=
+  let s := (Lean.privateToUserName n).toString
+  if s.startsWith "_private." then
+    let rest := dropPrivatePrefix ((s.splitOn ".").drop 1)
+    if rest.isEmpty then s else ".".intercalate rest
+  else s
+
+#guard definedUserName (`LeanPi.Interactive.refusedWhileRunning) == "LeanPi.Interactive.refusedWhileRunning"
+#guard definedUserName ("_private.0.LeanPi.Settings.mintAccess".toName) == "LeanPi.Settings.mintAccess"
+
+private def lineStartCharOffset (content : String) (startLine : Nat) : Nat := Id.run do
+  let lines := (content.splitOn "\n").toArray
+  let mut offset := 0
+  for i in [:startLine - 1] do
+    offset := offset + (lines[i]?.getD "").length + 1
+  return offset
+
+private def posCharOffset (content : String) (pos : Lean.Position) : Nat :=
+  let fm := FileMap.ofString content
+  (SubVerso.Compat.String.Pos.extract content 0 (fm.ofPosition pos)).length
+
+private def lineColAt (base : Lean.Position) (text : String) (charOffset : Nat) : Nat × Nat := Id.run do
+  let prefix_ := SubVerso.Compat.String.take text charOffset
+  let mut line := base.line
+  let mut col := base.column
+  for c in prefix_.toList do
+    if c == '\n' then
+      line := line + 1
+      col := 0
+    else
+      col := col + 1
+  return (line, col)
+
+/-- Extract the SubVerso `Highlighted` slice matching exact lines `[startLine, endLine]`
+by source position, rejecting ambiguous matches and checking declaration identity when
+`title` is a dotted Lean declaration name. -/
 private def highlightedLineSlice (items : Array SubVerso.Module.ModuleItem)
-    (startLine endLine : Nat) (expected : String) (label : String) :
+    (content : String) (startLine endLine : Nat) (expected title label : String) :
     Except String Highlighted := do
-  let mut selected : Array Highlighted := #[]
-  let mut prevEndLine : Nat := 1
+  let mut selectedItems : Array SubVerso.Module.ModuleItem := #[]
+  let mut prevEndPos : Lean.Position := { line := 1, column := 0 }
+  let mut chunkStartPos : Option Lean.Position := none
+  let mut prefixCharLen : Nat := 0
   for item in items do
     match item.range with
     | none =>
       if startLine == 1 then
-        selected := selected.push item.code
+        if chunkStartPos.isNone then
+          chunkStartPos := some prevEndPos
+        selectedItems := selectedItems.push item
+      else if chunkStartPos.isNone then
+        prefixCharLen := prefixCharLen + item.code.toString.length
     | some (_, stopPos) =>
-      if stopPos.line >= startLine && prevEndLine <= endLine then
-        selected := selected.push item.code
-      prevEndLine := stopPos.line
-  if selected.isEmpty then
+      if stopPos.line >= startLine && prevEndPos.line <= endLine then
+        if chunkStartPos.isNone then
+          chunkStartPos := some prevEndPos
+        selectedItems := selectedItems.push item
+      else if chunkStartPos.isNone then
+        prefixCharLen := prefixCharLen + item.code.toString.length
+      prevEndPos := stopPos
+  if selectedItems.isEmpty then
     throw s!"{label}: no SubVerso items cover lines {startLine}-{endLine}"
-  let combined := Highlighted.seq selected
+  if isDeclarationTitle title then
+    let defined := selectedItems.foldl (init := #[]) fun acc it =>
+      acc ++ it.defines.map definedUserName
+    unless defined.contains title do
+      throw s!"{label}: titled with declaration '{title}', which is not defined in lines {startLine}-{endLine} (found {defined.toList})"
+  let basePos := chunkStartPos.getD { line := 1, column := 0 }
+  let combined := Highlighted.seq (selectedItems.map (·.code))
   let combinedStr := combined.toString
-  match combinedStr.splitOn expected with
-  | [pre, _] =>
-    let startChar := pre.length
-    let hl := window combined startChar (startChar + expected.length)
-    unless hl.toString == expected do
-      throw s!"{label}: windowed SubVerso text does not match source slice"
-    pure hl
-  | pre :: _ :: _ :: _ =>
-    let startChar := pre.length
-    let hl := window combined startChar (startChar + expected.length)
-    unless hl.toString == expected do
-      throw s!"{label}: windowed SubVerso text does not match source slice"
-    pure hl
-  | _ =>
+  let sliceStartChar := lineStartCharOffset content startLine
+  let chunkStartChar := posCharOffset content basePos
+  let matchesAt (charOff : Nat) : Option Highlighted :=
+    if charOff + expected.length <= combinedStr.length then
+      let hl := window combined charOff (charOff + expected.length)
+      if hl.toString == expected then
+        let (ln, col) := lineColAt basePos combinedStr charOff
+        if ln == startLine && col == 0 then some hl else none
+      else none
+    else none
+  if sliceStartChar >= chunkStartChar then
+    if let some hl := matchesAt (sliceStartChar - chunkStartChar) then
+      return hl
+  if sliceStartChar >= prefixCharLen then
+    if let some hl := matchesAt (sliceStartChar - prefixCharLen) then
+      return hl
+  -- Fallback: locate all occurrences of `expected` in `combinedStr` and keep only exact
+  -- `(startLine, col 0)` matches, rejecting any ambiguity.
+  let parts := combinedStr.splitOn expected
+  if parts.length < 2 then
     throw s!"{label}: source slice for lines {startLine}-{endLine} not found in SubVerso output"
+  let mut cursor : Nat := 0
+  let mut positioned : Array Highlighted := #[]
+  for seg in parts.dropLast do
+    cursor := cursor + seg.length
+    if let some hl := matchesAt cursor then
+      positioned := positioned.push hl
+    cursor := cursor + expected.length
+  if positioned.size == 1 then
+    return positioned[0]!
+  if positioned.size > 1 || parts.length > 2 then
+    throw s!"{label}: ambiguous SubVerso match for lines {startLine}-{endLine}"
+  throw s!"{label}: SubVerso match for lines {startLine}-{endLine} does not align with source position"
 
 structure SliceCardData where
   name : String
@@ -791,14 +913,14 @@ instance {m : Type → Type} [Monad m] [MonadError m] [MonadLiftT CoreM m] :
      <*> .named `hash .string false
 
 private def loadHighlightedSliceCard (cfg : RangePairConfig) : DocElabM (TSyntax `term) := do
-  let (_, expected) ← match ← liftM (m := IO) (readVerifiedSlice cfg.path cfg.startLine cfg.endLine cfg.hash).toBaseIO with
+  let (content, expected) ← match ← liftM (m := IO) (readVerifiedSlice cfg.path cfg.startLine cfg.endLine cfg.hash).toBaseIO with
     | .ok res => pure res
     | .error err => throwError "{err}"
   let modName ← match repoPathToModule cfg.path with
     | .ok m => pure m
     | .error err => throwError "{err}"
   let items ← loadModuleItemsForRange modName cfg.path
-  let hl ← match highlightedLineSlice items cfg.startLine cfg.endLine expected s!"{cfg.name} ({cfg.path})" with
+  let hl ← match highlightedLineSlice items content cfg.startLine cfg.endLine expected cfg.name s!"{cfg.name} ({cfg.path})" with
     | .ok h => pure h
     | .error err => throwError "{err}"
   let source ← ``(ExternalCode.leanBlock (genre := Verso.Genre.Manual)

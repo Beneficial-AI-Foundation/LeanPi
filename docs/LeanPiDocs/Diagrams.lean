@@ -269,7 +269,7 @@ def compactionSliceDiagram : DirectiveExpanderOf Unit
 
 private def r8SequenceDiagramSvg : String := r##"
 <figure class="lp_diagram">
-  <svg viewBox="0 0 900 390" role="img" aria-label="Sequence diagram of candidate race R8 showing how compactBegin allocates gen 1, gen 2, and gen 3, and how compactGen blocks a stale outer finally" xmlns="http://www.w3.org/2000/svg">
+  <svg viewBox="0 0 900 426" role="img" aria-label="Sequence diagram of candidate race R8 showing how compactBegin allocates gen 1, gen 2, and gen 3, an intervening prompt replaces compact 1 in jobs.active, and compactGen blocks a stale outer finally" xmlns="http://www.w3.org/2000/svg">
     <defs>
       <marker id="r8-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
         <path d="M 0 1 L 10 5 L 0 9 z" fill="#334155"/>
@@ -285,19 +285,19 @@ private def r8SequenceDiagramSvg : String := r##"
     <!-- Lifelines -->
     <rect x="30" y="16" width="160" height="36" rx="6" fill="#f8fafc" stroke="#334155" stroke-width="1.6"/>
     <text x="110" y="39" text-anchor="middle" font-size="12.5" font-weight="700" fill="#0f172a">RPC reader</text>
-    <line x1="110" y1="52" x2="110" y2="370" stroke="#cbd5e1" stroke-width="1.5" stroke-dasharray="5 4"/>
+    <line x1="110" y1="52" x2="110" y2="406" stroke="#cbd5e1" stroke-width="1.5" stroke-dasharray="5 4"/>
 
     <rect x="260" y="16" width="160" height="36" rx="6" fill="#eff6ff" stroke="#1d4ed8" stroke-width="1.6"/>
     <text x="340" y="39" text-anchor="middle" font-size="12.5" font-weight="700" fill="#1e3a8a">Kernel (compactGen)</text>
-    <line x1="340" y1="52" x2="340" y2="370" stroke="#bfdbfe" stroke-width="1.5" stroke-dasharray="5 4"/>
+    <line x1="340" y1="52" x2="340" y2="406" stroke="#bfdbfe" stroke-width="1.5" stroke-dasharray="5 4"/>
 
     <rect x="490" y="16" width="160" height="36" rx="6" fill="#fefce8" stroke="#a16207" stroke-width="1.6"/>
     <text x="570" y="39" text-anchor="middle" font-size="12.5" font-weight="700" fill="#854d0e">Compact task 1</text>
-    <line x1="570" y1="52" x2="570" y2="370" stroke="#fde68a" stroke-width="1.5" stroke-dasharray="5 4"/>
+    <line x1="570" y1="52" x2="570" y2="406" stroke="#fde68a" stroke-width="1.5" stroke-dasharray="5 4"/>
 
     <rect x="710" y="16" width="166" height="36" rx="6" fill="#f0fdf4" stroke="#15803d" stroke-width="1.6"/>
     <text x="793" y="39" text-anchor="middle" font-size="12.5" font-weight="700" fill="#14532d">Compact 2 / Prompt</text>
-    <line x1="793" y1="52" x2="793" y2="370" stroke="#bbf7d0" stroke-width="1.5" stroke-dasharray="5 4"/>
+    <line x1="793" y1="52" x2="793" y2="406" stroke="#bbf7d0" stroke-width="1.5" stroke-dasharray="5 4"/>
 
     <!-- Step 1: Compact 1 begins (gen 1) -->
     <path d="M 110 82 L 337 82" fill="none" stroke="#334155" stroke-width="1.6" marker-end="url(#r8-arrow)"/>
@@ -311,30 +311,34 @@ private def r8SequenceDiagramSvg : String := r##"
     <text x="456" y="141" text-anchor="middle" font-size="10.5" fill="#0f172a">2b. compactEnd 2 (clears manual), responds</text>
     <text x="570" y="166" text-anchor="middle" font-size="10.5" fill="#854d0e">outer finally (gen = 1) still pending</text>
 
-    <!-- Step 3: Compact 2 begins (gen 3) -->
-    <path d="M 110 198 L 337 198" fill="none" stroke="#15803d" stroke-width="1.7" marker-end="url(#r8-green)"/>
-    <text x="223" y="191" text-anchor="middle" font-size="11" font-weight="600" fill="#14532d">3. compactBegin true -&gt; gen = 3</text>
-    <path d="M 340 204 L 790 204" fill="none" stroke="#15803d" stroke-width="1.5" stroke-dasharray="3 2" marker-end="url(#r8-green)"/>
-    <text x="793" y="222" text-anchor="middle" font-size="10.5" font-weight="600" fill="#166534">Compact 2 running (manual = true)</text>
+    <!-- Step 3: Intervening prompt replaces compact 1 in jobs.active -->
+    <rect x="92" y="182" width="716" height="24" rx="5" fill="#f8fafc" stroke="#94a3b8" stroke-width="1.2"/>
+    <text x="450" y="198" text-anchor="middle" font-size="10.5" font-weight="600" fill="#334155">3. A prompt starts, replaces compact 1 in jobs.active, and settles (compact 2 waits only on that prompt)</text>
 
-    <!-- Step 4: Stale outer finally from task 1 -->
-    <path d="M 570 252 L 343 252" fill="none" stroke="#b91c1c" stroke-width="1.8" marker-end="url(#r8-red)"/>
-    <text x="456" y="244" text-anchor="middle" font-size="11" font-weight="700" fill="#991b1b">4. stale outer finally: compactEnd 1</text>
+    <!-- Step 4: Compact 2 begins (gen 3) -->
+    <path d="M 110 234 L 337 234" fill="none" stroke="#15803d" stroke-width="1.7" marker-end="url(#r8-green)"/>
+    <text x="223" y="227" text-anchor="middle" font-size="11" font-weight="600" fill="#14532d">4. compactBegin true -&gt; gen = 3</text>
+    <path d="M 340 240 L 790 240" fill="none" stroke="#15803d" stroke-width="1.5" stroke-dasharray="3 2" marker-end="url(#r8-green)"/>
+    <text x="793" y="258" text-anchor="middle" font-size="10.5" font-weight="600" fill="#166534">Compact 2 running (manual = true)</text>
+
+    <!-- Step 5: Stale outer finally from task 1 -->
+    <path d="M 570 288 L 343 288" fill="none" stroke="#b91c1c" stroke-width="1.8" marker-end="url(#r8-red)"/>
+    <text x="456" y="280" text-anchor="middle" font-size="11" font-weight="700" fill="#991b1b">5. stale outer finally: compactEnd 1</text>
 
     <!-- Comparison boxes -->
-    <rect x="30" y="276" width="404" height="82" rx="8" fill="#fef2f2" stroke="#fca5a5" stroke-width="1.6"/>
-    <text x="232" y="298" text-anchor="middle" font-size="12" font-weight="700" fill="#991b1b">Before fix (staleCompactEnd = true)</text>
-    <text x="232" y="318" text-anchor="middle" font-size="11" fill="#7f1d1d">compactEnd 1 ignores generation and clears manual.</text>
-    <text x="232" y="336" text-anchor="middle" font-size="11" fill="#7f1d1d">A prompt now starts while Compact 2 is still running</text>
-    <text x="232" y="351" text-anchor="middle" font-size="11" font-weight="600" fill="#991b1b">(violates exclusion in Veil).</text>
+    <rect x="30" y="312" width="404" height="82" rx="8" fill="#fef2f2" stroke="#fca5a5" stroke-width="1.6"/>
+    <text x="232" y="334" text-anchor="middle" font-size="12" font-weight="700" fill="#991b1b">Before fix (staleCompactEnd = true)</text>
+    <text x="232" y="354" text-anchor="middle" font-size="11" fill="#7f1d1d">compactEnd 1 ignores generation and clears manual.</text>
+    <text x="232" y="372" text-anchor="middle" font-size="11" fill="#7f1d1d">A prompt now starts while Compact 2 is still running</text>
+    <text x="232" y="387" text-anchor="middle" font-size="11" font-weight="600" fill="#991b1b">(violates exclusion in Veil).</text>
 
-    <rect x="466" y="276" width="410" height="82" rx="8" fill="#f0fdf4" stroke="#86efac" stroke-width="1.6"/>
-    <text x="671" y="298" text-anchor="middle" font-size="12" font-weight="700" fill="#14532d">Production (Variant.real, compactGen check)</text>
-    <text x="671" y="318" text-anchor="middle" font-size="11" fill="#166534">1 != 3, so compactEnd 1 returns (s, .none) (real_compactEnd_own).</text>
-    <text x="671" y="336" text-anchor="middle" font-size="11" fill="#166534">manual stays true; no prompt can start</text>
-    <text x="671" y="351" text-anchor="middle" font-size="11" font-weight="600" fill="#14532d">(3,919 states pass with no violation).</text>
+    <rect x="466" y="312" width="410" height="82" rx="8" fill="#f0fdf4" stroke="#86efac" stroke-width="1.6"/>
+    <text x="671" y="334" text-anchor="middle" font-size="12" font-weight="700" fill="#14532d">Production (Variant.real, compactGen check)</text>
+    <text x="671" y="354" text-anchor="middle" font-size="11" fill="#166534">1 != 3, so compactEnd 1 returns (s, .none) (real_compactEnd_own).</text>
+    <text x="671" y="372" text-anchor="middle" font-size="11" fill="#166534">manual stays true; no prompt can start</text>
+    <text x="671" y="387" text-anchor="middle" font-size="11" font-weight="600" fill="#14532d">(3,919 states pass with no violation).</text>
   </svg>
-  <figcaption>Candidate race R8 found by <code>LeanPiSpec/Lifecycle.lean</code>. <code>Runtime.compact</code> allocates inner generation 2 with <code>compactBegin false</code> and clears <code>manual</code> via <code>compactEnd 2</code>; once a second command allocates generation 3, the first task's delayed outer <code>compactEnd 1</code> does nothing.</figcaption>
+  <figcaption>Candidate race R8 found by <code>LeanPiSpec/Lifecycle.lean</code>. <code>Runtime.compact</code> allocates inner generation 2 with <code>compactBegin false</code> and clears <code>manual</code> via <code>compactEnd 2</code>; an intervening prompt replaces compact 1 in <code>jobs.active</code>, so a second <code>compact</code> can allocate generation 3 while the first task's outer <code>compactEnd 1</code> is still pending, and the generation check makes that delayed call do nothing.</figcaption>
 </figure>
 "##
 

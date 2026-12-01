@@ -33,15 +33,16 @@ The pure functions compiled into the `leanpi` binary are the same definitions th
 
 The riskiest parts of a harness are concurrent: threads inside one process, and LeanPi and Pi processes sharing files and locks on disk.
 Concurrency bugs live in interleavings that ordinary tests rarely hit.
-Veil (`verse-lab/veil`) is a Lean 4 framework for writing concurrent protocols as transition systems in the style of TLA+ and checking them inside Lean (a standalone TLA+ cross-check of the lock models with TLC is in review in [PR #26](https://github.com/Beneficial-AI-Foundation/LeanPi/pull/26)).
-Veil checks finite instances by explicit-state model checking and temporal liveness search, and it checks invariants over all instances by sending verification conditions to an SMT solver (`cvc5`) and replaying each solver answer as a Lean proof.
+Veil (`verse-lab/veil`) is a Lean 4 framework for writing concurrent protocols as transition systems in the style of TLA+ and checking them inside Lean.
+Veil checks finite instances by explicit-state model checking and temporal liveness search.
+With `veil.smt.trust false`, it also checks invariants over all instances by sending verification conditions to an SMT solver (`cvc5`) and replaying each solver answer as a Lean proof.
 Because Veil runs in Lean, a Veil model calls LeanPi's production step functions (`lifecycleStep` and `lockStep`) directly (D1), rather than a hand copy in another language.
 
 In LeanPi on `main`, Veil checks two concurrent areas plus a setup test:
 
 - *RPC run-lifecycle threads.* `LeanPiSpec/Lifecycle.lean` models the RPC reader, prompt worker, manual compaction, and bash tasks around `LeanPi.Lifecycle.lifecycleStep`. Veil's `#model_check interpreted` searches bounded schedules for safety violations, and `#temporal_check` checks eventual prompt settlement under weak fairness.
 - *Shared file locks with Pi.* `LeanPiSpec/ConfigLock.lean`, `LeanPiSpec/AuthLock.lean`, and `LeanPiSpecSlow/AuthLockThreshold.lean` step LeanPi's process through `LeanPi.Lock.lockStep` alongside hand-transcribed Pi 1.5.2 processes.
-- *Setup check.* `LeanPiSpec/Smoke.lean` checks a small two-action mutex with both `#model_check interpreted` and `#check_invariants` (`veil.smt.trust false`, D15). Proofs for any number of lock processes are in review in PRs #24 through #26 and are not part of this book.
+- *Setup check.* `LeanPiSpec/Smoke.lean` checks a small two-action mutex with both `#model_check interpreted` and `#check_invariants` (`veil.smt.trust false`, D15).
 
 # What is proved, what is checked, and where proofs stop
 
@@ -52,7 +53,7 @@ A build-time audit over elaborated Lean terms (`LeanPi.Audit.run`) limits witnes
 Two ledger files at the repository root track this work and appear by code throughout this manual:
 
 - `FV-LEDGER.md` holds one row per verified property or candidate race, enforced by `scripts/fv-check.sh`. Prefixes group the rows by area: `L1`-`L9` are run-lifecycle properties, `R1`-`R8` are candidate concurrency races, `T1`-`T4` are transcript pairing and session tree properties, and `K1`-`K7` are shared file-lock checks. Earlier single-call gates (`Guard`, `Settings`, `PackageSource`, `Auth`) are pinned directly in `LeanPi/Verified.lean`.
-- `FV-DECISIONS.md` records design decisions (`D1`-`D29` on `main`), stating for each question the default chosen, the evidence from LeanPi and Pi 1.5.2, and the change that flips it.
+- `FV-DECISIONS.md` records design decisions (`D1`-`D29` on `main`).
 
 On `main`, the verification work produces two kinds of formal evidence:
 
@@ -66,16 +67,16 @@ Several failing properties stay pinned on purpose, including L6/R3 (an escaping 
 
 # How to read this manual
 
-Each chapter pairs plain-English specifications with live Lean code extracted from commit `55d63c96e4e0ab67b0a783becbc02b803719c0f4`.
-Every code box in the book is syntax-highlighted by SubVerso with live hover tooltips: move your pointer over any identifier, operator, or Veil keyword to see its type, signature, or docstring.
-Every slice is also verified against the repository file by a 64-bit FNV-1a checksum at build time, so an unreflected source edit fails the build.
+Chapters 2 through 8 pair plain-English specifications with live Lean code extracted from the repository checkout.
+SubVerso highlights every code box in the book with hover tooltips for tokens that have type, signature, or docstring information.
+Every explicit line-range excerpt is verified against the repository file by a 64-bit FNV-1a checksum at build time, so an unreflected source edit fails the build.
 
 If you do not read Lean every day, four conventions cover almost every box in this book:
 
 - `Option α` holds either `none` (absent) or `some x` (present with value `x`).
 - `Except ε α` holds either `.error e` (a failure carrying `e`) or `.ok x` (a result `x`).
 - `Bool` (`true` or `false`) is a runtime boolean computed by code. `Prop` is a logical statement (`∧` for and, `∨` for or, `¬` for not, `∀` for every, `∃` for some, `→` for implies, `↔` for if and only if) proved at compile time.
-- A *definition* box shows a type or function alongside its English meaning. A *theorem* box shows the statement (`signature`) on the right; Lean's kernel checks its proof at build time, and any `Proof` block below summarizes the argument.
+- A *definition* box shows a type or function next to its plain-English meaning. A *theorem* box shows a Lean theorem statement or a finite checker result. Lean's kernel checks every theorem proof at build time, and any `Proof` block summarizes the argument.
 
 Chapter 2 shows how pure functions, private-constructor witnesses, state-machine kernels, and the build-time audit attach proofs to the compiled binary.
 Chapters 3 and 4 cover single-process invariants: local safety gates first, then transcript tool-call pairing and session tree projection.

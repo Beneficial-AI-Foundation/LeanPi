@@ -45,10 +45,16 @@ jobs:
           path: |
             .lake
             docs/.lake
-          key: ${{ runner.os }}-docs-lake-${{ hashFiles('lean-toolchain', 'docs/lean-toolchain', 'lake-manifest.json', 'docs/lake-manifest.json') }}-${{ hashFiles('LeanPi/**/*.lean', 'LeanPiSpec/*.lean') }}
+          key: ${{ runner.os }}-docs-lake-${{ hashFiles('lean-toolchain', 'docs/lean-toolchain', 'lake-manifest.json', 'docs/lake-manifest.json') }}-${{ hashFiles('LeanPi/**/*.lean', 'LeanPiSpec/*.lean', 'LeanPiSpecSlow/AuthLockThreshold.lean') }}
           restore-keys: |
             ${{ runner.os }}-docs-lake-${{ hashFiles('lean-toolchain', 'docs/lean-toolchain', 'lake-manifest.json', 'docs/lake-manifest.json') }}-
             ${{ runner.os }}-docs-lake-
+
+      - name: Pin source links to checked-out commit
+        shell: bash
+        run: |
+          set -euo pipefail
+          printf '%s\n' "${GITHUB_SHA}" > docs/source-revision
 
       - name: Build manual and slides
         working-directory: docs
@@ -61,7 +67,7 @@ jobs:
       - name: Assemble and sanitize site
         shell: bash
         run: |
-          python3 docs/scripts/export-public.py --destination _site --slides docs/_out/slides
+          python3 docs/scripts/export-public.py --destination _site --slides docs/_out/slides --source-revision "${GITHUB_SHA}"
 
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0

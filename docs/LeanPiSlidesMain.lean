@@ -17,17 +17,18 @@ private def renderBpHeading (spec : SlideDeclCardSpec) : Html :=
     tag "span" #[("class", "lp-bp-meta")] (.text true spec.metaLabel)
   ])
 
-private def renderDeclarationCardHeader (spec : SlideDeclCardSpec) : Html :=
+private def renderDeclarationCardHeader (spec : SlideDeclCardSpec) (lineSummary : String) : Html :=
   let shortFile := (spec.repoPath.splitOn "/").getLast!
+  let hint := s!"{lineSummary} · {spec.cardHintSuffix}"
   tag "div" #[("class", "bp_declaration_card_header")] (.seq #[
     tag "span" #[("class", "bp_declaration_card_pill")] (.text true spec.provenance),
     tag "code" #[("class", "bp_declaration_card_name")] (.text true shortFile),
-    tag "span" #[("class", "bp_declaration_card_hint")] (.text true spec.cardHint)
+    tag "span" #[("class", "bp_declaration_card_hint")] (.text true hint)
   ])
 
-private def renderDeclarationCardBlock (spec : SlideDeclCardSpec) (hl : Highlighted) : Block Slides :=
-  let header : Block Slides := Block.other (BlockExt.ofHtml (renderDeclarationCardHeader spec)) #[]
-  let codeBlock : Block Slides := Block.other (BlockExt.leanCode (hlToExport hl) false) #[]
+private def renderDeclarationCardBlock (spec : SlideDeclCardSpec) (loaded : LoadedDeclCard) : Block Slides :=
+  let header : Block Slides := Block.other (BlockExt.ofHtml (renderDeclarationCardHeader spec loaded.lineSummary)) #[]
+  let codeBlock : Block Slides := Block.other (BlockExt.leanCode (hlToExport loaded.code) false) #[]
   let body : Block Slides := Block.other (BlockExt.wrap #[("class", "bp_declaration_card_body")]) #[codeBlock]
   Block.other
     (BlockExt.wrap #[("class", "bp_declaration_card"), ("data-provenance", spec.provenance)])
@@ -45,11 +46,11 @@ private partial def expandBlocks (b : Block Slides) :
           let some spec := slideDeclCards.find? (·.id == id)
             | throw <| IO.userError s!"Unknown data-bp-pair card id: {id}"
           modify (·.insert id)
-          let hl ← liftM (loadVerifiedDeclCard spec)
+          let loaded ← liftM (loadVerifiedDeclCard spec)
           let proseChildren ← children.mapM goB
           let heading : Block Slides := Block.other (BlockExt.ofHtml (renderBpHeading spec)) #[]
           let leftCol : Block Slides := Block.other (BlockExt.wrap #[("class", "lp-pair-prose")]) proseChildren
-          let rightCol : Block Slides := renderDeclarationCardBlock spec hl
+          let rightCol : Block Slides := renderDeclarationCardBlock spec loaded
           let grid : Block Slides := Block.other (BlockExt.wrap #[("class", "lp-spec-grid")]) #[leftCol, rightCol]
           pure <| Block.other (BlockExt.wrap #[("class", "lp-bp-wrapper")]) #[heading, grid]
         | none =>

@@ -30,8 +30,8 @@ The same build-time tests reject anonymous construction (`⟨...⟩`) and struct
 :::
 ::::
 
-Production theorems (local gates, L1 through L8, T2 through T4, R7, and R8) are pinned with `#print axioms` in `LeanPi/Verified.lean`.
-Finite `#model_check` and `#temporal_check` runs in `LeanPiSpec/` and `LeanPiSpecSlow/` are pinned by `#guard_msgs` diagnostic checks, and trace replays use direct `#guard` assertions.
+Production theorems (local gates, L1-L5, L7, L8, T2-T4, R7, and R8) are pinned with `#print axioms` in `LeanPi/Verified.lean`.
+The ledger's finite `#model_check` and `#temporal_check` runs in `LeanPiSpec/` and `LeanPiSpecSlow/` are pinned by `#guard_msgs` diagnostic checks, and trace replays use direct `#guard` assertions.
 
 # What stays trusted
 
@@ -67,16 +67,16 @@ Several ledger rows and model checks fail on purpose and remain pinned in source
 
 # Running the checks
 
-From the repository root (wall times recorded in `FV-LEDGER.md` on 8-core Linux aarch64):
+From the repository root (wall times recorded in `FV-LEDGER.md` on 8-core Linux aarch64; "clean" means a clean checkout with Veil dependencies already built, and "cached" means a rerun with existing caches where the fast and slow spec builds overlapped):
 
 1. Build all production modules and run the constructor audit (`LeanPi.Audit.run`) and `LeanPi.Verified` axiom and forgery checks:
-   `lake build LeanPi` (59 s clean; 16.4 s warm).
+   `lake build LeanPi` (59 s clean; 16.4 s cached).
 2. Run the source, ledger, mutant, SMT-trust, and `CITED_SPANS` checksum gate:
    `sh scripts/fv-check.sh` (2 s with `LeanPi` built).
 3. Build the fast Veil specifications (`Smoke`, `LockModel`, `Lifecycle`, `ConfigLock`, `AuthLock`):
-   `lake build LeanPiSpec` (969 s clean; 380 s warm).
+   `lake build LeanPiSpec` (969 s clean; 380 s cached).
 4. Build the slow `AuthLockThreshold` 8/9/10-tick finite checks:
-   `lake build LeanPiSpecSlow` (6,323 s clean; 2,496 s warm).
+   `lake build LeanPiSpecSlow` (6,323 s clean; 2,496 s cached).
 5. Run the offline macOS test suite and optional Pi RPC oracle comparison:
    `LEANPI_LIVE=0 tests/run.sh` and `python3 -I tests/rpc.py --oracle`.
 6. Build this manual and slides from `docs/`:

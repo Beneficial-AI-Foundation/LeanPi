@@ -13,7 +13,9 @@ open LeanPiDocs
 
 #doc (Manual) "Conversation history pairing and the session tree" =>
 
-Each model reply in `Agent.runMessages` draws its prompt history from two pure data transformations: `Session` maintains an append-only tree of JSONL entries and projects the active branch across compactions and context edits, and `Transcript.closePending` prepares the resulting message list so that every tool call sent to a provider has a matching tool result.
+Each model reply in `Agent.runMessages` draws its prompt history from two pure data transformations.
+`Session` maintains an append-only tree of JSONL entries and projects the active branch across compactions and context edits.
+`Transcript.closePending` prepares the resulting message list so that, when finished assistant replies have distinct full and wire tool-call IDs, every tool call sent to a provider has a matching tool result.
 
 # Tool-call pairing before provider requests (T1, T2)
 
@@ -40,7 +42,7 @@ Before every `reply` call, `Agent.runMessages` passes the current timestamp and 
 
 Earlier LeanPi omitted the trailing close (`closeTrailing := false`), leaving open calls in the final assistant reply when no later user message followed.
 Row T1 pins that fix on `trailing = #[say "go", asks ["x", "y"], answer "x"]` (`LeanPi/TranscriptTheorems.lean:274-286`, D19).
-Row T2 proves pairing for every history whose finished assistant replies have distinct tool-call IDs, and unconditional non-result preservation for all histories.
+Row T2 proves pairing for every history whose finished assistant replies have distinct tool-call IDs, and proves preservation of non-result messages other than unfinished assistant replies for all histories.
 
 ::::definition "transcript_open_after" (lean := "LeanPi.Transcript.openAfter")
 :::LeanPiDocs.pair LeanPi.Transcript.openAfter -docstrings -comments
@@ -150,10 +152,13 @@ JSON field decoding and disk persistence sit outside T3.
 
 # Compaction projection and context edits (T4, R5)
 
-When a conversation grows long, compaction appends a `compaction` entry whose `firstKeptEntryId` names the earliest earlier entry to keep alongside the summary, or the compaction entry's own ID when no earlier entry is retained.
+When a conversation grows long, LeanPi appends a `compaction` entry whose `firstKeptEntryId` names the earliest earlier entry to keep alongside the summary.
+Projection can also read Pi's self-anchored compactions, where `firstKeptEntryId` is the compaction entry's own ID.
 Candidate race R5 asked whether an RPC `compact` command that reads a snapshot, summarizes over the network, and appends the compaction entry could lose a `bashExecution` record appended while the summary ran.
 
-Two pieces answer R5: inspected, checksum-pinned `IO` code (`LeanPi/RpcSession.lean:59-64, 237`, `LeanPi/InteractiveCompaction.lean:163`, D7) appends the compaction entry onto the live session under the session mutex, so any intervening record `b1` sits *before* the compaction entry on disk; and the pure theorem `projectEntries_split` proves that on any fixed list with `b1` between `firstKeptEntryId` and the compaction, projection retains `b1` because `b1` satisfies `eligible`.
+Two pieces answer R5.
+First, inspected, checksum-pinned `IO` code (`LeanPi/RpcSession.lean:59-64, 237`, `LeanPi/InteractiveCompaction.lean:163`, D7) appends the compaction entry onto the live session under the session mutex, so any intervening record `b1` sits *before* the compaction entry on disk.
+Second, the pure theorem `projectEntries_split` proves that on a branch satisfying its hypotheses with `b1` between `firstKeptEntryId` and the compaction, projection retains `b1` because `b1` satisfies `eligible`.
 
 :::LeanPiDocs.compactionSliceDiagram
 :::

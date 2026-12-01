@@ -133,14 +133,15 @@ At `MaxPause := 0` in `LeanPiSpec/AuthLock.lean` (D24):
 
 ## Stall thresholds for `auth.json`
 
-A separate slow module, [LeanPiSpecSlow/AuthLockThreshold.lean](https://github.com/Beneficial-AI-Foundation/LeanPi/blob/55d63c96e4e0ab67b0a783becbc02b803719c0f4/LeanPiSpecSlow/AuthLockThreshold.lean#L664-L704), keeps a verbatim copy of the `AuthLock` model (checked at build time by `#guard`) and explores stall budgets with LeanPi, Pi's startup reader, and Pi's writer (one staller, no Pi refresher):
+A separate slow module, {LeanPiDocs.sourceLink "LeanPiSpecSlow/AuthLockThreshold.lean" (anchor := "#L664-L704")}[LeanPiSpecSlow/AuthLockThreshold.lean], keeps a verbatim copy of the `AuthLock` model (checked at build time by `#guard`) and explores stall budgets with LeanPi, Pi's startup reader, and Pi's writer (one staller, no Pi refresher):
 
 - At `MaxPause := 8` whole ticks, every Pi and LeanPi invariant passes in 5,487,352 states.
 - At `MaxPause := 9`, a LeanPi lock invariant and a LeanPi data invariant fail while `lean_fresh_commit` still passes in 7,181,163 states.
 - At `MaxPause := 10`, `lean_fresh_commit` fails.
 
 Because the finite model ticks in whole seconds, its 8-tick bound does not rule out a shorter real-time failure: `DESIGN.md:27` notes that if a poll sees a lock mtime already 2.1 s old after a quick prior touch, a 7.95-second stall before the next touch can cross Pi's 10-second stale cutoff.
-All finite Veil runs use 63-bit state fingerprints (collision probability below $`3 \times 10^{-6}` for the two largest auth threshold runs and below $`10^{-7}` for the smaller runs, D13).
+The explicit-state lock checks use 63-bit state fingerprints.
+Assuming uniform hashing, the collision probability is below $`3 \times 10^{-6}` for the two largest auth threshold runs and below $`10^{-7}` for the smaller lock runs (D13).
 
 ## Work in review
 
