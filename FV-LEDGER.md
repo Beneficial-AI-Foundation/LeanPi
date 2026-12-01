@@ -116,11 +116,11 @@ Linux review rerun through `cb99d10`, using existing dependency and build caches
 2496.2 s. The fast and slow builds overlapped. Rebuilding the final sync-probe change took
 48.4 s for `LeanPiSpec`. The source audit took 1.0 s and all five test modules typechecked.
 
-From a clean clone of the stage D branch at `5eb7823`, with the Veil packages already
-built, each check run on its own: `lake build LeanPi` 23 s; `lake build LeanPiSpec` 831 s;
-`lake build LeanPiSpecSlow` 1,983 s; `sh scripts/fv-check.sh` 4 s; `sh scripts/tlc-check.sh`
-19 s (Java and TLC from a scratch directory, D36); the `docs/` build and both generators
-13 s (Verso built). `AuthLockAll` took 800 s and `AuthLockThreshold` 1,982 s.
+From a clean clone of the stage D branch at `5cc4388`, with the Veil packages already
+built, each check run on its own: `lake build LeanPi` 23 s; `lake build LeanPiSpec` 923 s;
+`lake build LeanPiSpecSlow` 1,983 s; `sh scripts/fv-check.sh` 3 s; `sh scripts/tlc-check.sh`
+20 s (Java and TLC from a scratch directory, D36); the `docs/` build and both generators
+13 s (Verso built). `AuthLockAll` took 886 s and `AuthLockThreshold` 1,981 s.
 
 ### What stays trusted
 
