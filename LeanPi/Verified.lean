@@ -6,6 +6,7 @@ import LeanPi.Interactive
 import LeanPi.TranscriptTheorems
 import LeanPi.Session
 import LeanPi.Lock
+import LeanPi.LockTheorems
 import LeanPi.PackageSource
 import LeanPi.Settings
 
@@ -190,6 +191,32 @@ private def sessionCommands : List String :=
 
 -- ledger: R6 mutant
 #guard !sessionCommands.all (Interactive.refusedWhileRunning true · (Interactive.busyCommands.erase "/name"))
+
+-- The lock client kernel (row K8).
+
+-- ledger: K8 verdict
+/-- info: 'LeanPi.Lock.real_acts_after_mkdir' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in #print axioms Lock.real_acts_after_mkdir
+
+-- ledger: K8 verdict
+/-- info: 'LeanPi.Lock.real_commit_after_verify' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in #print axioms Lock.real_commit_after_verify
+
+-- ledger: K8 verdict
+/-- info: 'LeanPi.Lock.releaseRemove_after_check' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in #print axioms Lock.releaseRemove_after_check
+
+-- ledger: K8 verdict
+/-- info: 'LeanPi.Lock.removeStale_after_stale_stat' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in #print axioms Lock.removeStale_after_stale_stat
+
+-- ledger: K8 verdict
+/-- info: 'LeanPi.Lock.config_attempts_le' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in #print axioms Lock.config_attempts_le
+
+-- ledger: K8 verdict
+/-- info: 'LeanPi.Lock.real_auth_touch_when_due' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in #print axioms Lock.real_auth_touch_when_due
 
 /-- error: Invalid `⟨...⟩` notation: Constructor for `LeanPi.Lifecycle.LifecycleState` is marked as private -/
 #guard_msgs in example : Lifecycle.LifecycleState Nat Nat :=

@@ -65,7 +65,7 @@ authorizeCall: LeanPi/Guard.lean LeanPi/Agent.lean
 projectInputs: LeanPi/Settings.lean
 lifecycleStep: LeanPi/Lifecycle.lean LeanPi/LifecycleTheorems.lean LeanPi/LifecycleTraces.lean LeanPi/Agent.lean
 closePending: LeanPi/Transcript.lean LeanPi/TranscriptTheorems.lean LeanPi/Agent.lean
-lockStep: LeanPi/Lock.lean LeanPi/Auth.lean LeanPi/Settings.lean
+lockStep: LeanPi/Lock.lean LeanPi/LockTheorems.lean LeanPi/LockTraces.lean LeanPi/Auth.lean LeanPi/Settings.lean
 closeTrailing: LeanPi/Transcript.lean LeanPi/TranscriptTheorems.lean
 keepUnmatched: LeanPi/Transcript.lean LeanPi/TranscriptTheorems.lean
 checkParent: LeanPi/Session.lean
@@ -96,12 +96,40 @@ SPEC_FORBIDDEN='sorry admit maxDepth trusted'
 # the parts of a row are enforced once its stage is in LEDGER_STAGES.
 LEDGER=FV-LEDGER.md
 DECISIONS=FV-DECISIONS.md
-LEDGER_STAGES='A B C'
+LEDGER_STAGES='A B C D'
 # The rows the ledger must have, so that no row is dropped or added unnoticed.
 STAGE_A_ROWS='L1 L2 L3 L4 L5 L6 L7 L8 L9 R1 R2 R3 R4 R6 R7 R8'
 STAGE_B_ROWS='R5 T1 T2 T3 T4'
 STAGE_C_ROWS='K1 K2 K3 K4 K5 K6 K7'
-LEDGER_ROWS="$STAGE_A_ROWS $STAGE_B_ROWS $STAGE_C_ROWS"
+STAGE_D_ROWS='K8 K9'
+LEDGER_ROWS="$STAGE_A_ROWS $STAGE_B_ROWS $STAGE_C_ROWS $STAGE_D_ROWS"
+
+# Stage D's tagged checks, pinned by checksum as K7's boundary runs are, so that a weakened
+# replay, an edited schedule or a pin replaced by another command fails here and not only in the
+# build: one line per tag, "row part file checksum size", where the last two fields are `cksum`
+# of the source that `scripts/CheckStageD.lean` delimits with Lean's parser: from the end of the
+# previous registered stage-D command in the file through the end of the tagged command. Only
+# registered tags are boundaries, and a tagged check must be a standalone command. Every stage-D
+# tag must match a line and every line a tag. After an edit to one of these checks or to the
+# definitions above it, re-read it, then update its line. The system the replays run (`step`)
+# and the theorems are checked by `lake build LeanPiSpec`, not here: fv-check builds only
+# `LeanPi` and parses, as `tests/run.sh` runs it (D42).
+STAGE_D_PINS='
+K8 canary LeanPi/LockTraces.lean 1393701917 708
+K8 mutant LeanPi/LockTraces.lean 1926910415 382
+K8 verdict LeanPi/Verified.lean 2300620621 175
+K8 verdict LeanPi/Verified.lean 2822682844 183
+K8 verdict LeanPi/Verified.lean 371068035 177
+K8 verdict LeanPi/Verified.lean 3962057065 163
+K8 verdict LeanPi/Verified.lean 3968913674 175
+K8 verdict LeanPi/Verified.lean 959957321 167
+K9 canary LeanPiSpec/ConfigLockKernel.lean 1033063749 1400
+K9 canary LeanPiSpec/ConfigLockKernel.lean 3707126179 966
+K9 canary LeanPiSpec/ConfigLockKernel.lean 3711943013 1810
+K9 canary LeanPiSpec/ConfigLockKernel.lean 3745074811 621
+K9 mutant LeanPiSpec/ConfigLockKernel.lean 1604145277 697
+K9 verdict LeanPiSpec/ConfigLockKernel.lean 2666033861 190
+'
 
 # Spans of this repository that a model follows by hand: "file first last checksum size", where
 # the last two fields are the output of: sed -n 'FIRST,LASTp' FILE | cksum
@@ -596,6 +624,66 @@ $ct_hits
 HITS
 }
 
+# Stage D's tagged checks match STAGE_D_PINS one for one. `scripts/CheckStageD.lean` parses each
+# file with Lean's parser and writes, per registered tag, the source from the end of the previous
+# registered tag's command through the end of the tagged command; the checksum is taken of that.
+check_stage_d_pins() {
+  sd_tags=
+  for sd_row in $STAGE_D_ROWS; do
+    sd_hits=$(ledger_tag "$sd_row" '[a-z-]+')
+    while IFS= read -r sd_hit; do
+      if [ -z "$sd_hit" ]; then
+        continue
+      fi
+      sd_file=${sd_hit%%:*}
+      sd_rest=${sd_hit#*:}
+      sd_line=${sd_rest%%:*}
+      sd_part=${sd_hit##* }
+      sd_tags="$sd_tags
+$sd_file $sd_line $sd_row $sd_part"
+    done <<HITS
+$sd_hits
+HITS
+  done
+  sd_tags=$(printf '%s\n' "$sd_tags" | grep -v '^$' | LC_ALL=C sort -k1,1 -k2,2n)
+  sd_dir=$(mktemp -d)
+  if ! FV_STAGE_D_TAGS="$sd_tags" FV_STAGE_D_OUT="$sd_dir" lake lean scripts/CheckStageD.lean; then
+    fail 'stage-D pin check failed (see the output above)'
+  fi
+  sd_found=
+  sd_index=0
+  while IFS=' ' read -r sd_file sd_line sd_row sd_part; do
+    if [ -z "$sd_file" ]; then
+      continue
+    fi
+    sd_index=$((sd_index + 1))
+    if [ ! -f "$sd_dir/$sd_index" ]; then
+      continue
+    fi
+    sd_entry="$sd_row $sd_part $sd_file $(cksum < "$sd_dir/$sd_index")"
+    if ! printf '%s\n' "$STAGE_D_PINS" | grep -qxF -e "$sd_entry"; then
+      fail "$sd_file:$sd_line: '$sd_row $sd_part' changed or is not pinned (now: $sd_entry); re-read it, then update STAGE_D_PINS"
+    fi
+    sd_found="$sd_found
+$sd_entry"
+  done <<TAGS
+$sd_tags
+TAGS
+  if [ -n "$sd_dir" ] && [ -d "$sd_dir" ]; then
+    rm -r "$sd_dir"
+  fi
+  while IFS= read -r sd_pin; do
+    if [ -z "$sd_pin" ]; then
+      continue
+    fi
+    if ! printf '%s\n' "$sd_found" | grep -qxF -e "$sd_pin"; then
+      fail "STAGE_D_PINS has '$sd_pin', which no tagged check matches"
+    fi
+  done <<PINS
+$STAGE_D_PINS
+PINS
+}
+
 # 12. Each ledger row has every part its verdict needs, each a build-time check:
 #     theorem: a pinned #print axioms;
 #     checker: a pinned checker run, and evidence that states the instance, the state
@@ -646,7 +734,8 @@ check_ledger() {
     lg_trusted=$(printf '%s' "$lg_row" | cut -d'|' -f10 | tr -d ' ')
     if in_list "$lg_id" $STAGE_A_ROWS; then lg_expected=A
     elif in_list "$lg_id" $STAGE_B_ROWS; then lg_expected=B
-    else lg_expected=C
+    elif in_list "$lg_id" $STAGE_C_ROWS; then lg_expected=C
+    else lg_expected=D
     fi
     if [ "$lg_stage" != "$lg_expected" ]; then
       fail "$LEDGER row $lg_id has stage '$lg_stage'; expected $lg_expected"
@@ -715,6 +804,7 @@ ROWS
   if ! FV_MUTANT_TAGS="$lg_mutant_tags" lake lean scripts/CheckMutants.lean; then
     fail "mutant guard check failed"
   fi
+  check_stage_d_pins
   end_check
 }
 

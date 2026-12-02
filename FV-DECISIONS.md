@@ -454,3 +454,153 @@ package root, and the quoted lines are from those files.
   `this._state.messages.push(event.message);`).
 - **Flip.** Restore the unappended input to its queue on failure and extend conservation
   through the append.
+
+## D30. The stall budget for any number of processes
+
+- **Question.** Phase 2 lets one process per run be late, for at most `MaxPause` ticks in total.
+  What bounds stalls when the number of processes is not fixed?
+- **Default.** A budget per hold. A hold runs from a successful `mkdir` through the end of its
+  release, including after its lock was replaced. Each hold may be late by at most `MaxPause`
+  ticks in total. In the settings and trust model each tick charges every holder one tick, and
+  the clock stops once a holder has used its budget. A second budget covers the window between a
+  stat that finds a lock and the clock read that judges it (Pi: `fs.stat` then `isLockStale`,
+  `chunk-4KSTFUIK.js:3`; LeanPi: `lockTime` then `nowMs`, `Settings.lean:62-66`): each tick charges
+  every process in such a window one tick, at most `MaxGap` per window, and the age it saw grows
+  by one. A stat that finds no lock reads no clock (Pi retries `mkdir` on `ENOENT`; LeanPi reports
+  `.statResult false 0`, `Settings.lean:67`) and opens no window. A process neither in a hold nor
+  in a window may be late without limit. The clock moves only while every charged process has
+  budget left. K9 assumes `MaxPause + MaxGap ≤ 10`: the age a clock read judges is at most the
+  holder's late ticks plus the window's.
+- **Evidence.** "One staller per run" (`LeanPiSpec/ConfigLock.lean:210-220`,
+  `LeanPiSpec/AuthLock.lean:189-192`) says nothing about a run with more processes. In the
+  settings and trust model each tick charges every holder, so a held lock's age never exceeds
+  its holder's late ticks (`ConfigLockAll`, clause `age_late`).
+  The bound is sharp in the new model: `ConfigLockKernel` replays ten ticks at `MaxPause = 10`,
+  rejects the eleventh, and at 11 replays a takeover that breaks ownership and data. Row K7
+  keeps phase 2's 10/11 pins under phase 2's scheduler.
+- **Evidence for the window.** Without its budget the settings lock fails with no hold late: Pi
+  stats LeanPi's lock, LeanPi releases, 11 ticks pass, LeanPi takes a new lock, and Pi judges the
+  age it saw plus the 11 ticks stale and removes the new lock without a second stat; LeanPi then
+  commits without its lock (`ConfigLockKernel`, replay `gapTakeover`, `MaxPause = 0`,
+  `MaxGap = 11`). At `MaxGap = 10` the eleventh tick in the window is not enabled.
+- **Flip.** Make `late` one shared counter that every late process charges; or drop the window
+  budget and assume each clock read in the tick of its stat (`MaxGap = 0`).
+
+## D31. One theorem for every reachable state of a Veil model
+
+- **Question.** `#check_invariants` proves one verification condition per action and clause.
+  How do they become one theorem about every reachable state?
+- **Default.** `#updr certify` with every clause declared, then `#gen_theorems`, which gives
+  `ic3_safe` through `RelationalTransitionSystem.invariant_of_inductive`, where `#updr` can pose
+  its queries. Otherwise compose the conditions that `#gen_theorems` adds: `vc_step` turns each
+  one into a step of the action's transition, and `invariant_of_inductive` gives the theorem
+  (`ConfigLockAll.reachable_invariants`). Its `#print axioms` is pinned.
+- **Evidence.** On a three-action spike model, `#updr certify` gave `ic3_safe` with
+  `[propext, Classical.choice, Quot.sound]`. On `ConfigLockAll` it stops at once: "cannot
+  translate fun a₁ => decide (f✝¹⁷ a₁), SMT-LIB does not support lambdas": an assignment of one
+  relation from another becomes a lambda.
+- **Flip.** Remove the relation-to-relation assignments so that `#updr certify` can pose its
+  queries, and use `ic3_safe`.
+
+## D32. Goals proved by hand in the settings and trust model
+
+- **Question.** What if Veil cannot rebuild cvc5's answer for a verification condition as a
+  proof?
+- **Default.** Prove it with `prove_veil_invariant_goal`. Two of the 374 conditions of
+  `ConfigLockAll` are proved this way: `Tick` keeps `late_bound` and `age_late`. The clauses at
+  the initial state are proved from the state the initializer writes.
+- **Evidence.** For the two `Tick` goals, rebuilding fails with "Tactic `assumption` failed" on
+  the pointwise update `late P := if holding P then late P + 1 else late P`. Instantiating the
+  initializer's condition theorems exceeds 4,000,000 heartbeats in `whnf`; its weakest
+  precondition assigns all 20 fields. `#check_invariants` takes about 30 s with two goals proved
+  by hand; the default switches to a plain Lean proof only past 15 minutes or 20 such goals.
+- **Flip.** Delete a hand proof once Veil rebuilds the goal.
+
+## D33. The kernel's private helpers in proofs
+
+- **Question.** `lockStep` calls the private `retry` and `resume`. How do proofs in other files
+  reason about them?
+- **Default.** `LockTheorems.lockStep_view` proves `lockStep` equal to `stepView`, the same step
+  written over the client's three fields. It reaches the helpers with `conv => whnf` and folds
+  the resulting `if` back with `rec_decide`. The K8 theorems and the refinement proofs reason
+  through `stepView` only.
+- **Evidence.** `open private … from` comes from Batteries, which `LeanPi/` does not import;
+  `Main` imports `LeanPi.Verified`, which imports `LockTheorems`, so the import would reach the
+  executable. `lockStep_view` takes about 3 s.
+- **Flip.** Make `retry` and `resume` public and add them to the `LockClient` minters in
+  `LeanPi.lean`.
+
+## D34. What the settings and trust model abstracts
+
+- **Question.** Which parts of LeanPi's lock client and of Pi's retries does `ConfigLockAll`
+  keep?
+- **Default.** No client state and no attempt counts: a LeanPi or Pi process may give up at any
+  retry (the `quit` argument of `Mkdir`, `Stat1`, `Stat2` and `RmStale`). `ConfigLockKernel`
+  keeps them: each LeanPi process steps its own `LockClient`, and each Pi process counts its
+  attempts. `refines` maps every step of that system to one step of the model, so `safe`
+  holds for any attempt limit, and `safe_production` states it for production's ten. D25's
+  two-attempt instance size applies only to `ConfigLock`.
+- **Evidence.** `ConfigLockKernel.refines` and `ConfigLockKernel.kstep_production`
+  (`kstep pr = lockStep .real .config` when `pr.attempts = 10`).
+- **Flip.** Give the model attempt counters.
+
+## D35. How many processes the kernel-bound system has
+
+- **Question.** The model `ConfigLockAll` holds for every type of processes. What does "any
+  number of processes" mean for `ConfigLockKernel`?
+- **Default.** Any finite number. `Params.procs` lists every process (the hypothesis `hall` of
+  `safe`), because the clock's check and the data check quantify over processes and `step`
+  must run for the replays.
+- **Flip.** Make the system's step a relation that quantifies over all processes.
+
+## D36. Where TLC runs
+
+- **Question.** Can TLC run in the sandbox, without a JDK in the image?
+- **Default.** Yes, from a scratch directory outside the repository: Debian's OpenJDK 21 runtime
+  package (`openjdk-21-jre-headless_21.0.13.1+2-1~deb13u1_arm64.deb`, SHA-256
+  `b79d25b759d3b15f588089439f7dd29b4e3cbd244aba567c35aed645218a7d83`) unpacked with
+  `dpkg-deb -x`, and `tla2tools.jar` from the TLA+ VS Code extension 2026.11.280056
+  (TLC 2026.11.28.004411, SHA-256
+  `df7cef5d37bcca879817424c001696e07fd094d68a72690449af3045fd972469`). `scripts/fv-check.sh`
+  needs no Java.
+- **Evidence.** `java` is not on the sandbox's `PATH`. The unpacked runtime runs TLC on a
+  four-state check ("Model checking completed. No error has been found.").
+- **Flip.** Install a JDK in the image and point the TLC script at it.
+
+## D37. Options that weaken a specification's checks
+
+- **Question.** Besides `veil.smt.trust true`, which options can make a check pass without a
+  proof?
+- **Default.** `scripts/CheckSmtTrust.lean` also rejects `veil.synthesizer.trust` set to
+  anything but `false` (the invariant search taking solver answers on faith) and
+  `veil.violationIsError` set to anything but `true` (a failed verification condition reported
+  as information, which does not fail the build).
+- **Evidence.** A scratch spec with `set_option veil.synthesizer.trust true` and one with
+  `set_option veil.violationIsError false in` are each rejected; one setting both to their
+  defaults passes. `Veil/Frontend/DSL/Module/Elaborators/Verification.lean:246-252` logs failed
+  conditions as an error only while `veil.violationIsError` is `true`.
+- **Flip.** Delete the `weakening` check.
+
+## D42. What fv-check checks of stage D's replays
+
+- **Question.** `fv-check.sh` builds only `LeanPi`, and `tests/run.sh` runs it on macOS. How does
+  it catch a stage-D replay that was weakened, when the replays run only in
+  `lake build LeanPiSpec`?
+- **Default.** `STAGE_D_PINS` pins each registered stage-D tag by checksum of source that
+  `scripts/CheckStageD.lean` delimits with Lean's own parser, as `scripts/CheckMutants.lean`
+  reads mutant guards: from the end of the previous registered stage-D command in the file (the
+  definitions a replay uses, such as its schedule) through the end of the tagged command, which
+  must be a `#guard`, `#guard_msgs` or `#model_check` command standing on its own. A
+  continuation such as `|| true`, after a blank line or a comment, is part of the parsed command;
+  an enclosing command such as `#guard_msgs (drop all) in` before the tag fails the check; a
+  `-- ledger:` comment that is not a registered tag is not a boundary. The script parses without
+  elaborating, like `scripts/CheckSmtTrust.lean`, which already loads Veil. fv-check does not
+  build `LeanPiSpec`: that would run `ConfigLockAll`'s 374 solver checks and build the stage-D
+  modules in every `tests/run.sh` run. The system the replays run (`step`) and the theorems are
+  checked by `lake build LeanPiSpec`, which the completion check runs.
+- **Evidence.** Each of these edits fails fv-check: removing `.clock1 2` from `gapTakeover`;
+  continuing the K9 mutant's `#guard` after a blank line with `|| true`; the same after a
+  `-- ledger: separator` comment below the K8 mutant; `#guard_msgs (drop all) in` before the K9
+  verdict's tag. A script outside the repository applies each edit to a scratch clone and
+  expects the failure.
+- **Flip.** Add `lake build LeanPiSpec.ConfigLockKernel` to `check_build`.
