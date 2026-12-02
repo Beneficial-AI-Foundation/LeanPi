@@ -40,11 +40,11 @@ The ledger's finite `#model_check` and `#temporal_check` runs in `LeanPiSpec/` a
    K9 and K10 also rest on `#check_invariants` with `set_option veil.smt.trust false`, which replays each `cvc5` answer as a kernel-checked Lean proof.
    Nine `Tick` verification conditions are proved by hand (two in `ConfigLockAll`, seven in `AuthLockAll`, D32, D38).
    `scripts/CheckSmtTrust.lean` enforces `veil.smt.trust false` and rejects weakening `veil.synthesizer.trust` or `veil.violationIsError` (D15, D37).
-   The Pi and filesystem steps of K9-K11 are modelled by hand, like finite checker results.
+   As in the finite checks, the Pi and filesystem steps of K9-K11 are modelled by hand.
 2. *Model checkers.* Veil's interpreted explicit-state safety checker (with 63-bit state fingerprints; assuming uniform fingerprints, the collision probability is at most $`n(n-1)/2^{64}`, below $`6.0 \times 10^{-6}` on the 10.46M-state RPC run and below $`3 \times 10^{-6}` on the two largest auth threshold runs, D13) and Veil's temporal checker (whose verdicts Veil proves correct in Lean, backed by `Lasso` storing exact product states).
    Each checker result covers only its stated finite instance.
    TLC cross-checks the 31 settings and trust runs ({LeanPiDocs.sourceLink "tla/ConfigLock.tla"}[tla/ConfigLock.tla], {LeanPiDocs.sourceLink "scripts/tlc-check.sh"}[scripts/tlc-check.sh], D40).
-   It is an independent cross-check, not part of any formal claim.
+   No formal claim depends on it.
 3. *Binding and foreign code.* Production changes kernel state only through `lifecycleStep .real` and `lockStep .real`, enforced by `LeanPi.Audit.run` and `scripts/fv-check.sh`.
    The 33 pinned Lean `@[extern]` declaration signatures (backed by `c/shim.c`, `c/tui.c`, and `c/frontmatter.c`), `Std.Mutex`, and `Compat.Json.parse` stay trusted.
    The 35 reviewed source spans (`CITED_SPANS`, covering thread control flow and filesystem glue between kernel calls, one C span, and one interactive guard) are read by hand and checksum-pinned in `scripts/fv-check.sh`, so an edit fails the check until the model is re-read.
@@ -76,7 +76,7 @@ Several ledger rows and model checks fail on purpose and remain pinned in source
 - *K3 / K6 (`settings.json` absent at start, upstream Pi behavior).* Pi computes its first settings write before acquiring `settings.json.lock`, overwriting a concurrent LeanPi write at zero stall (`LeanPiSpec/ConfigLock.lean:488-501`).
 - *K1 and K11 (`auth.json` with Pi's refresher, upstream Pi behavior).* In Pi alone at zero stall, a starting Pi removes Pi's refresher lock at 11 s before Pi's 15 s update (`LeanPiSpec/AuthLock.lean:773-778`).
   In mixed Run 3 at zero stall, two counterexamples begin with Pi's refresher losing its lock: Pi's unchecked release removes LeanPi's lock in one (`lean_*`), and both refreshers spend the same token in the other (`no_refresh_reuse`; `LeanPiSpec/AuthLock.lean:824-837`).
-  In the multi-process system (K11, D39), LeanPi's ownership and freshness both fail at zero stall with two LeanPi refreshers or two Pi refreshers alongside a starting Pi (`LeanPiSpec/AuthLockKernel.lean:2745-2748`), because Pi's unchecked release removes LeanPi's lock and LeanPi then records or touches another process's new lock (`contBroken`).
+  In the multi-process system (K11, D39), LeanPi's ownership and freshness both fail at zero stall in two schedules, each with a starting Pi: two LeanPi refreshers and one Pi refresher, or one LeanPi refresher and two Pi refreshers (`LeanPiSpec/AuthLockKernel.lean:2745-2748`), because Pi's unchecked release removes LeanPi's lock and LeanPi then records or touches another process's new lock (`contBroken`).
 - *Stall-threshold and stat-window boundaries.* Config locks fail by stale takeover at 11 ticks (K7, `LeanPiSpec/ConfigLock.lean:620-688`; K9 hold and stat-window replays at 11 ticks, `LeanPiSpec/ConfigLockKernel.lean:1098-1124`). Finite `auth.json` checks fail lock and data invariants at 9 ticks and freshness at 10 ticks (`LeanPiSpecSlow/AuthLockThreshold.lean:674-703`), and the multi-process `auth.json` system replays ownership and freshness failure at 9 ticks late (`LeanPiSpec/AuthLockKernel.lean:2749-2751`) and ownership failure across an 11-tick stat window (`LeanPiSpec/AuthLockRefines.lean:952-953`).
 
 # Running the checks

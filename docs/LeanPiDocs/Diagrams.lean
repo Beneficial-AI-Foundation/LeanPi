@@ -374,7 +374,7 @@ private def lockProofArchDiagramSvg : String := r##"
     <!-- Middle center: LockTheorems (K8) -->
     <rect x="284" y="132" width="248" height="92" rx="10" fill="#f5f3ff" stroke="#6d28d9" stroke-width="1.8"/>
     <text x="408" y="156" text-anchor="middle" font-size="12.5" font-weight="700" fill="#4c1d95">LockTheorems (K8)</text>
-    <text x="408" y="176" text-anchor="middle" font-size="10.5" fill="#5b21b6">lockStep_view = stepView (D33)</text>
+    <text x="408" y="176" text-anchor="middle" font-size="10.5" fill="#5b21b6">lockStep matches stepView (D33)</text>
     <text x="408" y="194" text-anchor="middle" font-size="10.5" fill="#334155">6 gate theorems over every Lock.Run</text>
     <text x="408" y="210" text-anchor="middle" font-size="10" fill="#475569">Axioms pinned in LeanPi/Verified.lean</text>
 
@@ -412,7 +412,7 @@ private def lockProofArchDiagramSvg : String := r##"
     <path d="M 532 296 L 581 268" fill="none" stroke="#1d4ed8" stroke-width="1.6" marker-end="url(#la-arrow)"/>
     <path d="M 532 196 L 581 244" fill="none" stroke="#6d28d9" stroke-width="1.4" stroke-dasharray="4 3" marker-end="url(#la-arrow)"/>
   </svg>
-  <figcaption>How the lock kernel connects production shells, gate theorems (K8), finite Veil models with TLC cross-checking (K1-K7, <code>ConfigLockTen</code>), and unbounded multi-process refinement theorems (K9-K11). Both the shells and the formal systems step LeanPi's client through <code>LeanPi.Lock.lockStep</code>.</figcaption>
+  <figcaption>How the lock kernel connects production shells, gate theorems (K8), finite Veil models (K1-K7, <code>ConfigLockTen</code>) with TLC cross-checking the settings and trust runs, multi-process refinement theorems (K9, K10), and K11's failing replays with its conditional freshness theorem. Both the shells and the formal systems step LeanPi's client through <code>LeanPi.Lock.lockStep</code>.</figcaption>
 </figure>
 "##
 

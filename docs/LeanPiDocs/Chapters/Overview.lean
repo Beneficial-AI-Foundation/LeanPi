@@ -50,7 +50,7 @@ Yes, for the settings and trust lock model.
 {LeanPiDocs.sourceLink "tla/ConfigLock.tla"}[tla/ConfigLock.tla] restates `LeanPiSpec/ConfigLock.lean` by hand for TLC.
 {LeanPiDocs.sourceLink "scripts/tlc-check.sh"}[scripts/tlc-check.sh] parses every pinned `#model_check` run in `LeanPiSpec/ConfigLock.lean` and `LeanPiSpec/ConfigLockTen.lean` with {LeanPiDocs.sourceLink "scripts/ReadModelChecks.lean"}[scripts/ReadModelChecks.lean] (31 runs in total).
 It then runs TLC with the same constants and compares the verdicts.
-For the nine runs with no violation, the script also checks that TLC explores the exact same number of distinct states.
+For the nine runs with no violation, the script also checks that TLC explores the same number of distinct states.
 For failing runs, the property check goes one way, and failing state counts are not compared.
 Because Veil stops at its first violating state, a property that only TLC would violate in an unreached state is not detected.
 The cross-check requires Java and TLC (D36) and is not part of `scripts/fv-check.sh` (D40).

@@ -710,7 +710,7 @@ Minute 1. LeanPi is an AI-built, work-in-progress Lean 4.35.0 port of the Pi 1.5
       <text x="990" y="298" fill="#0f172a" font-size="15" font-weight="600" font-family="Helvetica Neue, Segoe UI, Arial, sans-serif" text-anchor="middle">Veil Shared-File Locks</text>
       <text x="990" y="324" fill="#166534" font-size="10.4" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">ConfigLock/Ten: 122..28k · TLC 31/31</text>
       <text x="990" y="346" fill="#166534" font-size="10.4" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">AuthLock &amp; Threshold (K1): 100k..7.18M</text>
-      <text x="990" y="368" fill="#075985" font-size="10.4" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">Any-N (K9-K11): ConfigLockAll, AuthLockAll</text>
+      <text x="990" y="368" fill="#075985" font-size="10.4" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">Any-N (K9-K10): ConfigLockAll, AuthLockAll</text>
       <line x1="844" y1="386" x2="1136" y2="386" stroke="#bbf7d0" stroke-width="1"/>
       <text x="990" y="408" fill="#14532d" font-size="11" font-weight="600" font-family="Helvetica Neue, Segoe UI, Arial, sans-serif" text-anchor="middle">SMT #check_invariants (trust false):</text>
       <text x="990" y="428" fill="#334155" font-size="10.4" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">refinement to lockStep vs JS Pi 1.5.2</text>
@@ -729,7 +729,7 @@ Minute 1. LeanPi is an AI-built, work-in-progress Lean 4.35.0 port of the Pi 1.5
 ```
 
 :::notes
-Minute 2. Verification attaches to three shapes inside the `IO` binary: pure functions (`Transcript.closePending`, `Session`, `PackageSource.parse`), private-constructor witnesses (`Permit`, `ProjectAccess`, `CheckedSplice`), and two pure step kernels (`lifecycleStep .real` and `lockStep .real`, with six lock-gate theorems in `LockTheorems.lean` for `K8`). Lean has indirect ways around `private mk`, so `LeanPi.Audit.run` inspects elaborated terms across `LeanPi.*` and `Main` at build time. `LeanPi/Verified.lean` pins `#print axioms`, and `scripts/fv-check.sh` checks all 32 ledger rows, their mutant guards, 35 checksum-pinned source spans, and 25 stage-D pins. Veil (`verse-lab/veil`) handles concurrency inside Lean: `#model_check interpreted` and `#temporal_check` check finite schedules, and `#check_invariants` with `veil.smt.trust false` proves multi-process lock invariants (`ConfigLockAll` and `AuthLockAll`, refined to `lockStep .real` in `K9`-`K11`). `tla/ConfigLock.tla` and `scripts/tlc-check.sh` cross-check the 31 settings and trust runs in TLC.
+Minute 2. Verification attaches to three shapes inside the `IO` binary: pure functions (`Transcript.closePending`, `Session`, `PackageSource.parse`), private-constructor witnesses (`Permit`, `ProjectAccess`, `CheckedSplice`), and two pure step kernels (`lifecycleStep .real` and `lockStep .real`, with six lock-gate theorems in `LockTheorems.lean` for `K8`). Lean has indirect ways around `private mk`, so `LeanPi.Audit.run` inspects elaborated terms across `LeanPi.*` and `Main` at build time. `LeanPi/Verified.lean` pins `#print axioms`, and `scripts/fv-check.sh` checks all 32 ledger rows, their mutant guards, 35 checksum-pinned source spans, and 25 stage-D pins. Veil (`verse-lab/veil`) handles concurrency inside Lean: `#model_check interpreted` and `#temporal_check` check finite schedules, and `#check_invariants` with `veil.smt.trust false` proves multi-process lock invariants (`ConfigLockAll` and `AuthLockAll`), which `K9` and `K10` carry to `lockStep .real` by refinement; `K11` proves conditional freshness directly in Lean. `tla/ConfigLock.tla` and `scripts/tlc-check.sh` cross-check the 31 settings and trust runs in TLC.
 :::
 
 # Worked example: `real_settled_once` and two RPC races Veil caught
@@ -879,7 +879,7 @@ Minute 3. `LeanPi/LifecycleTheorems.lean` proves unbounded-trace theorems on `li
       <text x="978" y="68" fill="#7f1d1d" font-size="14.5" font-weight="600" font-family="Helvetica Neue, Segoe UI, Arial, sans-serif" text-anchor="middle">Absent settings.json (0 Stall)</text>
       <text x="978" y="92" fill="#991b1b" font-size="10.5" font-family="Helvetica Neue, Segoe UI, Arial, sans-serif" text-anchor="middle">Pi computes first write before locking (D23)</text>
       <text x="978" y="112" fill="#334155" font-size="10.2" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">LeanPi locks &amp; writes; Pi then overwrites</text>
-      <text x="978" y="134" fill="#166534" font-size="10.2" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">Passing variant piLockFirst: 122 states (K9 too)</text>
+      <text x="978" y="134" fill="#166534" font-size="10.2" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">Variant piLockFirst passes: 122 states</text>
 
       <!-- Middle-Middle: AuthLock & K10 Without Pi's Refresher -->
       <rect x="344" y="180" width="400" height="144" rx="6" fill="#f0fdf4" stroke="#166534" stroke-width="1.4"/>
@@ -888,8 +888,8 @@ Minute 3. `LeanPi/LifecycleTheorems.lean` proves unbounded-trace theorems on `li
       <text x="544" y="226" fill="#0f172a" font-size="14" font-weight="600" font-family="Helvetica Neue, Segoe UI, Arial, sans-serif" text-anchor="middle">AuthLock, Threshold &amp; AuthLockAll/Refines</text>
       <text x="544" y="248" fill="#166534" font-size="10.2" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">K1 finite: 0t (100k) · &lt;=8t (5.49M) · 9t fail</text>
       <text x="544" y="268" fill="#075985" font-size="10.2" font-weight="600" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">K10 (any N, empty lock): MaxPause + MaxGap &lt;= 8</text>
-      <text x="544" y="288" fill="#166534" font-size="10.2" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">1,023 SMT VCs (trust false) -&gt; safe_production</text>
-      <text x="544" y="308" fill="#475569" font-size="9.8" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">9t hold &amp; 11t stat window fail · 7.95 s real-time window</text>
+      <text x="544" y="288" fill="#166534" font-size="10.2" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">1,023 VCs (7 by hand) -&gt; safe_production</text>
+      <text x="544" y="308" fill="#475569" font-size="9.8" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">9t hold &amp; 11t stat window replays fail</text>
 
       <!-- Middle-Right: AuthLock Run 3 & K11 Next to Pi's Refresher -->
       <rect x="796" y="180" width="364" height="144" rx="6" fill="#fef2f2" stroke="#b91c1c" stroke-width="1.4"/>
@@ -897,7 +897,7 @@ Minute 3. `LeanPi/LifecycleTheorems.lean` proves unbounded-trace theorems on `li
       <text x="902" y="201" fill="#991b1b" font-size="9" font-weight="600" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">PINNED FAILURE · K1 RUN 3 &amp; K11</text>
       <text x="978" y="226" fill="#7f1d1d" font-size="14.5" font-weight="600" font-family="Helvetica Neue, Segoe UI, Arial, sans-serif" text-anchor="middle">Next to Pi's Refresher (0 Stall)</text>
       <text x="978" y="248" fill="#166534" font-size="10.2" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">K1 Run 3 (1+1): freshness holds (774,782)</text>
-      <text x="978" y="268" fill="#991b1b" font-size="10.2" font-weight="600" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">K11 (2+ refreshers): own &amp; freshness fail (D39)</text>
+      <text x="978" y="268" fill="#991b1b" font-size="10.2" font-weight="600" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">K11 (3 refreshers + starting Pi): fails (D39)</text>
       <text x="978" y="288" fill="#991b1b" font-size="10" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">Pi unchecked rmdir removes LeanPi's lock</text>
       <text x="978" y="308" fill="#075985" font-size="10" font-weight="600" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">Theorem: fresh_of_conditions_production</text>
 
@@ -907,7 +907,7 @@ Minute 3. `LeanPi/LifecycleTheorems.lean` proves unbounded-trace theorems on `li
       <text x="168" y="365" fill="#475569" font-size="9" font-weight="600" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">TRUSTED SHELL &amp; SCOPE (D13, D25-D30, D38-D41)</text>
       <text x="592" y="390" fill="#0f172a" font-size="13.5" font-weight="600" font-family="Helvetica Neue, Segoe UI, Arial, sans-serif" text-anchor="middle">Hand-Modeled IO Shells &amp; Node.js Pi 1.5.2 (proper-lockfile 4.1.2)</text>
       <text x="592" y="412" fill="#334155" font-size="10.2" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">Per-hold MaxPause &amp; stat-window MaxGap (D30) · K10 data &amp; cold-adapter assumptions (D38)</text>
-      <text x="592" y="432" fill="#475569" font-size="10" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">Atomic Write (D28) · 63-bit hash &lt; 3e-6 (D13) · TLC 31/31 cross-check outside fv-check (D40)</text>
+      <text x="592" y="432" fill="#475569" font-size="10" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">Atomic Write (D28) · P(collision) &lt; 3e-6 per run (D13) · TLC 31/31 cross-check outside fv-check (D40)</text>
 
       <!-- Legend strip -->
       <line x1="24" y1="468" x2="1160" y2="468" stroke="#e2e8f0" stroke-width="1"/>
@@ -925,7 +925,7 @@ Minute 3. `LeanPi/LifecycleTheorems.lean` proves unbounded-trace theorems on `li
 ```
 
 :::notes
-Minute 4. Both programs guard `auth.json`, `settings.json`, and `trust.json` with `<file>.lock` directories (`LeanPi/Lock.lean`). One pure kernel, `lockStep .real`, drives both `Settings.withConfigLock` (`10 s` stale, ten attempts, no renew) and `Auth.withLock` (`30 s` stale, `2 s` renew during HTTP polls and before `rename`). Row `K8` proves six gate theorems over every run of `lockStep .real` (`LeanPi/LockTheorems.lean`). For `settings.json` and `trust.json`, finite runs (`ConfigLock`, `K2`, `K4`, `K5`, `K7`) pass at zero stall (`122` states) and through `10` ticks (`7,287` states; `28,047` at ten attempts in `ConfigLockTen`, `D41`), and TLC agrees across all 31 runs (`tla/ConfigLock.tla`, `D40`). Row `K9` (`ConfigLockAll` and `ConfigLockKernel`) proves those properties for any finite number of writers and any attempt limit under `MaxPause + MaxGap <= 10` (per hold and per stat window, `D30`), while absent `settings.json` still fails at zero stall (`K3`, `K6`, `D23`). For `auth.json`, `K1` finite runs pass without Pi's refresher through `8` ticks (`5,487,352` states), and `K10` (`AuthLockAll` and `AuthLockRefines`) proves safety for any finite number of processes without Pi's refresher under `MaxPause + MaxGap <= 8` (`D38`). Next to Pi's refresher (`K1` Run 3 and `K11`, `D39`), Pi's unchecked release removes LeanPi's lock after a starting Pi steals Pi's refresher lock at `11 s`; with two or more refreshers (`K11`), LeanPi's ownership and freshness both fail at zero stall, while `fresh_of_conditions_production` states the three conditions under which freshness holds.
+Minute 4. Both programs guard `auth.json`, `settings.json`, and `trust.json` with `<file>.lock` directories (`LeanPi/Lock.lean`). One pure kernel, `lockStep .real`, drives both `Settings.withConfigLock` (`10 s` stale, ten attempts, no renew) and `Auth.withLock` (`30 s` stale, `2 s` renew during HTTP polls and before `rename`). Row `K8` proves six gate theorems over every run of `lockStep .real` (`LeanPi/LockTheorems.lean`). For `settings.json` and `trust.json`, finite runs (`ConfigLock`, `K2`, `K4`, `K5`, `K7`) pass at zero stall (`122` states) and through `10` ticks (`7,287` states; `28,047` at ten attempts in `ConfigLockTen`, `D41`), and TLC agrees across all 31 runs (`tla/ConfigLock.tla`, `D40`). Row `K9` (`ConfigLockAll` and `ConfigLockKernel`) proves those properties for any finite number of writers and any attempt limit under `MaxPause + MaxGap <= 10` (per hold and per stat window, `D30`), while absent `settings.json` still fails at zero stall (`K3`, `K6`, `D23`). For `auth.json`, `K1` finite runs pass without Pi's refresher through `8` ticks (`5,487,352` states), and `K10` (`AuthLockAll` and `AuthLockRefines`) proves safety for any finite number of processes without Pi's refresher under `MaxPause + MaxGap <= 8` (`D38`). Next to Pi's refresher (`K1` Run 3 and `K11`, `D39`), Pi's unchecked release removes LeanPi's lock after a starting Pi steals Pi's refresher lock at `11 s`; with three refreshers and a starting Pi (`K11`), LeanPi's ownership and freshness both fail at zero stall, while `fresh_of_conditions_production` states the three conditions under which freshness holds.
 :::
 
 # Coverage map and four commands to check every proof and model
@@ -982,7 +982,7 @@ Minute 4. Both programs guard `auth.json`, `settings.json`, and `trust.json` wit
       <rect x="432" y="214" width="320" height="80" rx="6" fill="#ffffff" stroke="#94a3b8" stroke-width="1" stroke-dasharray="4,3"/>
       <text x="592" y="238" fill="#0f172a" font-size="13.5" font-weight="600" font-family="Helvetica Neue, Segoe UI, Arial, sans-serif" text-anchor="middle">OS, Clock &amp; Fingerprint Bounds</text>
       <text x="592" y="260" fill="#334155" font-size="10.2" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">Atomic mkdir/rename · MaxPause + MaxGap (D30)</text>
-      <text x="592" y="278" fill="#475569" font-size="10" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">K10 data (D38) · 63-bit hash &lt; 6e-6 · D14</text>
+      <text x="592" y="278" fill="#475569" font-size="10" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">K10 data (D38) · D14 · P(collision) &lt; 6e-6 (D13)</text>
 
       <!-- Column 3: Not Covered -->
       <rect x="800" y="20" width="360" height="292" rx="8" fill="#fffbeb" stroke="#d97706" stroke-width="1.2" stroke-dasharray="5,4"/>
