@@ -187,8 +187,8 @@ In interactive mode, candidate race R6 asked whether a user slash command could 
 :::LeanPiDocs.rangePair "LeanPi.Interactive.refusedWhileRunning" (path := "LeanPi/Interactive.lean") (startLine := 295) (endLine := 301) (hash := "e5f64bb169b34b2c")
 `busyCommands` lists all twelve slash commands that are refused while an interactive request or compaction is running, and `refusedWhileRunning` checks `running && gate.contains cmd`.
 :::
-:::LeanPiDocs.rangePair "R6 sessionCommands #guard" (path := "LeanPi/Verified.lean") (startLine := 181) (endLine := 186) (hash := "12205878572df45a")
-`LeanPi/Verified.lean:181-186` checks with `#guard` that all ten session-mutating commands (`/new`, `/resume`, `/tree`, `/model`, `/name`, `/fork`, `/thinking`, `/compact`, `/reload`, `/trust`) are refused when `running = true` and allowed when `running = false`.
+:::LeanPiDocs.rangePair "R6 sessionCommands #guard" (path := "LeanPi/Verified.lean") (startLine := 182) (endLine := 187) (hash := "12205878572df45a")
+`LeanPi/Verified.lean:182-187` checks with `#guard` that all ten session-mutating commands (`/new`, `/resume`, `/tree`, `/model`, `/name`, `/fork`, `/thinking`, `/compact`, `/reload`, `/trust`) are refused when `running = true` and allowed when `running = false`.
 :::
 ::::
 
