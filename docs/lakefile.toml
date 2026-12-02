@@ -1,10 +1,19 @@
 name = "LeanPiDocs"
-defaultTargets = ["LeanPiDocs", "LeanPiSlides", "leanpi-docs", "leanpi-slides"]
+precompileModules = false
+defaultTargets = ["LeanPiDocs", "LeanPiSlides"]
+
+[leanOptions]
+experimental.module = true
 
 [[require]]
 name = "verso"
 git = "https://github.com/leanprover/verso"
 rev = "v4.35.0"
+
+[[require]]
+name = "VersoBlueprint"
+git = "https://github.com/leanprover/verso-blueprint"
+rev = "4943d3335ffa9221a39949e60836a8ad5dc2a456"
 
 [[require]]
 name = "verso-slides"

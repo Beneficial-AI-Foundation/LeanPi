@@ -1,3 +1,11 @@
+> [!WARNING]
+> **Use with caution: AI was heavily involved in the project.**
+> LeanPi is a work in progress.
+> AI agents wrote most of the code, proofs, models, and documentation under human direction.
+> Other AI models did most of the review, and no independent reviewer has audited the project.
+> The formal checks cover only the narrow properties listed in [FV-LEDGER.md](FV-LEDGER.md) and [the manual source](docs/), under stated assumptions.
+> Do not rely on LeanPi for anything important.
+
 # LeanPi
 
 LeanPi is a Lean 4 port of the [Pi coding agent](https://www.npmjs.com/package/@earendil-works/pi-coding-agent) (version 1.5.2). It is a terminal coding agent like Pi, Claude Code or Codex. It reads and writes Pi's files, so it shares your Pi login, settings, sessions, skills, prompts and themes. [DESIGN.md](DESIGN.md) lists what is not at parity with Pi yet.

@@ -1,27 +1,46 @@
+import Verso
 import VersoManual
-import LeanPiDocs.Evidence
-import LeanPiDocs.Claims
-import LeanPiDocs.Areas
-import LeanPiDocs.Races
-import LeanPiDocs.NotCovered
-import LeanPiDocs.CheckYourself
+import VersoBlueprint
+import VersoBlueprint.Commands.Graph
+import VersoBlueprint.Commands.Summary
+import LeanPiDocs.Chapters.Overview
+import LeanPiDocs.Chapters.Binding
+import LeanPiDocs.Chapters.LocalGates
+import LeanPiDocs.Chapters.TranscriptSession
+import LeanPiDocs.Chapters.RunLifecycle
+import LeanPiDocs.Chapters.VeilRpc
+import LeanPiDocs.Chapters.FileLocks
+import LeanPiDocs.Chapters.Boundaries
 
-open Verso.Genre Manual
+open Verso.Genre
+open Verso.Genre.Manual
+open Informal
 
-#doc (Manual) "Formal Verification of LeanPi" =>
+#doc (Manual) "LeanPi verification" =>
 
-This manual explains what was formally checked about LeanPi (a Lean 4.35.0 port of the Pi 1.5.2 coding agent) at commit `6c405e4`.
-It is written for software engineers who do not use Lean or Veil.
-It defines each kind of verification evidence once, lists every verified property and candidate race with its exact repository location and limits, states plainly which rows fail on the production kernel or in the finite models, and records what remains outside verification.
+LeanPi is an AI-built work in progress: a Lean 4.35.0 port of the Pi 1.5.2 coding agent.
+This manual explains what LeanPi does, why it is written in Lean and checked with Veil, what each verified boundary proves or checks on `main`, and what stays assumed or unverified.
 
-{include 1 LeanPiDocs.Evidence}
+Every definition and theorem box in this book pairs a plain-English statement on the left with live, syntax-highlighted Lean code on the right.
+Hover highlighted tokens in a code box to inspect available type, signature, or docstring information.
+Where a property depends on hypotheses, runtime assumptions, or a known failure on production, the text states them directly.
 
-{include 1 LeanPiDocs.Claims}
+{include 0 LeanPiDocs.Chapters.Overview}
 
-{include 1 LeanPiDocs.Areas}
+{include 0 LeanPiDocs.Chapters.Binding}
 
-{include 1 LeanPiDocs.Races}
+{include 0 LeanPiDocs.Chapters.LocalGates}
 
-{include 1 LeanPiDocs.NotCovered}
+{include 0 LeanPiDocs.Chapters.TranscriptSession}
 
-{include 1 LeanPiDocs.CheckYourself}
+{include 0 LeanPiDocs.Chapters.RunLifecycle}
+
+{include 0 LeanPiDocs.Chapters.VeilRpc}
+
+{include 0 LeanPiDocs.Chapters.FileLocks}
+
+{include 0 LeanPiDocs.Chapters.Boundaries}
+
+{blueprint_graph (direction := LR)}
+
+{blueprint_summary}
