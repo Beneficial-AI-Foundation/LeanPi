@@ -688,6 +688,59 @@ package root, and the quoted lines are from those files.
   needs its own design and proof.
 - **Flip.** Adopt a fix in LeanPi, then prove K11's freshness without the three conditions.
 
+## D40. How TLC checks the settings and trust runs
+
+- **Question.** How is the TLA+ model `tla/ConfigLock.tla` compared with Veil's settings and
+  trust runs, and what does agreement show?
+- **Default.** One record variable `s` whose fields are the fields of `ConfigLock`'s state, and
+  one TLA+ action per Veil action, in the same order and with the same sequential updates.
+  LeanPi's client is `stepView` with `LockConfig.config` (D33), written for the events the model
+  sends. `scripts/tlc-check.sh` reads every `#model_check` run of `LeanPiSpec/ConfigLock.lean`
+  and `LeanPiSpec/ConfigLockTen.lean` with its pinned message, runs TLC with the same
+  constants, and requires: for a run with no violation, no error and the same number of distinct
+  states; for a failing run, a first reported violation of one of the properties Veil names, and
+  a violation of each of them when TLC checks it alone. Veil stops at its first violating state,
+  so a failing run's state count is not compared, and the property check goes one way: a property
+  that only TLC would violate, in a state Veil does not reach, is not detected. Deadlocks follow Veil's policy (`termination [quiet]`): TLC's
+  own deadlock check is off, and the invariant `quiet_at_deadlock` requires a state with no
+  successor to be quiet. No symmetry or view reduction is used. The script reads exactly one run
+  per `#model_check` and fails on any command or pinned message it cannot pair. It reads the runs
+  with Lean's parser (`scripts/ReadModelChecks.lean`, no elaboration): comments and string
+  literals are not live commands, so a run inside one fails the count, and each pinned message
+  must belong to a `#guard_msgs ... in` that wraps the `#model_check` directly. It pins
+  `LeanPi/Lock.lean`, both Veil files, `LeanPiSpec/LockModel.lean` (which gives the Veil runs
+  `configStep`) and the TLA+ file by checksum. `lake build LeanPiSpec` checks each pinned message
+  against Veil (`#guard_msgs`); the script checks the same messages against TLC. It is not part of
+  `scripts/fv-check.sh`: it needs Java and TLC (D36).
+- **Evidence.** All 31 runs agree: 122 states at zero stall, 7287 at 10 ticks with two attempts,
+  28047 at 10 ticks with ten attempts, and in every failing run a TLC violation of each property
+  Veil names.
+  A second checker, with its own state representation and hashing, finding the same counts is
+  evidence that the Veil runs explore what they report, within D13's collision bounds. It is not
+  a proof that the two models are the same.
+- **Flip.** Generate the TLA+ model from the Veil model, or drop the cross-check.
+
+## D41. Where the ten-attempt run lives
+
+- **Question.** The settings and trust runs give each client two attempts (D25). Where does a
+  run at production's ten attempts go, with `LeanPiSpec/ConfigLock.lean` unchanged?
+- **Default.** In `LeanPiSpec/ConfigLockTen.lean`, a verbatim copy of `ConfigLock`'s model under
+  the module name `ConfigLockTen`, with one run: settings present, a 10-tick stall,
+  `attempts := 10`. That counts LeanPi's `mkdir` calls and Pi's outer `lockSync` attempts
+  (`acquireLockSyncWithRetry`, `dist/core/settings-manager.js:126-149`;
+  `acquireTrustLockSync`, `dist/core/trust-manager.js:112-140`), as production's two limits do.
+  One Pi attempt may call `mkdir` a second time, after a stat that finds no lock or after a stale
+  removal (`Mkdir0`).
+  A `#guard` compares the text from the `veil module` line to `#gen_spec` in both files, and the
+  file imports `ConfigLock` so that Lake rebuilds it, and runs the guard, when `ConfigLock.lean`
+  changes. This follows `LeanPiSpecSlow/AuthLockThreshold.lean`.
+- **Evidence.** `#model_check` runs only inside its module's block ("You cannot #model_check
+  outside of a Veil module!"). A file that imports `ConfigLock` and opens
+  `veil module ConfigLock` again gets an empty module ("The specification of module ConfigLock
+  has not been finalized"). Running a module's checks from another file takes `#gen_executable`
+  and `#mc_config`, which build a compiled checker.
+- **Flip.** Move the run into `ConfigLock.lean` and delete the copy.
+
 ## D42. What fv-check checks of stage D's replays
 
 - **Question.** `fv-check.sh` builds only `LeanPi`, and `tests/run.sh` runs it on macOS. How does
