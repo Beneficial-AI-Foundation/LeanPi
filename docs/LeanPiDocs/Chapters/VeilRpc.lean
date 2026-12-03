@@ -26,12 +26,14 @@ On `main`, `LeanPiSpec/` and `LeanPiSpecSlow/` use three Veil features:
 1. *Finite explicit-state safety search (`#model_check interpreted`).*
    Veil explores all reachable states within fixed instance bounds, checks `safety` and `invariant` predicates, checks `termination` deadlock rules, and reports violations on reachability canaries and mutant variants.
    LeanPi runs `#model_check` in `interpreted` mode so ordinary non-`module` LeanPi kernels (`LeanPi.Lifecycle`, `LeanPi.Lock`) can be imported without bringing Veil into the `leanpi` binary, and because a compiled checker would link the package's C shims (`curl`, `libyaml`, D1).
-   `LeanPiSpec/Lifecycle.lean` and `LeanPiSpec/ConfigLock.lean` also set `set_option veil.deferVCGeneration true` because they do not run SMT verification conditions.
+   `LeanPiSpec/Lifecycle.lean`, `LeanPiSpec/ConfigLock.lean`, and `LeanPiSpec/ConfigLockTen.lean` also set `set_option veil.deferVCGeneration true` because they do not run SMT verification conditions.
 2. *Finite temporal liveness checking (`#temporal_check`).*
    Veil checks linear temporal logic properties with weak fairness (`𝒲ℱ`) over the finite product graph of system states and Büchi automaton states, used for eventual RPC prompt settlement (L9).
 3. *SMT-backed inductive invariants (`#check_invariants`).*
-   With `set_option veil.smt.trust false` (enforced by `scripts/CheckSmtTrust.lean`, D15), Veil sends per-action verification conditions to `cvc5` and replays each solver answer as a Lean kernel proof.
-   On `main`, `LeanPiSpec/Smoke.lean` exercises `#check_invariants` as a setup check.
+   With `set_option veil.smt.trust false` (enforced by `scripts/CheckSmtTrust.lean`, which also rejects weakening `veil.synthesizer.trust` or `veil.violationIsError`, D15, D37), Veil sends per-action verification conditions to `cvc5` and replays each solver answer as a Lean kernel proof.
+   On `main`, `LeanPiSpec/Smoke.lean` exercises `#check_invariants` as a setup check, `LeanPiSpec/ConfigLockAll.lean` proves 374 conditions for `settings.json` and `trust.json` locks (K9), and `LeanPiSpec/AuthLockAll.lean` proves 1,023 action conditions for `auth.json` locks (K10).
+
+Outside Veil, {LeanPiDocs.sourceLink "tla/ConfigLock.tla"}[tla/ConfigLock.tla] and {LeanPiDocs.sourceLink "scripts/tlc-check.sh"}[scripts/tlc-check.sh] independently cross-check the 31 finite settings and trust runs in TLC (Chapter 7, D40).
 
 ## Reading a Veil module: the `Smoke` setup check
 

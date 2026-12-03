@@ -153,19 +153,19 @@ private def bindingDiagramSvg : String := r##"
     <!-- Lean Theorems box -->
     <rect x="638" y="24" width="238" height="86" rx="10" fill="#f5f3ff" stroke="#6d28d9" stroke-width="1.8"/>
     <text x="757" y="48" text-anchor="middle" font-size="13" font-weight="700" fill="#4c1d95">Lean theorems</text>
-    <text x="757" y="68" text-anchor="middle" font-size="11" fill="#5b21b6">LifecycleTheorems, Session, ...</text>
+    <text x="757" y="68" text-anchor="middle" font-size="11" fill="#5b21b6">LifecycleTheorems, LockTheorems, ...</text>
     <text x="757" y="86" text-anchor="middle" font-size="10.5" fill="#475569">Proved over arbitrary inputs &amp; traces</text>
 
     <!-- Veil Models box -->
     <rect x="638" y="128" width="238" height="86" rx="10" fill="#f0fdf4" stroke="#15803d" stroke-width="1.8"/>
-    <text x="757" y="152" text-anchor="middle" font-size="13" font-weight="700" fill="#14532d">Veil models</text>
-    <text x="757" y="172" text-anchor="middle" font-size="11" fill="#166534">Lifecycle, ConfigLock, AuthLock</text>
-    <text x="757" y="190" text-anchor="middle" font-size="10.5" fill="#475569">Call *Step directly inside Lean</text>
+    <text x="757" y="152" text-anchor="middle" font-size="13" font-weight="700" fill="#14532d">Veil models &amp; refinements</text>
+    <text x="757" y="172" text-anchor="middle" font-size="11" fill="#166534">Lifecycle, ConfigLock*, AuthLock*</text>
+    <text x="757" y="190" text-anchor="middle" font-size="10.5" fill="#475569">Finite checks &amp; any-N proofs in Lean</text>
 
     <!-- Build-time guards bar -->
     <rect x="24" y="244" width="852" height="58" rx="8" fill="#fefce8" stroke="#a16207" stroke-width="1.6"/>
     <text x="450" y="267" text-anchor="middle" font-size="12.5" font-weight="700" fill="#854d0e">Build-time binding checks</text>
-    <text x="450" y="287" text-anchor="middle" font-size="11" fill="#713f12">LeanPi.Audit.run (constructor &amp; extern audit) · LeanPi.Verified (#print axioms &amp; forgery checks) · scripts/fv-check.sh (35 CITED_SPANS cksums)</text>
+    <text x="450" y="287" text-anchor="middle" font-size="11" fill="#713f12">LeanPi.Audit.run (constructor &amp; extern audit) · LeanPi.Verified (#print axioms &amp; forgery checks) · scripts/fv-check.sh (35 CITED_SPANS, 25 STAGE_D_PINS)</text>
 
     <!-- Arrows -->
     <path d="M 272 104 L 343 104" fill="none" stroke="#334155" stroke-width="1.8" marker-end="url(#bd-arrow)"/>
@@ -348,7 +348,7 @@ def r8SequenceDiagram : DirectiveExpanderOf Unit
 
 private def lockProofArchDiagramSvg : String := r##"
 <figure class="lp_diagram">
-  <svg viewBox="0 0 920 278" role="img" aria-label="Lock verification architecture combining Lock.lockStep, IO shells, and finite Veil models ConfigLock, AuthLock, and AuthLockThreshold" xmlns="http://www.w3.org/2000/svg">
+  <svg viewBox="0 0 920 356" role="img" aria-label="Lock verification architecture combining Lock.lockStep, IO shells, K8 gate theorems, finite Veil models with TLC cross-check, and any-process refinement theorems K9 through K11" xmlns="http://www.w3.org/2000/svg">
     <defs>
       <marker id="la-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
         <path d="M 0 1 L 10 5 L 0 9 z" fill="#334155"/>
@@ -356,54 +356,123 @@ private def lockProofArchDiagramSvg : String := r##"
     </defs>
 
     <!-- Pure Kernel (left) -->
-    <rect x="20" y="64" width="218" height="148" rx="10" fill="#fef3c7" stroke="#b45309" stroke-width="2"/>
-    <text x="129" y="92" text-anchor="middle" font-size="13.5" font-weight="700" fill="#78350f">LeanPi/Lock.lean</text>
-    <text x="129" y="114" text-anchor="middle" font-size="11.5" fill="#92400e">lockStep .real</text>
-    <text x="129" y="138" text-anchor="middle" font-size="10.5" fill="#475569">LockConfig.config (10s, 10x)</text>
-    <text x="129" y="156" text-anchor="middle" font-size="10.5" fill="#475569">LockConfig.auth (30s, 2s)</text>
-    <text x="129" y="182" text-anchor="middle" font-size="10.5" font-weight="600" fill="#78350f">Private LockClient constructor</text>
-    <text x="129" y="198" text-anchor="middle" font-size="10" fill="#92400e">audited by LeanPi.Audit.run</text>
+    <rect x="20" y="102" width="214" height="152" rx="10" fill="#fef3c7" stroke="#b45309" stroke-width="2"/>
+    <text x="127" y="130" text-anchor="middle" font-size="13.5" font-weight="700" fill="#78350f">LeanPi/Lock.lean</text>
+    <text x="127" y="152" text-anchor="middle" font-size="11.5" fill="#92400e">lockStep .real</text>
+    <text x="127" y="176" text-anchor="middle" font-size="10.5" fill="#475569">LockConfig.config (10s, 10x)</text>
+    <text x="127" y="194" text-anchor="middle" font-size="10.5" fill="#475569">LockConfig.auth (30s, 2s)</text>
+    <text x="127" y="220" text-anchor="middle" font-size="10.5" font-weight="600" fill="#78350f">Private LockClient constructor</text>
+    <text x="127" y="236" text-anchor="middle" font-size="10" fill="#92400e">audited by LeanPi.Audit.run</text>
 
     <!-- Middle top: Production IO shells -->
-    <rect x="292" y="20" width="246" height="106" rx="10" fill="#f8fafc" stroke="#64748b" stroke-width="1.6" stroke-dasharray="5 3"/>
-    <text x="415" y="45" text-anchor="middle" font-size="12.5" font-weight="700" fill="#0f172a">Production IO shells</text>
-    <text x="415" y="67" text-anchor="middle" font-size="10.5" fill="#334155">Auth.withLock (auth.json)</text>
-    <text x="415" y="85" text-anchor="middle" font-size="10.5" fill="#334155">Settings.withConfigLock (settings, trust)</text>
-    <text x="415" y="108" text-anchor="middle" font-size="10" fill="#64748b">Spans pinned in CITED_SPANS (D27)</text>
+    <rect x="284" y="18" width="248" height="92" rx="10" fill="#f8fafc" stroke="#64748b" stroke-width="1.6" stroke-dasharray="5 3"/>
+    <text x="408" y="42" text-anchor="middle" font-size="12.5" font-weight="700" fill="#0f172a">Production IO shells</text>
+    <text x="408" y="62" text-anchor="middle" font-size="10.5" fill="#334155">Auth.withLock · Settings.withConfigLock</text>
+    <text x="408" y="80" text-anchor="middle" font-size="10" fill="#64748b">Spans pinned in CITED_SPANS (D27)</text>
+    <text x="408" y="96" text-anchor="middle" font-size="10" fill="#64748b">Unverified OS mkdir / stat / rename</text>
+
+    <!-- Middle center: LockTheorems (K8) -->
+    <rect x="284" y="132" width="248" height="92" rx="10" fill="#f5f3ff" stroke="#6d28d9" stroke-width="1.8"/>
+    <text x="408" y="156" text-anchor="middle" font-size="12.5" font-weight="700" fill="#4c1d95">LockTheorems (K8)</text>
+    <text x="408" y="176" text-anchor="middle" font-size="10.5" fill="#5b21b6">lockStep matches stepView (D33)</text>
+    <text x="408" y="194" text-anchor="middle" font-size="10.5" fill="#334155">6 gate theorems over every Lock.Run</text>
+    <text x="408" y="210" text-anchor="middle" font-size="10" fill="#475569">Axioms pinned in LeanPi/Verified.lean</text>
 
     <!-- Middle bottom: LockModel wrappers -->
-    <rect x="292" y="150" width="246" height="106" rx="10" fill="#e0e7ff" stroke="#4338ca" stroke-width="1.8"/>
-    <text x="415" y="176" text-anchor="middle" font-size="12.5" font-weight="700" fill="#312e81">LeanPiSpec/LockModel.lean</text>
-    <text x="415" y="198" text-anchor="middle" font-size="11" fill="#3730a3">LockModel.configStep</text>
-    <text x="415" y="216" text-anchor="middle" font-size="11" fill="#3730a3">LockModel.authStep</text>
-    <text x="415" y="238" text-anchor="middle" font-size="10" fill="#475569">Calls lockStep directly in Veil</text>
+    <rect x="284" y="246" width="248" height="92" rx="10" fill="#e0e7ff" stroke="#4338ca" stroke-width="1.8"/>
+    <text x="408" y="270" text-anchor="middle" font-size="12.5" font-weight="700" fill="#312e81">LeanPiSpec/LockModel.lean</text>
+    <text x="408" y="290" text-anchor="middle" font-size="11" fill="#3730a3">configStep · authStep</text>
+    <text x="408" y="308" text-anchor="middle" font-size="10" fill="#475569">Steps LeanPi in Veil &amp; kernel systems</text>
+    <text x="408" y="324" text-anchor="middle" font-size="10" fill="#475569">Hand-modelled Pi 1.5.2 contenders</text>
 
-    <!-- Right top: ConfigLock -->
-    <rect x="596" y="20" width="304" height="106" rx="10" fill="#f0fdf4" stroke="#15803d" stroke-width="1.8"/>
-    <text x="748" y="44" text-anchor="middle" font-size="12.5" font-weight="700" fill="#14532d">ConfigLock (K2-K7)</text>
-    <text x="748" y="65" text-anchor="middle" font-size="10.5" fill="#334155">settings.json &amp; trust.json vs Pi lockSync</text>
-    <text x="748" y="83" text-anchor="middle" font-size="10.5" fill="#334155">Pass: 122 states (0 stall), 7,287 (10 ticks)</text>
-    <text x="748" y="102" text-anchor="middle" font-size="10.5" font-weight="600" fill="#991b1b">Fail: absent settings (K3/K6), 11 ticks (K7)</text>
+    <!-- Right top: Finite Veil + TLC -->
+    <rect x="584" y="18" width="316" height="148" rx="10" fill="#f0fdf4" stroke="#15803d" stroke-width="1.8"/>
+    <text x="742" y="42" text-anchor="middle" font-size="12.5" font-weight="700" fill="#14532d">Finite Veil Checks &amp; TLC (K1-K7, Ten)</text>
+    <text x="742" y="64" text-anchor="middle" font-size="10.5" fill="#334155">ConfigLock (K2-K7): 122 &amp; 7,287 states</text>
+    <text x="742" y="82" text-anchor="middle" font-size="10.5" fill="#334155">ConfigLockTen (10x): 28,047 states (D41)</text>
+    <text x="742" y="100" text-anchor="middle" font-size="10.5" fill="#166534">TLC cross-check: 31/31 runs agree (D40)</text>
+    <text x="742" y="122" text-anchor="middle" font-size="10.5" fill="#334155">AuthLock &amp; Threshold (K1): 100k to 7.18M</text>
+    <text x="742" y="144" text-anchor="middle" font-size="10" font-weight="600" fill="#991b1b">Fail: absent settings (K3/K6), 11t/9t, Pi refresh</text>
 
-    <!-- Right bottom: AuthLock & AuthLockThreshold -->
-    <rect x="596" y="150" width="304" height="106" rx="10" fill="#f0fdf4" stroke="#15803d" stroke-width="1.8"/>
-    <text x="748" y="174" text-anchor="middle" font-size="12.5" font-weight="700" fill="#14532d">AuthLock &amp; AuthLockThreshold (K1)</text>
-    <text x="748" y="195" text-anchor="middle" font-size="10.5" fill="#334155">auth.json vs Pi startup, writer, refresher</text>
-    <text x="748" y="213" text-anchor="middle" font-size="10.5" fill="#334155">Pass: 100k (Run 2), 775k (Run 3 fresh), 5.49M (8t)</text>
-    <text x="748" y="232" text-anchor="middle" font-size="10.5" font-weight="600" fill="#991b1b">Fail: Pi refresher (0 stall), 9/10 ticks</text>
+    <!-- Right bottom: Any-N Inductive Proofs (K9-K11) -->
+    <rect x="584" y="186" width="316" height="152" rx="10" fill="#eff6ff" stroke="#1d4ed8" stroke-width="1.8"/>
+    <text x="742" y="210" text-anchor="middle" font-size="12.5" font-weight="700" fill="#1e3a8a">Any-Number-of-Processes Proofs (K9-K11)</text>
+    <text x="742" y="232" text-anchor="middle" font-size="10.5" fill="#1e40af">K9: ConfigLockKernel -&gt; ConfigLockAll (374 VCs)</text>
+    <text x="742" y="250" text-anchor="middle" font-size="10" fill="#334155">safe_production: MaxPause + MaxGap &lt;= 10</text>
+    <text x="742" y="272" text-anchor="middle" font-size="10.5" fill="#1e40af">K10: AuthLockRefines -&gt; AuthLockAll (1,023 VCs)</text>
+    <text x="742" y="290" text-anchor="middle" font-size="10" fill="#334155">safe_production (no Pi refresh): &lt;= 8 ticks</text>
+    <text x="742" y="312" text-anchor="middle" font-size="10.2" font-weight="600" fill="#991b1b">K11: fails at 0 stall next to Pi's refresher</text>
+    <text x="742" y="328" text-anchor="middle" font-size="10" fill="#1e40af">Passing theorem: fresh_of_conditions_production</text>
 
     <!-- Arrows -->
-    <path d="M 238 112 L 289 78" fill="none" stroke="#334155" stroke-width="1.7" marker-end="url(#la-arrow)"/>
-    <path d="M 238 164 L 289 198" fill="none" stroke="#4338ca" stroke-width="1.7" marker-end="url(#la-arrow)"/>
-    <path d="M 538 182 L 593 92" fill="none" stroke="#15803d" stroke-width="1.7" marker-end="url(#la-arrow)"/>
-    <path d="M 538 206 L 593 206" fill="none" stroke="#15803d" stroke-width="1.7" marker-end="url(#la-arrow)"/>
+    <path d="M 234 140 L 281 74" fill="none" stroke="#334155" stroke-width="1.6" marker-end="url(#la-arrow)"/>
+    <path d="M 234 178 L 281 178" fill="none" stroke="#6d28d9" stroke-width="1.6" marker-end="url(#la-arrow)"/>
+    <path d="M 234 218 L 281 284" fill="none" stroke="#4338ca" stroke-width="1.6" marker-end="url(#la-arrow)"/>
+    <path d="M 532 276 L 581 102" fill="none" stroke="#15803d" stroke-width="1.6" marker-end="url(#la-arrow)"/>
+    <path d="M 532 296 L 581 268" fill="none" stroke="#1d4ed8" stroke-width="1.6" marker-end="url(#la-arrow)"/>
+    <path d="M 532 196 L 581 244" fill="none" stroke="#6d28d9" stroke-width="1.4" stroke-dasharray="4 3" marker-end="url(#la-arrow)"/>
   </svg>
-  <figcaption>How the lock kernel connects production shells and finite Veil models on <code>main</code>. Both production shells and the Veil models step LeanPi's lock client through <code>LeanPi.Lock.lockStep</code>.</figcaption>
+  <figcaption>How the lock kernel connects production shells, gate theorems (K8), finite Veil models (K1-K7, <code>ConfigLockTen</code>) with TLC cross-checking the settings and trust runs, multi-process refinement theorems (K9, K10), and K11's failing replays with its conditional freshness theorem. The production shells, the finite Veil lock models and the kernel-bound multi-process systems step LeanPi's client through <code>LeanPi.Lock.lockStep</code>.</figcaption>
 </figure>
 "##
 
 @[directive]
 def lockProofArchDiagram : DirectiveExpanderOf Unit
   | _, _ => ``(Verso.Doc.Block.other (Block.svgFigure $(quote lockProofArchDiagramSvg)) #[])
+
+private def tlcCrossCheckDiagramSvg : String := r##"
+<figure class="lp_diagram">
+  <svg viewBox="0 0 900 226" role="img" aria-label="TLC cross-check pipeline comparing 31 Veil model-check runs from ConfigLock and ConfigLockTen against tla/ConfigLock.tla" xmlns="http://www.w3.org/2000/svg">
+    <defs>
+      <marker id="tlc-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+        <path d="M 0 1 L 10 5 L 0 9 z" fill="#334155"/>
+      </marker>
+    </defs>
+
+    <!-- Left top: Veil files -->
+    <rect x="20" y="20" width="240" height="82" rx="8" fill="#f0fdf4" stroke="#15803d" stroke-width="1.7"/>
+    <text x="140" y="44" text-anchor="middle" font-size="12" font-weight="700" fill="#14532d">Veil #model_check runs</text>
+    <text x="140" y="64" text-anchor="middle" font-size="10.5" fill="#334155">ConfigLock.lean (30 runs)</text>
+    <text x="140" y="82" text-anchor="middle" font-size="10.5" fill="#334155">ConfigLockTen.lean (1 run, 10x)</text>
+
+    <!-- Left bottom: TLA+ file -->
+    <rect x="20" y="124" width="240" height="82" rx="8" fill="#eff6ff" stroke="#1d4ed8" stroke-width="1.7"/>
+    <text x="140" y="148" text-anchor="middle" font-size="12" font-weight="700" fill="#1e3a8a">tla/ConfigLock.tla</text>
+    <text x="140" y="168" text-anchor="middle" font-size="10.5" fill="#334155">Hand restatement for TLC</text>
+    <text x="140" y="186" text-anchor="middle" font-size="10" fill="#475569">One record s · stepView .config</text>
+
+    <!-- Middle: scripts/tlc-check.sh -->
+    <rect x="314" y="54" width="218" height="118" rx="8" fill="#fefce8" stroke="#a16207" stroke-width="1.7"/>
+    <text x="423" y="78" text-anchor="middle" font-size="12" font-weight="700" fill="#854d0e">scripts/tlc-check.sh</text>
+    <text x="423" y="98" text-anchor="middle" font-size="10.2" fill="#713f12">ReadModelChecks.lean (parser)</text>
+    <text x="423" y="116" text-anchor="middle" font-size="10.2" fill="#334155">Verifies 5 file checksums</text>
+    <text x="423" y="134" text-anchor="middle" font-size="10.2" fill="#334155">Runs TLC per run (31 runs)</text>
+    <text x="423" y="154" text-anchor="middle" font-size="9.8" fill="#713f12">Outside fv-check (needs Java/TLC)</text>
+
+    <!-- Right: TLC comparison -->
+    <rect x="586" y="20" width="294" height="186" rx="8" fill="#f8fafc" stroke="#334155" stroke-width="1.7"/>
+    <text x="733" y="45" text-anchor="middle" font-size="12.5" font-weight="700" fill="#0f172a">TLC comparison (31/31 agree)</text>
+    <line x1="606" y1="58" x2="860" y2="58" stroke="#cbd5e1" stroke-width="1"/>
+    <text x="733" y="80" text-anchor="middle" font-size="10.8" font-weight="600" fill="#166534">9 passing runs (no violation)</text>
+    <text x="733" y="98" text-anchor="middle" font-size="10.2" fill="#334155">Same verdict &amp; exact distinct state count:</text>
+    <text x="733" y="114" text-anchor="middle" font-size="10.2" fill="#166534">122 · 7,287 · 28,047 states</text>
+    <line x1="606" y1="128" x2="860" y2="128" stroke="#e2e8f0" stroke-width="1"/>
+    <text x="733" y="148" text-anchor="middle" font-size="10.8" font-weight="600" fill="#991b1b">22 failing runs (one-way check)</text>
+    <text x="733" y="166" text-anchor="middle" font-size="10.2" fill="#334155">TLC violates each property Veil names;</text>
+    <text x="733" y="182" text-anchor="middle" font-size="10.2" fill="#475569">failing state counts are not compared</text>
+    <text x="733" y="198" text-anchor="middle" font-size="9.8" fill="#64748b">Deadlocks checked by quiet_at_deadlock</text>
+
+    <!-- Arrows -->
+    <path d="M 260 66 L 311 94" fill="none" stroke="#15803d" stroke-width="1.6" marker-end="url(#tlc-arrow)"/>
+    <path d="M 260 162 L 311 132" fill="none" stroke="#1d4ed8" stroke-width="1.6" marker-end="url(#tlc-arrow)"/>
+    <path d="M 532 113 L 583 113" fill="none" stroke="#334155" stroke-width="1.7" marker-end="url(#tlc-arrow)"/>
+  </svg>
+  <figcaption>How <code>scripts/tlc-check.sh</code> cross-checks Veil's 31 settings and trust runs against <code>tla/ConfigLock.tla</code> in TLC (D40). Agreement checks Veil's state counts and named violations independently, without proving the two models identical.</figcaption>
+</figure>
+"##
+
+@[directive]
+def tlcCrossCheckDiagram : DirectiveExpanderOf Unit
+  | _, _ => ``(Verso.Doc.Block.other (Block.svgFigure $(quote tlcCrossCheckDiagramSvg)) #[])
 
 end LeanPiDocs

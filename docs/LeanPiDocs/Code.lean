@@ -10,7 +10,7 @@ open Verso.Output.Html
 namespace LeanPiDocs
 
 /-- The commit of LeanPi that source links name when `source-revision` does not exist. -/
-def defaultSourceRevision : String := "55d63c96e4e0ab67b0a783becbc02b803719c0f4"
+def defaultSourceRevision : String := "2d5d549f5a374d50991681def90b1e8d3166f4b2"
 
 /-- Placeholder replaced at render time by `sourceRevision`, so a compiled book never
 hardcodes a stale commit. -/
@@ -415,7 +415,10 @@ private def declarationCardCss : String := r#"
 "#
 
 private def provenanceForSource (sourcePath : String) : String :=
-  if (sourcePath.splitOn "/LeanPiSpec/LockModel.lean").length > 1 then "Lean spec"
+  if (sourcePath.splitOn "/LeanPiSpec/LockModel.lean").length > 1 ||
+      (sourcePath.splitOn "/LeanPiSpec/ConfigLockKernel.lean").length > 1 ||
+      (sourcePath.splitOn "/LeanPiSpec/AuthLockKernel.lean").length > 1 ||
+      (sourcePath.splitOn "/LeanPiSpec/AuthLockRefines.lean").length > 1 then "Lean spec"
   else if (sourcePath.splitOn "/LeanPiSpec").length > 1 then "Veil model"
   else if (sourcePath.splitOn "Theorems.lean").length > 1 then "Theorems"
   else if (sourcePath.splitOn "Traces.lean").length > 1 then "Traces"
@@ -554,8 +557,9 @@ def pair : DirectiveExpanderOf DeclarationConfig
 Every Lean snippet in the book (including private declarations, `#guard` and `#guard_msgs`
 pins, and Veil models in `LeanPiSpec`) uses SubVerso's `Highlighted` AST with live token
 hovers. Standard `LeanPi.*` and `LeanPiSpec.LockModel` modules load through Lake's
-`:highlighted` facet. Veil specification modules (`Smoke`, `Lifecycle`, `ConfigLock`,
-`AuthLock`) extract once with `cvc5`'s shared library loaded and cache the resulting
+`:highlighted` facet. Veil specification and refinement modules (`Smoke`, `Lifecycle`,
+`ConfigLock`, `AuthLock`, `ConfigLockAll`, `ConfigLockKernel`, `AuthLockKernel`,
+`AuthLockRefines`) extract once with `cvc5`'s shared library loaded and cache the resulting
 SubVerso JSON under `docs/.lake/build/highlighted/` keyed on toolchain, manifests, and
 sources, so warm builds and cached CI runs never re-run model checking or SMT checks. -/
 
@@ -612,21 +616,41 @@ private def isVeilSpecModule (modName : String) : Bool :=
   modName == "LeanPiSpec.Smoke" ||
   modName == "LeanPiSpec.Lifecycle" ||
   modName == "LeanPiSpec.ConfigLock" ||
-  modName == "LeanPiSpec.AuthLock"
+  modName == "LeanPiSpec.AuthLock" ||
+  modName == "LeanPiSpec.ConfigLockAll" ||
+  modName == "LeanPiSpec.ConfigLockKernel" ||
+  modName == "LeanPiSpec.AuthLockKernel" ||
+  modName == "LeanPiSpec.AuthLockRefines"
 
 private def veilSpecDepSources : String → List String
-  | "LeanPiSpec.Smoke" => []
+  | "LeanPiSpec.Smoke" | "LeanPiSpec.ConfigLockAll" => []
   | "LeanPiSpec.Lifecycle" => ["../LeanPi/Lifecycle.lean", "../LeanPi/LifecycleTheorems.lean"]
   | "LeanPiSpec.ConfigLock" =>
       ["../LeanPi/Lock.lean", "../LeanPiSpec/LockModel.lean"]
   | "LeanPiSpec.AuthLock" =>
       ["../LeanPi/Lock.lean", "../LeanPiSpec/LockModel.lean", "../LeanPiSpecSlow/AuthLockThreshold.lean"]
+  | "LeanPiSpec.ConfigLockKernel" =>
+      ["../LeanPi/Lock.lean", "../LeanPi/LockTheorems.lean", "../LeanPiSpec/LockModel.lean",
+       "../LeanPiSpec/ConfigLockAll.lean"]
+  | "LeanPiSpec.AuthLockKernel" =>
+      ["../LeanPi/Lock.lean", "../LeanPi/LockTheorems.lean", "../LeanPiSpec/LockModel.lean",
+       "../LeanPiSpec/AuthLockAll.lean"]
+  | "LeanPiSpec.AuthLockRefines" =>
+      ["../LeanPi/Lock.lean", "../LeanPi/LockTheorems.lean", "../LeanPiSpec/LockModel.lean",
+       "../LeanPiSpec/AuthLockAll.lean", "../LeanPiSpec/AuthLockKernel.lean"]
   | _ => []
 
 private def veilSpecDepTargets : String → Array String
-  | "LeanPiSpec.Smoke" => #["cvc5", "Veil"]
+  | "LeanPiSpec.Smoke" | "LeanPiSpec.ConfigLockAll" => #["cvc5", "Veil"]
   | "LeanPiSpec.Lifecycle" => #["cvc5", "Veil", "LeanPi.LifecycleTheorems"]
   | "LeanPiSpec.ConfigLock" | "LeanPiSpec.AuthLock" => #["cvc5", "Veil", "LeanPiSpec.LockModel"]
+  | "LeanPiSpec.ConfigLockKernel" =>
+      #["cvc5", "Veil", "LeanPi.LockTheorems", "LeanPiSpec.LockModel", "LeanPiSpec.ConfigLockAll"]
+  | "LeanPiSpec.AuthLockKernel" =>
+      #["cvc5", "Veil", "LeanPi.LockTheorems", "LeanPiSpec.LockModel", "LeanPiSpec.AuthLockAll"]
+  | "LeanPiSpec.AuthLockRefines" =>
+      #["cvc5", "Veil", "LeanPi.LockTheorems", "LeanPiSpec.LockModel", "LeanPiSpec.AuthLockAll",
+        "LeanPiSpec.AuthLockKernel"]
   | _ => #["cvc5", "Veil"]
 
 private def veilSpecCacheKey (modName repoPath : String) : IO String := do

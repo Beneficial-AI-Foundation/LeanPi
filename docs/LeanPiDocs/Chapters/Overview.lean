@@ -41,29 +41,40 @@ Because Veil runs in Lean, a Veil model calls LeanPi's production step functions
 In LeanPi on `main`, Veil checks two concurrent areas plus a setup test:
 
 - *RPC run-lifecycle threads.* `LeanPiSpec/Lifecycle.lean` models the RPC reader, prompt worker, manual compaction, and bash tasks around `LeanPi.Lifecycle.lifecycleStep`. Veil's `#model_check interpreted` searches bounded schedules for safety violations, and `#temporal_check` checks eventual prompt settlement under weak fairness.
-- *Shared file locks with Pi.* `LeanPiSpec/ConfigLock.lean`, `LeanPiSpec/AuthLock.lean`, and `LeanPiSpecSlow/AuthLockThreshold.lean` step LeanPi's process through `LeanPi.Lock.lockStep` alongside hand-transcribed Pi 1.5.2 processes.
+- *Shared file locks with Pi.* Finite models (`LeanPiSpec/ConfigLock.lean`, `LeanPiSpec/ConfigLockTen.lean`, `LeanPiSpec/AuthLock.lean`, and `LeanPiSpecSlow/AuthLockThreshold.lean`) step LeanPi through `LeanPi.Lock.lockStep` alongside hand-transcribed Pi 1.5.2 processes. Inductive models (`LeanPiSpec/ConfigLockAll.lean` with `LeanPiSpec/ConfigLockKernel.lean`, and `LeanPiSpec/AuthLockAll.lean` with `LeanPiSpec/AuthLockKernel.lean` and `LeanPiSpec/AuthLockRefines.lean`) prove lock properties for any finite number of processes using `#check_invariants` (`veil.smt.trust false`) and refinement to `lockStep .real`.
 - *Setup check.* `LeanPiSpec/Smoke.lean` checks a small two-action mutex with both `#model_check interpreted` and `#check_invariants` (`veil.smt.trust false`, D15).
+
+## Is there a TLA+ model?
+
+Yes, for the settings and trust lock model.
+{LeanPiDocs.sourceLink "tla/ConfigLock.tla"}[tla/ConfigLock.tla] restates `LeanPiSpec/ConfigLock.lean` by hand for TLC.
+{LeanPiDocs.sourceLink "scripts/tlc-check.sh"}[scripts/tlc-check.sh] parses every pinned `#model_check` run in `LeanPiSpec/ConfigLock.lean` and `LeanPiSpec/ConfigLockTen.lean` with {LeanPiDocs.sourceLink "scripts/ReadModelChecks.lean"}[scripts/ReadModelChecks.lean] (31 runs in total).
+It then runs TLC with the same constants and compares the verdicts.
+For the nine runs with no violation, the script also checks that TLC explores the same number of distinct states.
+For failing runs, the property check goes one way, and failing state counts are not compared.
+Because Veil stops at its first violating state, a property that only TLC would violate in an unreached state is not detected.
+The cross-check requires Java and TLC (D36) and is not part of `scripts/fv-check.sh` (D40).
 
 # What is proved, what is checked, and where proofs stop
 
 A coding agent spends most of its time in `IO`: sockets, child processes, terminal escape sequences, and file descriptors.
 LeanPi isolates its critical checks and shared state into pure functions, private-constructor witness types, and two pure state-machine kernels (`Lifecycle.lifecycleStep` and `Lock.lockStep`).
-A build-time audit over elaborated Lean terms (`LeanPi.Audit.run`) limits witness and kernel-state construction to listed minters, and `scripts/fv-check.sh` checks 35 reviewed source spans by `cksum`.
+A build-time audit over elaborated Lean terms (`LeanPi.Audit.run`) limits witness and kernel-state construction to listed minters, and `scripts/fv-check.sh` checks 35 reviewed source spans (`CITED_SPANS`) and 25 stage-D checks (`STAGE_D_PINS`, D42) by `cksum`.
 
 Two ledger files at the repository root track this work and appear by code throughout this manual:
 
-- `FV-LEDGER.md` holds one row per verified property or candidate race, enforced by `scripts/fv-check.sh`. Prefixes group the rows by area: `L1`-`L9` are run-lifecycle properties, `R1`-`R8` are candidate concurrency races, `T1`-`T4` are transcript pairing and session tree properties, and `K1`-`K7` are shared file-lock checks. Earlier single-call gates (`Guard`, `Settings`, `PackageSource`, `Auth`) are pinned directly in `LeanPi/Verified.lean`.
-- `FV-DECISIONS.md` records design decisions (`D1`-`D29` on `main`).
+- `FV-LEDGER.md` holds 32 rows across stages A through D, one per verified property or candidate race, enforced by `scripts/fv-check.sh`. Prefixes group the rows by area: `L1`-`L9` are run-lifecycle properties, `R1`-`R8` are candidate concurrency races, `T1`-`T4` are transcript pairing and session tree properties, `K1`-`K7` are finite shared file-lock checks, and `K8`-`K11` are lock kernel gates and multi-process lock results. Earlier single-call gates (`Guard`, `Settings`, `PackageSource`, `Auth`) are pinned directly in `LeanPi/Verified.lean`.
+- `FV-DECISIONS.md` records design decisions (`D1`-`D42` on `main`).
 
 On `main`, the verification work produces two kinds of formal evidence:
 
-1. *Lean theorems proved without a bound on input or trace length*, under stated hypotheses. These cover tool-call permits (`Guard`), untrusted project isolation (`Settings`), package source parsing (`PackageSource`), byte-exact `auth.json` splices (`Auth`), transcript tool-call pairing (`Transcript`, T1-T2), session tree well-formedness and compaction projection (`Session`, T3-T4), and seven run-lifecycle properties (`Lifecycle`, L1-L5, L7-L8, R7, R8, plus L6 on an alternative variant).
-2. *Finite-state model checks* over bounded thread and process schedules in Veil. These check up to 10,461,506 states on RPC lifecycle safety, 60,318 and 87,993 product states on eventual RPC settlement (L9), up to 7,287 states on `settings.json` and `trust.json` locks (K2-K7), and up to 7,181,163 states on `auth.json` lock stall bounds (K1). The RPC model caught two lifecycle races (R7 and R8).
+1. *Lean theorems proved without a bound on input, trace length, or process count*, under stated hypotheses. Single-process and lifecycle theorems cover tool-call permits (`Guard`), untrusted project isolation (`Settings`), package source parsing (`PackageSource`), byte-exact `auth.json` splices (`Auth`), transcript tool-call pairing (`Transcript`, T1-T2), session tree well-formedness and compaction projection (`Session`, T3-T4), and seven run-lifecycle properties (`Lifecycle`, L1-L5, L7-L8, R7, R8, plus L6 on an alternative variant). Lock theorems cover six lock kernel gates (`LockTheorems`, K8), `settings.json` and `trust.json` lock safety for any finite number of writers (`ConfigLockAll` and `ConfigLockKernel`, K9), `auth.json` lock safety without Pi's refresher for any finite number of processes (`AuthLockAll` and `AuthLockRefines`, K10), and conditional `auth.json` freshness for any mix of roles and stalls (`AuthLockKernel`, K11).
+2. *Finite-state model checks* over bounded thread and process schedules in Veil. These check up to 10,461,506 states on RPC lifecycle safety, 60,318 and 87,993 product states on eventual RPC settlement (L9), up to 7,287 states (two attempts) and 28,047 states (ten attempts, `ConfigLockTen`, D41) on `settings.json` and `trust.json` locks (K2-K7), and up to 7,181,163 states on `auth.json` lock stall bounds (K1). The RPC model caught two lifecycle races (R7 and R8), and TLC cross-checks the 31 settings and trust runs (D40).
 
 Formal verification stops at those pure boundaries.
 Provider HTTP and SSE clients, C shims (`c/*.c`), the terminal UI and Powerline footer, tool bodies after a `Permit` is granted, RPC's direct user `bash` path, and the OAuth callback server rely on tests and review.
 The lock models transcribe Pi 1.5.2 and `proper-lockfile` 4.1.2 from their JavaScript source by hand.
-Several failing properties stay pinned on purpose, including L6/R3 (an escaping prompt error leaving queued messages for the next run, matching Pi), K3/K6 (Pi computing its write before locking an absent `settings.json`), and Pi's `auth.json` refresher lock loss in K1.
+Several failing properties stay pinned on purpose, including L6/R3 (an escaping prompt error leaving queued messages for the next run, matching Pi), K3/K6 (Pi computing its write before locking an absent `settings.json`), and Pi's `auth.json` refresher lock loss in K1 and K11 (where LeanPi's ownership and freshness fail at zero stall next to Pi's refresher, D39).
 
 # How to read this manual
 
@@ -81,5 +92,5 @@ If you do not read Lean every day, four conventions cover almost every box in th
 Chapter 2 shows how pure functions, private-constructor witnesses, state-machine kernels, and the build-time audit attach proofs to the compiled binary.
 Chapters 3 and 4 cover single-process invariants: local safety gates first, then transcript tool-call pairing and session tree projection.
 Concurrency starts in Chapter 5 with the pure run-lifecycle kernel, followed in Chapter 6 by Veil's RPC thread model and race findings.
-Chapter 7 covers shared file locks with Pi (`lockStep` and finite checks K1-K7).
+Chapter 7 covers shared file locks with Pi (`lockStep`, finite checks K1-K7, unbounded theorems K8-K11, and the TLC cross-check).
 Chapter 8 lists the trusted base, unverified code, pinned failures, and commands to reproduce every check.
