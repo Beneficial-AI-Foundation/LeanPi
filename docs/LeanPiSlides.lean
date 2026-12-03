@@ -907,7 +907,7 @@ Minute 3. `LeanPi/LifecycleTheorems.lean` proves unbounded-trace theorems on `li
       <text x="168" y="365" fill="#475569" font-size="9" font-weight="600" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">TRUSTED SHELL &amp; SCOPE (D13, D25-D30, D38-D41)</text>
       <text x="592" y="390" fill="#0f172a" font-size="13.5" font-weight="600" font-family="Helvetica Neue, Segoe UI, Arial, sans-serif" text-anchor="middle">Hand-Modeled IO Shells &amp; Node.js Pi 1.5.2 (proper-lockfile 4.1.2)</text>
       <text x="592" y="412" fill="#334155" font-size="10.2" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">Per-hold MaxPause &amp; stat-window MaxGap (D30) · K10 data &amp; cold-adapter assumptions (D38)</text>
-      <text x="592" y="432" fill="#475569" font-size="10" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">Atomic Write (D28) · P(collision) &lt; 3e-6 per run (D13) · TLC 31/31 cross-check outside fv-check (D40)</text>
+      <text x="592" y="432" fill="#475569" font-size="10" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">Atomic Write (D28) · uniform 63-bit hash: P(collision) &lt; 3e-6 per run (D13) · TLC 31/31 cross-check outside fv-check (D40)</text>
 
       <!-- Legend strip -->
       <line x1="24" y1="468" x2="1160" y2="468" stroke="#e2e8f0" stroke-width="1"/>
@@ -982,7 +982,7 @@ Minute 4. Both programs guard `auth.json`, `settings.json`, and `trust.json` wit
       <rect x="432" y="214" width="320" height="80" rx="6" fill="#ffffff" stroke="#94a3b8" stroke-width="1" stroke-dasharray="4,3"/>
       <text x="592" y="238" fill="#0f172a" font-size="13.5" font-weight="600" font-family="Helvetica Neue, Segoe UI, Arial, sans-serif" text-anchor="middle">OS, Clock &amp; Fingerprint Bounds</text>
       <text x="592" y="260" fill="#334155" font-size="10.2" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">Atomic mkdir/rename · MaxPause + MaxGap (D30)</text>
-      <text x="592" y="278" fill="#475569" font-size="10" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">K10 data (D38) · D14 · P(collision) &lt; 6e-6 (D13)</text>
+      <text x="592" y="278" fill="#475569" font-size="10" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">K10 (D38) · D14 · uniform hash: P(coll) &lt; 6e-6</text>
 
       <!-- Column 3: Not Covered -->
       <rect x="800" y="20" width="360" height="292" rx="8" fill="#fffbeb" stroke="#d97706" stroke-width="1.2" stroke-dasharray="5,4"/>

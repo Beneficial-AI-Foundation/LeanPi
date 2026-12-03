@@ -412,7 +412,7 @@ private def lockProofArchDiagramSvg : String := r##"
     <path d="M 532 296 L 581 268" fill="none" stroke="#1d4ed8" stroke-width="1.6" marker-end="url(#la-arrow)"/>
     <path d="M 532 196 L 581 244" fill="none" stroke="#6d28d9" stroke-width="1.4" stroke-dasharray="4 3" marker-end="url(#la-arrow)"/>
   </svg>
-  <figcaption>How the lock kernel connects production shells, gate theorems (K8), finite Veil models (K1-K7, <code>ConfigLockTen</code>) with TLC cross-checking the settings and trust runs, multi-process refinement theorems (K9, K10), and K11's failing replays with its conditional freshness theorem. Both the shells and the formal systems step LeanPi's client through <code>LeanPi.Lock.lockStep</code>.</figcaption>
+  <figcaption>How the lock kernel connects production shells, gate theorems (K8), finite Veil models (K1-K7, <code>ConfigLockTen</code>) with TLC cross-checking the settings and trust runs, multi-process refinement theorems (K9, K10), and K11's failing replays with its conditional freshness theorem. The production shells, the finite Veil lock models and the kernel-bound multi-process systems step LeanPi's client through <code>LeanPi.Lock.lockStep</code>.</figcaption>
 </figure>
 "##
 
