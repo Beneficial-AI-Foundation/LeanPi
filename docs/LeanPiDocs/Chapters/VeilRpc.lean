@@ -51,7 +51,7 @@ A `veil module` declares uninterpreted carrier types (`type process`), mutable s
 # The RPC thread model around `lifecycleStep`
 
 For the run lifecycle, bugs arise from interleavings across 42 actions, three lock-free runtime flags (`Runtime.cancelled`, `Runtime.retrying`, `Runtime.retryAborted`, D11), and liveness (L9).
-`src/lean/Specs/Models/Lifecycle.lean` imports `Proofs.Code.LifecycleTheorems` directly so every action that updates kernel state after initialization calls `LeanPi.Lifecycle.lifecycleStep` (D1).
+`src/lean/Specs/Models/Lifecycle.lean` imports `LeanPi.Lifecycle` directly so every action that updates kernel state after initialization calls `LeanPi.Lifecycle.lifecycleStep` (D1).
 The hand-written part of `src/lean/Specs/Models/Lifecycle.lean` is the thread control flow between kernel calls, whose cited spans in `Rpc.lean`, `RpcSession.lean`, and `Agent.lean` are checksum-pinned in `scripts/fv-check.sh` (`CITED_SPANS`).
 
 The reader (`RPC`), active prompt worker (`WPC`), and latest `compact` task (`CPC`) each have a program-counter enum; displaced `compact` tasks sit in `staleTasks`, and outstanding `bash` tasks are tracked by the counter `running`.

@@ -95,5 +95,6 @@ From the repository root (stage D clean-clone wall times recorded in `FV-LEDGER.
    `JAVA=/path/to/java TLA2TOOLS=/path/to/tla2tools.jar sh scripts/tlc-check.sh` (20 s).
 6. Run the offline macOS test suite and optional Pi RPC oracle comparison:
    `LEANPI_LIVE=0 tests/run.sh` and `python3 -I tests/rpc.py --oracle`.
-7. Build this manual and slides from `docs/`, then export the public site from the repository root:
-   `lake build LeanPiDocs LeanPiSlides`, `lake exe vbp build`, `lake env lean --run LeanPiSlidesMain.lean` (warm builds reuse cached Veil highlights; a cold build also elaborates `ConfigLockAll` and `AuthLockAll`), and `python3 docs/scripts/export-public.py --destination _site --slides docs/_out/slides`.
+7. From `docs/`, run `git rev-parse HEAD > source-revision` to pin source links to the checkout. Then run
+   `lake build LeanPiDocs LeanPiSlides`, `lake exe vbp build`, and `lake env lean --run LeanPiSlidesMain.lean`.
+   From the repository root, export the site with `python3 docs/scripts/export-public.py --destination _site --slides docs/_out/slides`.

@@ -15,7 +15,7 @@ package root, and the quoted lines are from those files.
   specifications that use them are ordinary files too, starting with `import Veil`. Lean 4.35
   refuses a `module` file that imports a non-`module` one, so a spec that imports a kernel cannot
   be a `module`. Interpreted `#model_check` and `#temporal_check` both work this way.
-- **Evidence.** `src/lean/Specs/Models/Lifecycle.lean` imports `Proofs.Code.LifecycleTheorems` and calls
+- **Evidence.** `src/lean/Specs/Models/Lifecycle.lean` imports `LeanPi.Lifecycle` and calls
   `lifecycleStep` in every action that touches the kernel state.
 - **Compiled checking.** Not available. Veil compiles a checker only for a `module` file, and the
   compiled checker links the package's C library, whose sources do not compile in the sandbox
