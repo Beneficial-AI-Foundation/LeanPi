@@ -56,3 +56,8 @@ of the implementation proofs.
 [Specification dependencies](Specs/DEPENDENCIES.md) shows which auxiliary declarations enter
 each primary statement or proof. The project generates it from Lean's elaborated constant
 references and the evidence names in `Specs/claim-evidence.tsv`.
+
+Security covers tool permissions, project trust, and package source checks. Stability covers
+prompt admission, stopping, settlement, and queue accounting. Correctness covers conversation
+history, tool results, credentials, and file-lock outcomes under their stated assumptions.
+The catalog has no verified privacy specification.
