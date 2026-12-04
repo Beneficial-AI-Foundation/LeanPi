@@ -73,8 +73,8 @@ def orderedSettlement : Prop :=
     Alternates s.busy ((«trace» .real s es).2.filterMap (ack ∘ Prod.snd))
 
 /-- PRIMARY SPEC
-If a shell command finishes while a prompt is active, the run kernel adds its record to
-the end of the held records.
+If the run kernel receives a shell command record while a prompt is active, it adds the
+record to the end of the held records.
 -/
 def holdsShellRecords : Prop :=
   ∀ {α β : Type} (s : LifecycleState α β) (_h : s.busy = true) (r : β),

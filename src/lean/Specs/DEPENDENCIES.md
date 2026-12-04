@@ -3,6 +3,7 @@
 Each row links a specification to its existing theorem or model predicate. The dependencies
 include secondary definitions used directly by the claim or its evidence. They also include
 secondary predicates and theorems used by proof helpers, and predicates kept beside the code.
+For theorem helpers beside the code, the graph includes the predicates in their statements.
 When the proof uses another listed theorem, the row names that theorem’s specification.
 The model modules keep the state definitions, assumptions, and concrete check runs together.
 
@@ -15,7 +16,7 @@ The model modules keep the state definitions, assumptions, and concrete check ru
 | Primary | `Specs.PackageSources.parsedPackageSource` | `LeanPi.PackageSource.parse_safe` | None |
 | Primary | `Specs.CredentialEntries.otherCredentialEntries` | `LeanPi.Auth.siblings_of_check` | None |
 | Primary | `Specs.SessionHistory.sessionTreeAfterInsert` | `LeanPi.Session.insert_wellFormed` | `LeanPi.Session.Ordered`, `LeanPi.Session.WellFormed` |
-| Primary | `Specs.SessionHistory.sessionBranchBound` | `LeanPi.Session.activeEntries_fuel` | `LeanPi.Session.WellFormed` |
+| Primary | `Specs.SessionHistory.sessionBranchBound` | `LeanPi.Session.activeEntries_fuel` | `LeanPi.Session.Ordered`, `LeanPi.Session.WellFormed` |
 | Primary | `Specs.SessionHistory.sessionCompactionWithoutAnchor` | `LeanPi.Session.projectEntries_noAnchor` | None |
 | Primary | `Specs.SessionHistory.sessionContextEdits` | `LeanPi.Session.visibleEntries_split` | `Specs.Secondary.Session.projectEntriesWithAnchor` |
 | Primary | `Specs.PromptRuns.oneWorker` | `LeanPi.Lifecycle.real_runBegin_single` | None |
