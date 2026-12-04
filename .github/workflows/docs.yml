@@ -55,7 +55,7 @@ jobs:
           path: |
             .lake/build
             docs/.lake/build
-          key: ${{ runner.os }}-docs-build-${{ hashFiles('lean-toolchain', 'docs/lean-toolchain', 'lake-manifest.json', 'docs/lake-manifest.json') }}-${{ hashFiles('*.lean', 'LeanPi/**/*.lean', 'LeanPiSpec/**/*.lean', 'LeanPiSpecSlow/**/*.lean') }}
+          key: ${{ runner.os }}-docs-build-${{ hashFiles('lean-toolchain', 'docs/lean-toolchain', 'lake-manifest.json', 'docs/lake-manifest.json') }}-${{ hashFiles('lakefile.lean', 'src/lean/**/*.lean') }}
 
       - name: Pin source links to checked-out commit
         shell: bash

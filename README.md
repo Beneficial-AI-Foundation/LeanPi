@@ -61,4 +61,6 @@ PI_CODING_AGENT_DIR=~/.leanpi-sandbox leanpi
 
 ## Development
 
+[Lean source layout](src/lean/README.md) explains where to find the implementation, models and proofs.
+
 `LEANPI_LIVE=0 tests/run.sh` runs the offline test suite. `python3 -I tests/rpc.py --oracle` compares LeanPi with an installed Pi.
