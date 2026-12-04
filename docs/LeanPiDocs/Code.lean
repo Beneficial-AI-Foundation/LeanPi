@@ -947,8 +947,12 @@ private def loadHighlightedSliceCard (cfg : RangePairConfig) : DocElabM (TSyntax
       | .error err => throwError "{err}"
     else do
       let short := (cfg.name.splitOn ".").getLast!
-      if isDeclarationTitle cfg.name && (expected.splitOn short).length < 2 then
-        throwError "{cfg.name} ({cfg.path}): lines {cfg.startLine}-{cfg.endLine} do not mention '{short}'"
+      let declares (n : String) : Bool :=
+        ["theorem", "lemma", "def", "abbrev"].any fun kw =>
+          ((expected.splitOn s!"{kw} {n}").drop 1).any fun rest =>
+            rest.isEmpty || !(rest.front.isAlphanum || rest.front == '_' || rest.front == '\'')
+      if isDeclarationTitle cfg.name && !(declares cfg.name || declares short) then
+        throwError "{cfg.name} ({cfg.path}): lines {cfg.startLine}-{cfg.endLine} do not declare '{short}'"
       pure (Highlighted.text expected)
   let source ← ``(ExternalCode.leanBlock (genre := Verso.Genre.Manual)
     $(quote hl) $(quote ({} : CodeConfig)))

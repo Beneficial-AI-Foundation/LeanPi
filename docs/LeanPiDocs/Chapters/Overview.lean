@@ -88,7 +88,7 @@ If you do not read Lean every day, four conventions cover almost every box in th
 - `Option α` holds either `none` (absent) or `some x` (present with value `x`).
 - `Except ε α` holds either `.error e` (a failure carrying `e`) or `.ok x` (a result `x`).
 - `Bool` (`true` or `false`) is a runtime boolean computed by code. `Prop` is a logical statement (`∧` for and, `∨` for or, `¬` for not, `∀` for every, `∃` for some, `→` for implies, `↔` for if and only if) proved at compile time.
-- A *definition* box shows a type or function next to its plain-English meaning. A *theorem* box shows a Lean theorem statement or a finite checker result. Lean's kernel checks every theorem proof at build time, and any `Proof` block summarizes the argument.
+- A *definition* box shows a type or function next to its plain-English meaning. A *theorem* box shows a Lean theorem statement or a finite checker result. Lean's kernel checks every theorem proof when its source module is built, and any `Proof` block summarizes the argument.
 
 Chapter 2 shows how pure functions, private-constructor witnesses, state-machine kernels, and the build-time audit attach proofs to the compiled binary.
 Chapters 3 and 4 cover single-process invariants: local safety gates first, then transcript tool-call pairing and session tree projection.
