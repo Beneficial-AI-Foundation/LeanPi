@@ -10,16 +10,16 @@ package root, and the quoted lines are from those files.
 
 ## D1. How a Veil model uses a kernel
 
-- **Question.** Can a Veil action call a LeanPi `step` function without `LeanPi/` importing Veil?
-- **Default.** Yes. The kernels are ordinary (non-`module`) files in `LeanPi/`, and the
+- **Question.** Can a Veil action call a LeanPi `step` function without `src/lean/Code/LeanPi/` importing Veil?
+- **Default.** Yes. The kernels are ordinary (non-`module`) files in `src/lean/Code/LeanPi/`, and the
   specifications that use them are ordinary files too, starting with `import Veil`. Lean 4.35
   refuses a `module` file that imports a non-`module` one, so a spec that imports a kernel cannot
   be a `module`. Interpreted `#model_check` and `#temporal_check` both work this way.
-- **Evidence.** `LeanPiSpec/Lifecycle.lean` imports `LeanPi.LifecycleTheorems` and calls
+- **Evidence.** `src/lean/Specs/Models/Lifecycle.lean` imports `LeanPi.Lifecycle` and calls
   `lifecycleStep` in every action that touches the kernel state.
 - **Compiled checking.** Not available. Veil compiles a checker only for a `module` file, and the
   compiled checker links the package's C library, whose sources do not compile in the sandbox
-  (`lean.h` cannot find `stddef.h`, and `c/shim.c` needs the macOS SDK). Moving `-lyaml` from the
+  (`lean.h` cannot find `stddef.h`, and `src/c/shim.c` needs the macOS SDK). Moving `-lyaml` from the
   package to the executables does not change this, so the lakefile is unchanged.
 - **Flip.** Make a kernel a `module` with public, unexposed definitions; its spec can then be a
   `module` and use `#model_check compiled` once the C library builds on the host.
@@ -39,14 +39,14 @@ package root, and the quoted lines are from those files.
   Nothing in `abort()` clears the queues; `clearQueue()` is a separate command
   (`dist/core/agent-session.js:2046-2053`). Before the fix, LeanPi's end of run continued
   whenever a queue was not empty and cleared `Runtime.cancelled`
-  (`LeanPiSpec/Lifecycle.lean`, run R1 on the old behaviour: prompt, steer, abort, turn, end,
+  (`src/lean/Specs/Models/Lifecycle.lean`, run R1 on the old behaviour: prompt, steer, abort, turn, end,
   settle, continue, then the kernel abort lands and the next turn starts uncancelled).
   Recording the kernel abort after setting the external flag also allowed a settlement that
   already saw cancellation to take a queued follow-up. LeanPi now records the kernel abort
   first and sets the flag under the same lifecycle mutex as the continuation claim. If the
   abort gets the mutex first, settlement leaves the follow-up queued (`lateAbortRecord` pins
   the old order). This ordering covers the settlement claim. Inside an active agent turn,
-  cancellation is read before separate steering and follow-up drains (`LeanPi/Agent.lean:214–222`).
+  cancellation is read before separate steering and follow-up drains (`src/lean/Code/LeanPi/Agent.lean:214–222`).
   A reader abort between the read and drain can still precede a queued message emission.
 - **Flip.** Moving the two flag writes ahead of the kernel abort outside the mutex restores
   the split schedule. `abortContinues := true` restores continuation after a recorded abort.
@@ -244,7 +244,7 @@ package root, and the quoted lines are from those files.
   constructor; code anywhere else may only call the minters (the initial state and the step
   function), and the generated wrappers stay constructor-like, so calling them elsewhere fails
   the audit.
-- **Flip.** Leave `kernel` and `proofs` unset in the witness entry of `LeanPi.lean`, and pin the
+- **Flip.** Leave `kernel` and `proofs` unset in the witness entry of `src/lean/Code/LeanPi.lean`, and pin the
   referrers the build then prints.
 
 ## D17. A `compact` task that ends late
@@ -428,8 +428,8 @@ package root, and the quoted lines are from those files.
 - **Evidence.** Pi calls `writeFileSync(path, next, "utf-8")` for settings
   (`dist/core/settings-manager.js:156–170`) and calls `writeFileSync` on the trust path
   (`dist/core/trust-manager.js:101–110,194–207`). LeanPi calls `FileIO.writeInPlace`
-  (`LeanPi/Settings.lean:123–129,134–143`). Its shim opens or creates the file, calls
-  `ftruncate(fd, 0)`, then loops on `write` (`c/shim.c:244–279`, pinned by checksum).
+  (`src/lean/Code/LeanPi/Settings.lean:123–129,134–143`). Its shim opens or creates the file, calls
+  `ftruncate(fd, 0)`, then loops on `write` (`src/c/shim.c:244–279`, pinned by checksum).
 - **Flip.** Split `Write` into open/create, truncate and byte-write actions and expose the
   intermediate contents to readers and competing writers.
 
@@ -473,8 +473,8 @@ package root, and the quoted lines are from those files.
   holder's late ticks plus the window's.
   The auth.json model charges a holder only while it is overdue, so a LeanPi refresher polling on
   time holds its lock across ticks at zero stall (D38); K10 assumes `MaxPause + MaxGap ≤ 8`.
-- **Evidence.** "One staller per run" (`LeanPiSpec/ConfigLock.lean:210-220`,
-  `LeanPiSpec/AuthLock.lean:189-192`) says nothing about a run with more processes. In the
+- **Evidence.** "One staller per run" (`src/lean/Specs/Models/ConfigLock.lean:210-220`,
+  `src/lean/Specs/Models/AuthLock.lean:189-192`) says nothing about a run with more processes. In the
   settings and trust model each tick charges every holder, so a held lock's age never exceeds
   its holder's late ticks (`ConfigLockAll`, clause `age_late`).
   The bound is sharp in the new model: `ConfigLockKernel` replays ten ticks at `MaxPause = 10`,
@@ -526,11 +526,11 @@ package root, and the quoted lines are from those files.
   written over the client's three fields. It reaches the helpers with `conv => whnf` and folds
   the resulting `if` back with `rec_decide`. The K8 theorems and the refinement proofs reason
   through `stepView` only.
-- **Evidence.** `open private … from` comes from Batteries, which `LeanPi/` does not import;
-  `Main` imports `LeanPi.Verified`, which imports `LockTheorems`, so the import would reach the
+- **Evidence.** `open private … from` comes from Batteries, which `src/lean/Code/LeanPi/` does not import;
+  `Main` imports `Proofs.Code.Verified`, which imports `LockTheorems`, so the import would reach the
   executable. `lockStep_view` takes about 3 s.
 - **Flip.** Make `retry` and `resume` public and add them to the `LockClient` minters in
-  `LeanPi.lean`.
+  `src/lean/Code/LeanPi.lean`.
 
 ## D34. What the settings and trust model abstracts
 
@@ -573,7 +573,7 @@ package root, and the quoted lines are from those files.
 
 - **Question.** Besides `veil.smt.trust true`, which options can make a check pass without a
   proof?
-- **Default.** `scripts/CheckSmtTrust.lean` also rejects `veil.synthesizer.trust` set to
+- **Default.** `src/lean/Proofs/Audit/CheckSmtTrust.lean` also rejects `veil.synthesizer.trust` set to
   anything but `false` (the invariant search taking solver answers on faith) and
   `veil.violationIsError` set to anything but `true` (a failed verification condition reported
   as information, which does not fail the build).
@@ -596,7 +596,7 @@ package root, and the quoted lines are from those files.
     polls on time is not late while it waits for its response, at any stall. A tick also charges
     every process between a stat that found a lock and its clock read (`Clock1`), at most `MaxGap`
     per window; a stat that finds no lock reads no clock (Pi retries `mkdir` on `ENOENT`; LeanPi
-    reports `.statResult false 0`, `LeanPi/Auth.lean:457`) and is not charged. The
+    reports `.statResult false 0`, `src/lean/Code/LeanPi/Auth.lean:457`) and is not charged. The
     assumption `stall_bound` is `MaxPause + MaxGap ≤ 8`: LeanPi touches its lock once 2 s have
     passed since its last sample, so the age a clock read judges is at most
     `MaxPause + 2 + MaxGap` s, within Pi's sync stale threshold and both async ones:
@@ -609,13 +609,13 @@ package root, and the quoted lines are from those files.
   - `auth.json` exists at the start and holds both modelled providers' entries. Pi writes `{}`
     without the lock when the file is missing
     (`ensureFileExists`, `dist/core/auth-storage.js:40-43`, called at 63-65 and 126-127), as
-    LeanPi's `storeOAuth` creates it first (`ensureAuthFile`, `LeanPi/Auth.lean:657`).
+    LeanPi's `storeOAuth` creates it first (`ensureAuthFile`, `src/lean/Code/LeanPi/Auth.lean:657`).
   - Providers are disjoint: LeanPi refreshers refresh provider A, Pi writers write provider B
     only. Pi's `modify` and `delete` reach any provider (`auth-storage.js:386-413`).
   - Token versions: a refresh reads version `v` and stores `v + 1`, and the server spends `v`'s
     refresh token (`spent`). `no_refresh_reuse` is about these modelled versions. For real
     tokens it also needs the server to rotate the refresh token on each refresh: LeanPi stores
-    whatever nonempty refresh token it gets back (`LeanPi/OAuth.lean:152-158`). A successful
+    whatever nonempty refresh token it gets back (`src/lean/Code/LeanPi/OAuth.lean:152-158`). A successful
     spend is published before unlock: a lost response and a failed byte check of LeanPi's
     staged file are not modelled, as in `AuthLock`.
   - Pi's probe: a sync adapter is new for each `lockSync` call (`createSyncFs`), so it probes
@@ -695,8 +695,8 @@ package root, and the quoted lines are from those files.
 - **Default.** One record variable `s` whose fields are the fields of `ConfigLock`'s state, and
   one TLA+ action per Veil action, in the same order and with the same sequential updates.
   LeanPi's client is `stepView` with `LockConfig.config` (D33), written for the events the model
-  sends. `scripts/tlc-check.sh` reads every `#model_check` run of `LeanPiSpec/ConfigLock.lean`
-  and `LeanPiSpec/ConfigLockTen.lean` with its pinned message, runs TLC with the same
+  sends. `scripts/tlc-check.sh` reads every `#model_check` run of `src/lean/Specs/Models/ConfigLock.lean`
+  and `src/lean/Specs/Models/ConfigLockTen.lean` with its pinned message, runs TLC with the same
   constants, and requires: for a run with no violation, no error and the same number of distinct
   states; for a failing run, a first reported violation of one of the properties Veil names, and
   a violation of each of them when TLC checks it alone. Veil stops at its first violating state,
@@ -705,10 +705,10 @@ package root, and the quoted lines are from those files.
   own deadlock check is off, and the invariant `quiet_at_deadlock` requires a state with no
   successor to be quiet. No symmetry or view reduction is used. The script reads exactly one run
   per `#model_check` and fails on any command or pinned message it cannot pair. It reads the runs
-  with Lean's parser (`scripts/ReadModelChecks.lean`, no elaboration): comments and string
+  with Lean's parser (`src/lean/Proofs/Audit/ReadModelChecks.lean`, no elaboration): comments and string
   literals are not live commands, so a run inside one fails the count, and each pinned message
   must belong to a `#guard_msgs ... in` that wraps the `#model_check` directly. It pins
-  `LeanPi/Lock.lean`, both Veil files, `LeanPiSpec/LockModel.lean` (which gives the Veil runs
+  `src/lean/Code/LeanPi/Lock.lean`, both Veil files, `src/lean/Specs/Models/LockModel.lean` (which gives the Veil runs
   `configStep`) and the TLA+ file by checksum. `lake build LeanPiSpec` checks each pinned message
   against Veil (`#guard_msgs`); the script checks the same messages against TLC. It is not part of
   `scripts/fv-check.sh`: it needs Java and TLC (D36).
@@ -723,8 +723,8 @@ package root, and the quoted lines are from those files.
 ## D41. Where the ten-attempt run lives
 
 - **Question.** The settings and trust runs give each client two attempts (D25). Where does a
-  run at production's ten attempts go, with `LeanPiSpec/ConfigLock.lean` unchanged?
-- **Default.** In `LeanPiSpec/ConfigLockTen.lean`, a verbatim copy of `ConfigLock`'s model under
+  run at production's ten attempts go, with `src/lean/Specs/Models/ConfigLock.lean` unchanged?
+- **Default.** In `src/lean/Specs/Models/ConfigLockTen.lean`, a verbatim copy of `ConfigLock`'s model under
   the module name `ConfigLockTen`, with one run: settings present, a 10-tick stall,
   `attempts := 10`. That counts LeanPi's `mkdir` calls and Pi's outer `lockSync` attempts
   (`acquireLockSyncWithRetry`, `dist/core/settings-manager.js:126-149`;
@@ -733,7 +733,7 @@ package root, and the quoted lines are from those files.
   removal (`Mkdir0`).
   A `#guard` compares the text from the `veil module` line to `#gen_spec` in both files, and the
   file imports `ConfigLock` so that Lake rebuilds it, and runs the guard, when `ConfigLock.lean`
-  changes. This follows `LeanPiSpecSlow/AuthLockThreshold.lean`.
+  changes. This follows `src/lean/Specs/Slow/AuthLockThreshold.lean`.
 - **Evidence.** `#model_check` runs only inside its module's block ("You cannot #model_check
   outside of a Veil module!"). A file that imports `ConfigLock` and opens
   `veil module ConfigLock` again gets an empty module ("The specification of module ConfigLock
@@ -747,14 +747,14 @@ package root, and the quoted lines are from those files.
   it catch a stage-D replay that was weakened, when the replays run only in
   `lake build LeanPiSpec`?
 - **Default.** `STAGE_D_PINS` pins each registered stage-D tag by checksum of source that
-  `scripts/CheckStageD.lean` delimits with Lean's own parser, as `scripts/CheckMutants.lean`
+  `src/lean/Proofs/Audit/CheckStageD.lean` delimits with Lean's own parser, as `src/lean/Proofs/Audit/CheckMutants.lean`
   reads mutant guards: from the end of the previous registered stage-D command in the file (the
   definitions a replay uses, such as its schedule) through the end of the tagged command, which
   must be a `#guard`, `#guard_msgs` or `#model_check` command standing on its own. A
   continuation such as `|| true`, after a blank line or a comment, is part of the parsed command;
   an enclosing command such as `#guard_msgs (drop all) in` before the tag fails the check; a
   `-- ledger:` comment that is not a registered tag is not a boundary. The script parses without
-  elaborating, like `scripts/CheckSmtTrust.lean`, which already loads Veil. fv-check does not
+  elaborating, like `src/lean/Proofs/Audit/CheckSmtTrust.lean`, which already loads Veil. fv-check does not
   build `LeanPiSpec`: that would run `ConfigLockAll`'s 374 solver checks and build the stage-D
   modules in every `tests/run.sh` run. The system the replays run (`step`) and the theorems are
   checked by `lake build LeanPiSpec`, which the completion check runs.
@@ -764,4 +764,4 @@ package root, and the quoted lines are from those files.
   verdict's tag; `#guard_msgs (drop all) in` before the K11 passing tag; `-- ledger: ignored`
   and `|| true` after the K11 mutant. A script outside the repository applies each edit to a
   scratch clone and expects the failure.
-- **Flip.** Add `lake build LeanPiSpec.ConfigLockKernel` to `check_build`.
+- **Flip.** Add `lake build Proofs.Models.ConfigLockKernel` to `check_build`.

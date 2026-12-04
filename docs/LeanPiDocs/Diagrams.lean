@@ -25,7 +25,7 @@ private def turnLoopDiagramSvg : String := r##"
 
     <!-- Entry modes -->
     <rect x="20" y="56" width="150" height="92" rx="8" fill="#f8fafc" stroke="#64748b" stroke-width="1.6" stroke-dasharray="4 3"/>
-    <text x="95" y="79" text-anchor="middle" font-size="13" font-weight="700" fill="#0f172a">Main.lean</text>
+    <text x="95" y="79" text-anchor="middle" font-size="13" font-weight="700" fill="#0f172a">src/lean/Code/Main.lean</text>
     <text x="95" y="99" text-anchor="middle" font-size="11" fill="#475569">interactive (TUI)</text>
     <text x="95" y="115" text-anchor="middle" font-size="11" fill="#475569">text / -p, json, rpc</text>
     <text x="95" y="131" text-anchor="middle" font-size="11" fill="#475569">login, packages</text>
@@ -165,7 +165,7 @@ private def bindingDiagramSvg : String := r##"
     <!-- Build-time guards bar -->
     <rect x="24" y="244" width="852" height="58" rx="8" fill="#fefce8" stroke="#a16207" stroke-width="1.6"/>
     <text x="450" y="267" text-anchor="middle" font-size="12.5" font-weight="700" fill="#854d0e">Build-time binding checks</text>
-    <text x="450" y="287" text-anchor="middle" font-size="11" fill="#713f12">LeanPi.Audit.run (constructor &amp; extern audit) · LeanPi.Verified (#print axioms &amp; forgery checks) · scripts/fv-check.sh (35 CITED_SPANS, 25 STAGE_D_PINS)</text>
+    <text x="450" y="287" text-anchor="middle" font-size="11" fill="#713f12">LeanPi.Audit.run (constructor &amp; extern audit) · Proofs.Code.Verified (#print axioms &amp; forgery checks) · scripts/fv-check.sh (35 CITED_SPANS, 25 STAGE_D_PINS)</text>
 
     <!-- Arrows -->
     <path d="M 272 104 L 343 104" fill="none" stroke="#334155" stroke-width="1.8" marker-end="url(#bd-arrow)"/>
@@ -259,7 +259,7 @@ private def compactionSliceDiagramSvg : String := r##"
     <!-- Row 2 label below boxes so no arrow crosses it -->
     <text x="20" y="244" font-size="12.5" font-weight="700" fill="#0f172a">projectEntries output: compaction :: ((first :: kept).filter eligible ++ post)</text>
   </svg>
-  <figcaption>How <code>projectEntries</code> projects the fixture branch in <code>LeanPi/Session.lean:593-619</code>. Entries before <code>u2</code> (<code>u1</code>, <code>a1</code>) and ineligible entries between <code>u2</code> and <code>c1</code> (<code>c0</code>, <code>s1</code>) are dropped, while <code>b1</code> appended on the live session during RPC summarization stays.</figcaption>
+  <figcaption>How <code>projectEntries</code> projects the fixture branch in <code>src/lean/Code/LeanPi/Session.lean:593-619</code>. Entries before <code>u2</code> (<code>u1</code>, <code>a1</code>) and ineligible entries between <code>u2</code> and <code>c1</code> (<code>c0</code>, <code>s1</code>) are dropped, while <code>b1</code> appended on the live session during RPC summarization stays.</figcaption>
 </figure>
 "##
 
@@ -338,7 +338,7 @@ private def r8SequenceDiagramSvg : String := r##"
     <text x="671" y="372" text-anchor="middle" font-size="11" fill="#166534">manual stays true; no prompt can start</text>
     <text x="671" y="387" text-anchor="middle" font-size="11" font-weight="600" fill="#14532d">(3,919 states pass with no violation).</text>
   </svg>
-  <figcaption>Candidate race R8 found by <code>LeanPiSpec/Lifecycle.lean</code>. <code>Runtime.compact</code> allocates inner generation 2 with <code>compactBegin false</code> and clears <code>manual</code> via <code>compactEnd 2</code>; an intervening prompt replaces compact 1 in <code>jobs.active</code>, so a second <code>compact</code> can allocate generation 3 while the first task's outer <code>compactEnd 1</code> is still pending, and the generation check makes that delayed call do nothing.</figcaption>
+  <figcaption>Candidate race R8 found by <code>src/lean/Specs/Models/Lifecycle.lean</code>. <code>Runtime.compact</code> allocates inner generation 2 with <code>compactBegin false</code> and clears <code>manual</code> via <code>compactEnd 2</code>; an intervening prompt replaces compact 1 in <code>jobs.active</code>, so a second <code>compact</code> can allocate generation 3 while the first task's outer <code>compactEnd 1</code> is still pending, and the generation check makes that delayed call do nothing.</figcaption>
 </figure>
 "##
 
@@ -357,7 +357,7 @@ private def lockProofArchDiagramSvg : String := r##"
 
     <!-- Pure Kernel (left) -->
     <rect x="20" y="102" width="214" height="152" rx="10" fill="#fef3c7" stroke="#b45309" stroke-width="2"/>
-    <text x="127" y="130" text-anchor="middle" font-size="13.5" font-weight="700" fill="#78350f">LeanPi/Lock.lean</text>
+    <text x="127" y="130" text-anchor="middle" font-size="13.5" font-weight="700" fill="#78350f">src/lean/Code/LeanPi/Lock.lean</text>
     <text x="127" y="152" text-anchor="middle" font-size="11.5" fill="#92400e">lockStep .real</text>
     <text x="127" y="176" text-anchor="middle" font-size="10.5" fill="#475569">LockConfig.config (10s, 10x)</text>
     <text x="127" y="194" text-anchor="middle" font-size="10.5" fill="#475569">LockConfig.auth (30s, 2s)</text>
@@ -376,11 +376,11 @@ private def lockProofArchDiagramSvg : String := r##"
     <text x="408" y="156" text-anchor="middle" font-size="12.5" font-weight="700" fill="#4c1d95">LockTheorems (K8)</text>
     <text x="408" y="176" text-anchor="middle" font-size="10.5" fill="#5b21b6">lockStep matches stepView (D33)</text>
     <text x="408" y="194" text-anchor="middle" font-size="10.5" fill="#334155">6 gate theorems over every Lock.Run</text>
-    <text x="408" y="210" text-anchor="middle" font-size="10" fill="#475569">Axioms pinned in LeanPi/Verified.lean</text>
+    <text x="408" y="210" text-anchor="middle" font-size="10" fill="#475569">Axioms pinned in src/lean/Proofs/Code/Verified.lean</text>
 
     <!-- Middle bottom: LockModel wrappers -->
     <rect x="284" y="246" width="248" height="92" rx="10" fill="#e0e7ff" stroke="#4338ca" stroke-width="1.8"/>
-    <text x="408" y="270" text-anchor="middle" font-size="12.5" font-weight="700" fill="#312e81">LeanPiSpec/LockModel.lean</text>
+    <text x="408" y="270" text-anchor="middle" font-size="12.5" font-weight="700" fill="#312e81">src/lean/Specs/Models/LockModel.lean</text>
     <text x="408" y="290" text-anchor="middle" font-size="11" fill="#3730a3">configStep · authStep</text>
     <text x="408" y="308" text-anchor="middle" font-size="10" fill="#475569">Steps LeanPi in Veil &amp; kernel systems</text>
     <text x="408" y="324" text-anchor="middle" font-size="10" fill="#475569">Hand-modelled Pi 1.5.2 contenders</text>
