@@ -35,5 +35,5 @@ Specs.BoundedPromptRuns.boundedPromptSettlement	Lifecycle.settles.ast
 Specs.BoundedSettingsLocks.boundedSettingsUpdates	ConfigLock.data_kept
 Specs.BoundedSettingsLocks.boundedTrustUpdates	ConfigLock.distrust_kept
 Specs.BoundedSettingsLocks.boundedSettingsWithTenAttempts	ConfigLockTen.data_kept
-Specs.BoundedCredentialsLocks.boundedCredentialFreshness	AuthLock.lean_fresh_commit
-Specs.BoundedCredentialsLocks.boundedCredentialSiblingPreservation	AuthLock.lean_sibling
+Specs.BoundedCredentialsLocks.boundedCredentialFreshness	AuthLock.lean_fresh_commit	[writer](SecondarySpecs/Models/AuthLock.lean#L790-L795), [refresher](SecondarySpecs/Models/AuthLock.lean#L816-L821), [nine-tick check](SecondarySpecs/Slow/AuthLockThreshold.lean#L689-L695), [model copy guard](SecondarySpecs/Slow/AuthLockThreshold.lean#L711-L714)
+Specs.BoundedCredentialsLocks.boundedCredentialSiblingPreservation	AuthLock.lean_sibling	[zero-stall check](SecondarySpecs/Models/AuthLock.lean#L790-L795), [eight-tick check](SecondarySpecs/Slow/AuthLockThreshold.lean#L664-L671), [model copy guard](SecondarySpecs/Slow/AuthLockThreshold.lean#L711-L714)

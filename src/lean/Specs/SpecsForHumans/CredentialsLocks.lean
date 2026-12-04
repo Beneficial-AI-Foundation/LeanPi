@@ -5,14 +5,14 @@ namespace Specs.CredentialsLocks
 open LeanPi.Lock AuthLockKernel
 
 /-- PRIMARY SPEC
-In the hand-written model with any finite number of LeanPi refreshers, Pi startup readers
-and Pi writers, no Pi refresher and no lock initially, take the total of the per-hold stall
-and the stall between inspecting the lock and reading the clock to be at most eight whole
-ticks. LeanPi commits or removes only its own lock and does not commit after losing it in an
-earlier tick. No process judges a lock stale or enters stale removal. Token versions are
-not used twice or lowered, and the other provider entry survives. Directory creation is
-atomic, the file already exists, Pi writes only the other provider entry, and successful
-refreshes publish a new token version before unlocking.
+In the hand-written model with LeanPi's production lock client, any finite number of LeanPi
+refreshers, Pi startup readers and Pi writers, no Pi refresher and no lock initially, take
+the total of the per-hold stall and the stall between inspecting the lock and reading the clock
+to be at most eight whole ticks. LeanPi commits or removes only its own lock and does not
+commit after losing it in an earlier tick. No process judges a lock stale or enters stale
+removal. Token versions are not used twice or lowered, and the other provider entry survives.
+Directory creation is atomic and the file already exists. Pi writes only the other provider
+entry, and successful refreshes publish a new token version before unlocking.
 -/
 def productionCredentialsLocks : Prop :=
   ∀ {P : Type} [DecidableEq P] [Inhabited P] (pr : Params P) (_hv : pr.variant = .real) (_hall : ∀ p, p ∈ pr.procs)
@@ -26,10 +26,10 @@ def productionCredentialsLocks : Prop :=
 
 /-- PRIMARY SPEC
 In the hand-written authentication-lock system, including runs with Pi refreshers, a
-LeanPi process cannot commit after its lock was removed in an earlier tick if it recorded
-the right lock after creation and renewal, its checks never mistook a replacement lock
-with the same timestamp for its own, and its rename went through in the same whole tick
-as its preceding check.
+LeanPi process using the production lock client cannot commit after its lock was removed
+in an earlier tick if it recorded the right lock after creation and renewal, its checks
+never mistook a replacement lock with the same timestamp for its own, and its rename
+went through in the same whole tick as its preceding check.
 -/
 def credentialsFreshnessConditions : Prop :=
   ∀ {P : Type} [DecidableEq P] [Inhabited P] (pr : Params P) (_hv : pr.variant = .real)
