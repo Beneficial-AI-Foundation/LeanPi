@@ -20,12 +20,16 @@ private def throughProofs (env : Environment) (initial : NameSet) : NameSet := I
   let mut pending := initial.toList
   while let helper :: rest := pending do
     pending := rest
-    if (moduleName env helper).startsWith "Proofs." then
-      let some info := env.find? helper | continue
-      for dependency in (references info).toList do
-        unless used.contains dependency do
-          used := used.insert dependency
-          pending := dependency :: pending
+    let some info := env.find? helper | continue
+    let owner := moduleName env helper
+    let dependencies :=
+      if owner.startsWith "Proofs." then references info
+      else if owner.startsWith "LeanPi." && info.isTheorem then info.type.getUsedConstantsAsSet
+      else {}
+    for dependency in dependencies.toList do
+      unless used.contains dependency do
+        used := used.insert dependency
+        pending := dependency :: pending
   return used
 
 private def isPredicate (env : Environment) (name : Name) : Bool :=
@@ -57,6 +61,7 @@ run_cmd do
     "Each row links a specification to its existing theorem or model predicate. The dependencies",
     "include secondary definitions used directly by the claim or its evidence. They also include",
     "secondary predicates and theorems used by proof helpers, and predicates kept beside the code.",
+    "For theorem helpers beside the code, the graph includes the predicates in their statements.",
     "When the proof uses another listed theorem, the row names that theorem’s specification.",
     "The model modules keep the state definitions, assumptions, and concrete check runs together.", "",
     "| Role | Specification | Evidence | Dependencies |", "| --- | --- | --- | --- |"]
