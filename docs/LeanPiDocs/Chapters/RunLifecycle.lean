@@ -15,7 +15,7 @@ open Informal
 #doc (Manual) "The pure run-lifecycle kernel" =>
 
 This chapter walks through LeanPi's first concurrency kernel: the shared run-lifecycle state machine (`src/lean/Code/LeanPi/Lifecycle.lean`) and the theorems proved over all event sequences (`src/lean/Proofs/Code/LifecycleTheorems.lean`).
-Chapter 6 follows the threads that call this kernel in `src/lean/Specs/Models/Lifecycle.lean`.
+Chapter 6 follows the threads that call this kernel in `src/lean/Specs/SecondarySpecs/Models/Lifecycle.lean`.
 
 :::group "lifecycle_kernel"
 The pure run lifecycle state, events, effects, and transition function in `src/lean/Code/LeanPi/Lifecycle.lean`.

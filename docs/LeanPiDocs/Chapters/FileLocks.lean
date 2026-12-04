@@ -81,10 +81,10 @@ Production always passes `LockVariant.real`, where all four mutant switches are 
 :::
 ::::
 
-The Veil lock models step LeanPi's process through two thin wrappers around `LeanPi.Lock.lockStep` in `src/lean/Specs/Models/LockModel.lean` alongside hand-transcribed Pi processes.
+The Veil lock models step LeanPi's process through two thin wrappers around `LeanPi.Lock.lockStep` in `src/lean/Specs/SecondarySpecs/Models/LockModel.lean` alongside hand-transcribed Pi processes.
 
 ::::definition "lock_model_wrappers" (parent := "lock_finite") (uses := "lock_step")
-:::LeanPiDocs.rangePair "LockModel.authStep & configStep" (path := "src/lean/Specs/Models/LockModel.lean") (startLine := 16) (endLine := 24) (hash := "bd67538d717d8177")
+:::LeanPiDocs.rangePair "LockModel.authStep & configStep" (path := "src/lean/Specs/SecondarySpecs/Models/LockModel.lean") (startLine := 16) (endLine := 24) (hash := "bd67538d717d8177")
 `authStep` calls `lockStep v .auth` directly.
 `configStep attempts` calls `lockStep v` with `LockConfig.config` parameterized by `attempts` (set to `2` in `ConfigLock` to keep the finite state space small, D25).
 :::
@@ -92,24 +92,24 @@ The Veil lock models step LeanPi's process through two thin wrappers around `Lea
 
 # Finite checks for `settings.json` and `trust.json` (K2-K7)
 
-`src/lean/Specs/Models/ConfigLock.lean` models one LeanPi writer and one Pi writer (`lockSync` from `proper-lockfile` 4.1.2, D26), each writing one disjoint current-schema key under a one-second tick clock with atomic publication (D28), `attempts := 2`, zero-tick retries, and at most one process stalling for `MaxPause` whole ticks in total.
+`src/lean/Specs/SecondarySpecs/Models/ConfigLock.lean` models one LeanPi writer and one Pi writer (`lockSync` from `proper-lockfile` 4.1.2, D26), each writing one disjoint current-schema key under a one-second tick clock with atomic publication (D28), `attempts := 2`, zero-tick retries, and at most one process stalling for `MaxPause` whole ticks in total.
 Pi's `lockSync` creates a fresh filesystem wrapper on each call, so its mtime-precision probe runs `fs.utimes` followed by `fs.stat`, and LeanPi can interleave between those two steps (D26).
 
 ::::theorem "veil_config_lock_finite" (parent := "lock_finite") (uses := "lock_model_wrappers")
-:::LeanPiDocs.rangePair "ConfigLock properties & K2" (path := "src/lean/Specs/Models/ConfigLock.lean") (startLine := 435) (endLine := 466) (hash := "7e17e578c7581812")
+:::LeanPiDocs.rangePair "ConfigLock properties & K2" (path := "src/lean/Specs/SecondarySpecs/Models/ConfigLock.lean") (startLine := 435) (endLine := 466) (hash := "7e17e578c7581812")
 With two writers and `attempts := 2` under `LockVariant.real`, existing `settings.json` at zero stall (K2) passes all four safety invariants (`data_kept`, `distrust_kept`, `lean_commit_owned`, `lean_release_own`) in 122 states.
 :::
-:::LeanPiDocs.rangePair "ConfigLock K3 & K6 (absent settings)" (path := "src/lean/Specs/Models/ConfigLock.lean") (startLine := 486) (endLine := 518) (hash := "e6c23cefe0c0659e")
+:::LeanPiDocs.rangePair "ConfigLock K3 & K6 (absent settings)" (path := "src/lean/Specs/SecondarySpecs/Models/ConfigLock.lean") (startLine := 486) (endLine := 518) (hash := "e6c23cefe0c0659e")
 Absent `settings.json` at zero stall (K3, K6) fails `data_kept`: Pi checks `existsSync`, sees no file, and computes its new file content *before* taking the lock, overwriting LeanPi's intervening update (D23).
 Turning on the Pi-model switch `piLockFirst := true` passes in 122 states.
 :::
-:::LeanPiDocs.rangePair "ConfigLock K4 (present trust.json)" (path := "src/lean/Specs/Models/ConfigLock.lean") (startLine := 555) (endLine := 562) (hash := "6922341ffbfe4d68")
+:::LeanPiDocs.rangePair "ConfigLock K4 (present trust.json)" (path := "src/lean/Specs/SecondarySpecs/Models/ConfigLock.lean") (startLine := 555) (endLine := 562) (hash := "6922341ffbfe4d68")
 Existing `trust.json` at zero stall (K4) passes in 122 states, preserving both the initial distrust value (`some false`) and LeanPi's update alongside Pi's unrelated entry.
 :::
-:::LeanPiDocs.rangePair "ConfigLock K5 (absent trust.json)" (path := "src/lean/Specs/Models/ConfigLock.lean") (startLine := 582) (endLine := 589) (hash := "4a595f76a4485111")
+:::LeanPiDocs.rangePair "ConfigLock K5 (absent trust.json)" (path := "src/lean/Specs/SecondarySpecs/Models/ConfigLock.lean") (startLine := 582) (endLine := 589) (hash := "4a595f76a4485111")
 Absent `trust.json` at zero stall (K5) also passes in 122 states because Pi's `trust.json` writer acquires the lock before reading the file.
 :::
-:::LeanPiDocs.rangePair "ConfigLock K7 (10/11-tick threshold)" (path := "src/lean/Specs/Models/ConfigLock.lean") (startLine := 609) (endLine := 688) (hash := "987e241b2860b034")
+:::LeanPiDocs.rangePair "ConfigLock K7 (10/11-tick threshold)" (path := "src/lean/Specs/SecondarySpecs/Models/ConfigLock.lean") (startLine := 609) (endLine := 688) (hash := "987e241b2860b034")
 For the stall threshold (K7, one process stalling for at most `MaxPause` whole ticks in total), settings-present, trust-present, and trust-absent all pass at `MaxPause := 10` (7,287 states each).
 At `MaxPause := 11`, a stale takeover breaks `lean_commit_owned` and `data_kept` (and `distrust_kept` on the trust runs).
 :::
@@ -119,15 +119,15 @@ Two modelling limits apply to K2 through K7: each 20 ms retry costs zero model t
 
 # Finite checks for `auth.json` (K1)
 
-`src/lean/Specs/Models/AuthLock.lean` and `src/lean/Specs/Slow/AuthLockThreshold.lean` model fixed mixes of one operation per active process among four roles: Pi's startup reader (`10 s` synchronous stale cutoff), Pi's writer (updating provider B), Pi's OAuth refresher (`15 s` async update timer), and LeanPi's OAuth refresher (`lockStep .real .auth`, `30 s` stale cutoff, `2 s` renewals, pre-commit ownership check).
+`src/lean/Specs/SecondarySpecs/Models/AuthLock.lean` and `src/lean/Specs/SecondarySpecs/Slow/AuthLockThreshold.lean` model fixed mixes of one operation per active process among four roles: Pi's startup reader (`10 s` synchronous stale cutoff), Pi's writer (updating provider B), Pi's OAuth refresher (`15 s` async update timer), and LeanPi's OAuth refresher (`lockStep .real .auth`, `30 s` stale cutoff, `2 s` renewals, pre-commit ownership check).
 
 ::::theorem "veil_auth_lock_finite" (parent := "lock_finite") (uses := "lock_model_wrappers")
-:::LeanPiDocs.rangePair "AuthLock invariant groups" (path := "src/lean/Specs/Models/AuthLock.lean") (startLine := 742) (endLine := 768) (hash := "6ea5ec7c25e99205")
+:::LeanPiDocs.rangePair "AuthLock invariant groups" (path := "src/lean/Specs/SecondarySpecs/Models/AuthLock.lean") (startLine := 742) (endLine := 768) (hash := "6ea5ec7c25e99205")
 `AuthLock` groups its safety clauses into four toggles (`checkPi`, `checkLeanLock`, `checkLeanFresh`, `checkLeanData`) so each run can test one group in isolation.
 Each breach predicate asserts that the named failure flag stays `false` (`¬ bad p CommitOwned` means process `p` never committed without owning the lock; `¬ bad p StaleCommit` means `p` never committed after losing its lock on an earlier tick).
 :::
-:::LeanPiDocs.rangePair "AuthLock runs 1-3 & mutation controls" (path := "src/lean/Specs/Models/AuthLock.lean") (startLine := 772) (endLine := 871) (hash := "1e29a6ecc92ab285")
-At `MaxPause := 0` in `src/lean/Specs/Models/AuthLock.lean` (D24):
+:::LeanPiDocs.rangePair "AuthLock runs 1-3 & mutation controls" (path := "src/lean/Specs/SecondarySpecs/Models/AuthLock.lean") (startLine := 772) (endLine := 871) (hash := "1e29a6ecc92ab285")
+At `MaxPause := 0` in `src/lean/Specs/SecondarySpecs/Models/AuthLock.lean` (D24):
 
 - *Run 1 (Pi alone: startup reader + writer + refresher):* fails a Pi invariant (`pi_*`) at zero stall because Pi's startup reader removes Pi's refresher lock at 11 s before Pi's 15 s update timer fires.
 - *Run 2 (LeanPi + Pi startup + Pi writer, no Pi refresher):* all invariants pass in 100,096 states.
@@ -138,7 +138,7 @@ At `MaxPause := 0` in `src/lean/Specs/Models/AuthLock.lean` (D24):
 
 ## Stall thresholds for `auth.json`
 
-A separate slow module, {LeanPiDocs.sourceLink "src/lean/Specs/Slow/AuthLockThreshold.lean" (anchor := "#L664-L704")}[src/lean/Specs/Slow/AuthLockThreshold.lean], keeps a verbatim copy of the `AuthLock` model (checked at build time by `#guard`) and explores stall budgets with LeanPi, Pi's startup reader, and Pi's writer (one staller, no Pi refresher):
+A separate slow module, {LeanPiDocs.sourceLink "src/lean/Specs/SecondarySpecs/Slow/AuthLockThreshold.lean" (anchor := "#L664-L704")}[src/lean/Specs/SecondarySpecs/Slow/AuthLockThreshold.lean], keeps a verbatim copy of the `AuthLock` model (checked at build time by `#guard`) and explores stall budgets with LeanPi, Pi's startup reader, and Pi's writer (one staller, no Pi refresher):
 
 - At `MaxPause := 8` whole ticks, every Pi and LeanPi invariant passes in 5,487,352 states.
 - At `MaxPause := 9`, a LeanPi lock invariant and a LeanPi data invariant fail while `lean_fresh_commit` still passes in 7,181,163 states.
@@ -222,22 +222,22 @@ Rows K9 through K11 charge stalls per *hold* and per *stat window* instead (D30)
 - A process in neither a hold nor a stat window may be late without limit. The clock advances only while every charged process has budget remaining.
 
 Row K9 proves safety for `settings.json` and `trust.json` for any finite number of LeanPi and Pi writers (`type proc`), each updating its own current-schema key any number of times, under `MaxPause + MaxGap ≤ 10`.
-The verdict is the Lean theorem `ConfigLockKernel.safe_production` (pinned to `[propext, Classical.choice, Quot.sound]` in `src/lean/Proofs/Models/ConfigLockKernel.lean:1045-1048`), proved in two layers:
+The verdict is the Lean theorem `ConfigLockKernel.safe_production` (pinned to `[propext, Classical.choice, Quot.sound]` in `src/lean/Proofs/Models/ConfigLockKernel.lean:735-738`), proved in two layers:
 
-1. `src/lean/Specs/Models/ConfigLockAll.lean` is a Veil model over an uninterpreted `type proc` that abstracts client attempt counts (any retry may give up, D34). `#check_invariants` with `veil.smt.trust false` proves its 374 preservation conditions, one for each action and clause (372 replayed from `cvc5` inside Lean's kernel and two `Tick` goals proved by hand, D32). `ConfigLockAll.reachable_invariants` composes those conditions over every reachable state (D31).
-2. `src/lean/Proofs/Models/ConfigLockKernel.lean` gives every LeanPi process its own `LockClient` stepped by `LockModel.configStep` (`kstep pr = lockStep .real .config` when `pr.variant = .real` and `pr.attempts = 10`) and every Pi process its own attempt counter, with each stat, clock read, and `rmdir` as separate steps. `ConfigLockKernel.refines` proves that every step of this system maps to one step of `ConfigLockAll`, so `ConfigLockKernel.safe` holds for any attempt limit and any finite list `pr.procs` that names every process (D34, D35). `safe_production` specializes it to production's ten attempts.
+1. `src/lean/Specs/SecondarySpecs/Models/ConfigLockAll.lean` is a Veil model over an uninterpreted `type proc` that abstracts client attempt counts (any retry may give up, D34). `#check_invariants` with `veil.smt.trust false` proves its 374 preservation conditions, one for each action and clause (372 replayed from `cvc5` inside Lean's kernel and two `Tick` goals proved by hand, D32). `ConfigLockAll.reachable_invariants` composes those conditions over every reachable state (D31).
+2. `src/lean/Specs/SecondarySpecs/Models/ConfigLockSystem.lean` gives every LeanPi process its own `LockClient` stepped by `LockModel.configStep` (`kstep pr = lockStep .real .config` when `pr.variant = .real` and `pr.attempts = 10`) and every Pi process its own attempt counter, with each stat, clock read, and `rmdir` as separate steps. `ConfigLockKernel.refines` proves that every step of this system maps to one step of `ConfigLockAll`, so `ConfigLockKernel.safe` holds for any attempt limit and any finite list `pr.procs` that names every process (D34, D35). `safe_production` specializes it to production's ten attempts.
 
 ::::theorem "thm_lock_k9" (parent := "lock_unbounded") (uses := "lock_model_wrappers, thm_lock_k8_gates")
-:::LeanPiDocs.rangePair "ConfigLockAll safety clauses" (path := "src/lean/Specs/Models/ConfigLockAll.lean") (startLine := 371) (endLine := 375) (hash := "b056f8d7287e9e86")
-Under `assumption [stall_bound] MaxPause + MaxGap ≤ 10` (`src/lean/Specs/Models/ConfigLockAll.lean:112`), `ConfigLockAll` proves five safety clauses over every reachable state: no clock read judges a held lock stale (`held_not_stale`), LeanPi commits only while owning the lock (`lean_commit_owned`) and removes only its own lock (`lean_release_own`), no commit drops another writer's latest entry or a starting entry when the file starts present, is a trust file, or Pi locks first (`data_kept`), and a trust file keeps its starting entries and each LeanPi writer's latest committed decision (`distrust_kept`).
+:::LeanPiDocs.rangePair "ConfigLockAll safety clauses" (path := "src/lean/Specs/SecondarySpecs/Models/ConfigLockAll.lean") (startLine := 371) (endLine := 375) (hash := "b056f8d7287e9e86")
+Under `assumption [stall_bound] MaxPause + MaxGap ≤ 10` (`src/lean/Specs/SecondarySpecs/Models/ConfigLockAll.lean:112`), `ConfigLockAll` proves five safety clauses over every reachable state: no clock read judges a held lock stale (`held_not_stale`), LeanPi commits only while owning the lock (`lean_commit_owned`) and removes only its own lock (`lean_release_own`), no commit drops another writer's latest entry or a starting entry when the file starts present, is a trust file, or Pi locks first (`data_kept`), and a trust file keeps its starting entries and each LeanPi writer's latest committed decision (`distrust_kept`).
 :::
-:::LeanPiDocs.rangePair "ConfigLockKernel.safe_production" (path := "src/lean/Proofs/Models/ConfigLockKernel.lean") (startLine := 1036) (endLine := 1048) (hash := "03386403928b8563")
+:::LeanPiDocs.rangePair "ConfigLockKernel.safe_production" (path := "src/lean/Proofs/Models/ConfigLockKernel.lean") (startLine := 726) (endLine := 738) (hash := "03386403928b8563")
 If `pr.procs` lists every process, `pr.variant = .real`, `pr.attempts = 10`, and `pr.MaxPause + pr.MaxGap ≤ 10`, `ConfigLockKernel.safe_production` proves all five safety properties in every state reachable from `init pr`, where every process is idle and no lock is at the path.
 It also proves `kstep pr = lockStep .real .config`, and pins its axioms to `[propext, Classical.choice, Quot.sound]`.
 :::
 ::::
 
-Replays on `ConfigLockKernel.step` (`src/lean/Proofs/Models/ConfigLockKernel.lean:1085-1160`) check both the canaries and the sharp boundaries of `MaxPause + MaxGap ≤ 10`:
+Replays on `ConfigLockKernel.step` (`src/lean/Proofs/Models/ConfigLockKernel.lean:775-850`) check both the canaries and the sharp boundaries of `MaxPause + MaxGap ≤ 10`:
 
 - *Canaries.* Two LeanPi processes and a Pi process all commit with a retry and a tick (`allCommit`), and an absent trust file keeps two LeanPi decisions and a Pi decision (`trust3`).
 - *Hold boundary (11 ticks).* Ten ticks of a LeanPi hold are enabled at `MaxPause = 10`, and the eleventh is not. At `MaxPause = 11`, Pi takes over the lock and LeanPi commits without its lock and drops Pi's entry (`takeover`).
@@ -258,9 +258,9 @@ Stalls follow the per-hold and per-stat-window budget (D30, D38), with one diffe
 With LeanPi's 2 s renew, `MaxPause + MaxGap ≤ 8` keeps the age any clock read sees at most `MaxPause + 2 + MaxGap ≤ 10` seconds.
 Pi's synchronous stale test needs an age above 10 s, and its asynchronous tests an age above 30 s (D38).
 
-The verdict is the Lean theorem `AuthLockKernel.safe_production` (pinned to `[propext, Classical.choice, Quot.sound]` in `src/lean/Proofs/Models/AuthLockRefines.lean:899-902`), proved by refinement (`AuthLockKernel.refines`) to the Veil model {LeanPiDocs.sourceLink "src/lean/Specs/Models/AuthLockAll.lean" (anchor := "#L603-L609")}[src/lean/Specs/Models/AuthLockAll.lean:603-609].
-In `AuthLockAll`, `#check_invariants` with `veil.smt.trust false` proves 1,023 action verification conditions (seven `Tick` goals proved by hand, D32, D38), and `AuthLockAll.reachable_invariants` ({LeanPiDocs.sourceLink "src/lean/Specs/Models/AuthLockAll.lean" (anchor := "#L2052-L2097")}[src/lean/Specs/Models/AuthLockAll.lean:2052-2097]) composes them with the initial clauses (D31).
-`AuthLockKernel.step` (`src/lean/Proofs/Models/AuthLockKernel.lean`) gives each LeanPi process its own `LockClient` stepped by `lockStep .real .auth`.
+The verdict is the Lean theorem `AuthLockKernel.safe_production` (pinned to `[propext, Classical.choice, Quot.sound]` in `src/lean/Proofs/Models/AuthLockRefines.lean:899-902`), proved by refinement (`AuthLockKernel.refines`) to the Veil model {LeanPiDocs.sourceLink "src/lean/Specs/SecondarySpecs/Models/AuthLockAll.lean" (anchor := "#L603-L609")}[src/lean/Specs/SecondarySpecs/Models/AuthLockAll.lean:603-609].
+In `AuthLockAll`, `#check_invariants` with `veil.smt.trust false` proves 1,023 action verification conditions (seven `Tick` goals proved by hand, D32, D38), and `AuthLockAll.reachable_invariants` ({LeanPiDocs.sourceLink "src/lean/Specs/SecondarySpecs/Models/AuthLockAll.lean" (anchor := "#L2052-L2097")}[src/lean/Specs/SecondarySpecs/Models/AuthLockAll.lean:2052-2097]) composes them with the initial clauses (D31).
+`AuthLockKernel.step` (`src/lean/Specs/SecondarySpecs/Models/AuthLockSystem.lean`) gives each LeanPi process its own `LockClient` stepped by `lockStep .real .auth`.
 It keeps verify and `rename`, stat, clock read, and `rmdir`, and Pi's timer stat and `utimes` as separate steps, and models Pi's async adapter caching mtime precision after its first probe (D38).
 
 ::::theorem "thm_lock_k10" (parent := "lock_unbounded") (uses := "lock_model_wrappers, thm_lock_k8_gates")
@@ -305,33 +305,33 @@ That replay shows that K10's `MaxPause` bound is sharp.
 - `lateRename p`: `rename` ran in a later tick than the pre-commit verify.
 
 ::::theorem "thm_lock_k11" (parent := "lock_unbounded") (uses := "lock_model_wrappers, thm_lock_k8_gates")
-:::LeanPiDocs.rangePair "AuthLockKernel K11 failing replays" (path := "src/lean/Proofs/Models/AuthLockKernel.lean") (startLine := 2740) (endLine := 2751) (hash := "ef074bccbdb53a46")
+:::LeanPiDocs.rangePair "AuthLockKernel K11 failing replays" (path := "src/lean/Proofs/Models/AuthLockKernel.lean") (startLine := 2211) (endLine := 2222) (hash := "ef074bccbdb53a46")
 *Pinned failures on `AuthLockKernel.step`.*
 Two LeanPi refreshers, Pi's refresher, and a starting Pi (`twoLean`) and LeanPi, two Pi refreshers, and a starting Pi (`twoRefreshers`) both break `CommitOwned` and `StaleCommit` at zero stall.
 Without Pi's refresher, LeanPi stalling 9 ticks before a touch (`nineTicks`) breaks the same way.
 Every failing replay sets `contBroken 0 = true`.
 :::
-:::LeanPiDocs.rangePair "AuthLockKernel.fresh_of_conditions_production" (path := "src/lean/Proofs/Models/AuthLockKernel.lean") (startLine := 2677) (endLine := 2687) (hash := "bac9e29ddff8d005")
+:::LeanPiDocs.rangePair "AuthLockKernel.fresh_of_conditions_production" (path := "src/lean/Proofs/Models/AuthLockKernel.lean") (startLine := 2148) (endLine := 2158) (hash := "bac9e29ddff8d005")
 *Passing theorem.*
 With `pr.variant = .real` (`lockStep .real .auth`), for any finite mix of the four roles and any `MaxPause` and `MaxGap`, a LeanPi process for which `contBroken`, `crossMatch`, and `lateRename` all stay `false` never commits after its lock was removed in an earlier tick (`c.bad p .StaleCommit = false`), pinned to `[propext, Quot.sound]`.
 :::
 ::::
 
-A canary (`bothCommit`, `src/lean/Proofs/Models/AuthLockKernel.lean:2762-2764`) shows LeanPi and Pi's refresher both committing with all three conditions holding.
+A canary (`bothCommit`, `src/lean/Proofs/Models/AuthLockKernel.lean:2233-2235`) shows LeanPi and Pi's refresher both committing with all three conditions holding.
 The `skipOwnershipCheck` mutant (`lostBeforeVerify`, lines 2776-2778) commits stale even when all three conditions hold, whereas production gives up.
 K11 uses K10's initial state and timer model. Its theorem has no stall hypothesis.
 K11 trusts that ghost lock generations stand for directory identity and that a Pi process starts its next operation only after its update timer finishes (D38, D39).
 
 # Ten-attempt run and TLC cross-check
 
-The finite runs in `src/lean/Specs/Models/ConfigLock.lean` use `attempts := 2` (D25).
-{LeanPiDocs.sourceLink "src/lean/Specs/Models/ConfigLockTen.lean" (anchor := "#L416-L421")}[src/lean/Specs/Models/ConfigLockTen.lean:416-421] keeps a verbatim copy of `ConfigLock`'s model (enforced at build time by `#guard`) and adds one run at production's ten attempts (`attempts := 10`, settings present, 10-tick stall), which passes in 28,047 states (D41).
+The finite runs in `src/lean/Specs/SecondarySpecs/Models/ConfigLock.lean` use `attempts := 2` (D25).
+{LeanPiDocs.sourceLink "src/lean/Specs/SecondarySpecs/Models/ConfigLockTen.lean" (anchor := "#L416-L421")}[src/lean/Specs/SecondarySpecs/Models/ConfigLockTen.lean:416-421] keeps a verbatim copy of `ConfigLock`'s model (enforced at build time by `#guard`) and adds one run at production's ten attempts (`attempts := 10`, settings present, 10-tick stall), which passes in 28,047 states (D41).
 "Ten attempts" counts LeanPi's `mkdir` calls and Pi's outer `lockSync` attempts (`acquireLockSyncWithRetry`, `acquireTrustLockSync`).
 One Pi attempt may call `mkdir` a second time after a stat that finds no lock or after a stale removal.
 
-To cross-check Veil's explicit-state checker independently, {LeanPiDocs.sourceLink "tla/ConfigLock.tla"}[tla/ConfigLock.tla] restates `src/lean/Specs/Models/ConfigLock.lean` by hand for TLC: one record variable `s` with the same fields as Veil's state, one TLA+ action per Veil action, and LeanPi's client written as `stepView .config` (D33, D40).
-{LeanPiDocs.sourceLink "scripts/tlc-check.sh"}[scripts/tlc-check.sh] reads every live `#model_check` run and its wrapping `#guard_msgs` diagnostic from `src/lean/Specs/Models/ConfigLock.lean` (30 runs) and `src/lean/Specs/Models/ConfigLockTen.lean` (1 run) with Lean's parser ({LeanPiDocs.sourceLink "src/lean/Proofs/Audit/ReadModelChecks.lean"}[src/lean/Proofs/Audit/ReadModelChecks.lean], without elaborating).
-The script checks checksums on all five followed files (`src/lean/Code/LeanPi/Lock.lean`, both Veil files, `src/lean/Specs/Models/LockModel.lean`, and `tla/ConfigLock.tla`) and runs TLC with the exact constants of each run.
+To cross-check Veil's explicit-state checker independently, {LeanPiDocs.sourceLink "tla/ConfigLock.tla"}[tla/ConfigLock.tla] restates `src/lean/Specs/SecondarySpecs/Models/ConfigLock.lean` by hand for TLC: one record variable `s` with the same fields as Veil's state, one TLA+ action per Veil action, and LeanPi's client written as `stepView .config` (D33, D40).
+{LeanPiDocs.sourceLink "scripts/tlc-check.sh"}[scripts/tlc-check.sh] reads every live `#model_check` run and its wrapping `#guard_msgs` diagnostic from `src/lean/Specs/SecondarySpecs/Models/ConfigLock.lean` (30 runs) and `src/lean/Specs/SecondarySpecs/Models/ConfigLockTen.lean` (1 run) with Lean's parser ({LeanPiDocs.sourceLink "src/lean/Proofs/Audit/ReadModelChecks.lean"}[src/lean/Proofs/Audit/ReadModelChecks.lean], without elaborating).
+The script checks checksums on all five followed files (`src/lean/Code/LeanPi/Lock.lean`, both Veil files, `src/lean/Specs/SecondarySpecs/Models/LockModel.lean`, and `tla/ConfigLock.tla`) and runs TLC with the exact constants of each run.
 
 :::LeanPiDocs.tlcCrossCheckDiagram
 :::

@@ -16,7 +16,7 @@ and states the result for that system.
 
 ## Code modelled
 
-The same as `src/lean/Specs/Models/ConfigLock.lean`: LeanPi's `Settings.withConfigLock` with the lock
+The same as `src/lean/Specs/SecondarySpecs/Models/ConfigLock.lean`: LeanPi's `Settings.withConfigLock` with the lock
 kernel, Pi 1.5.2's settings writer (`dist/core/settings-manager.js:150-176`) and trust writer
 (`dist/core/trust-manager.js:112-149, 194-207`), and `proper-lockfile` 4.1.2's `lockSync`
 (decision D26). LeanPi's kernel decisions are abstracted here: a LeanPi step may take any branch

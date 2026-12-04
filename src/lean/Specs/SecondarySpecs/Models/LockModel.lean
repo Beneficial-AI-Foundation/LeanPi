@@ -3,8 +3,8 @@ import LeanPi.Lock
 /-!
 # The lock kernel, as the lock models call it
 
-`src/lean/Specs/Models/AuthLock.lean`, `src/lean/Specs/Slow/AuthLockThreshold.lean` and
-`src/lean/Specs/Models/ConfigLock.lean` step LeanPi's process with `LeanPi.Lock.lockStep`, through these
+`src/lean/Specs/SecondarySpecs/Models/AuthLock.lean`, `src/lean/Specs/SecondarySpecs/Slow/AuthLockThreshold.lean` and
+`src/lean/Specs/SecondarySpecs/Models/ConfigLock.lean` step LeanPi's process with `LeanPi.Lock.lockStep`, through these
 functions. They live in their own file so that the fast and slow copies of a model import the
 same definitions.
 -/

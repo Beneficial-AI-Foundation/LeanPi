@@ -1,7 +1,7 @@
 ----------------------------- MODULE ConfigLock -----------------------------
 (***************************************************************************)
 (* The settings.json and trust.json lock model, written by hand for TLC  *)
-(* from src/lean/Specs/Models/ConfigLock.lean. Each Veil action is one    *)
+(* from src/lean/Specs/SecondarySpecs/Models/ConfigLock.lean. Each Veil action is one    *)
 (* TLA+ action on                                                       *)
 (* one record variable `s`, whose fields are the Veil state's fields, so   *)
 (* the two checkers count the same states. LeanPi's lock client is         *)

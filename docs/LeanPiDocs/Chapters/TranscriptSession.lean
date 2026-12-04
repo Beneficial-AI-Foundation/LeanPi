@@ -41,7 +41,7 @@ Before every `reply` call, `Agent.runMessages` passes the current timestamp and 
 ::::
 
 Earlier LeanPi omitted the trailing close (`closeTrailing := false`), leaving open calls in the final assistant reply when no later user message followed.
-Row T1 pins that fix on `trailing = #[say "go", asks ["x", "y"], answer "x"]` (`src/lean/Proofs/Code/TranscriptTheorems.lean:274-286`, D19).
+Row T1 pins that fix on `trailing = #[say "go", asks ["x", "y"], answer "x"]` (`src/lean/Proofs/Code/TranscriptTheorems.lean:246-258`, D19).
 Row T2 proves pairing for every history whose finished assistant replies have distinct tool-call IDs, and proves preservation of non-result messages other than unfinished assistant replies for all histories.
 
 ::::definition "transcript_open_after" (lean := "LeanPi.Transcript.openAfter")
