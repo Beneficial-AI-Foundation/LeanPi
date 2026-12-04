@@ -79,7 +79,8 @@ Several failing properties stay pinned on purpose, including L6/R3 (an escaping 
 # How to read this manual
 
 Chapters 2 through 8 pair plain-English specifications with live Lean code extracted from the repository checkout.
-SubVerso highlights every code box in the book with hover tooltips for tokens that have type, signature, or docstring information.
+SubVerso highlights the code boxes in the book with hover tooltips for tokens that have type, signature, or docstring information.
+The three file-lock boxes that quote `AuthLockKernel` and `AuthLockRefines` show the checked source text without hovers: building their hovers needs about 27 GB of memory, more than the machine that publishes the book has.
 Every explicit line-range excerpt is verified against the repository file by a 64-bit FNV-1a checksum at build time, so the published build fails when a source edit is not reflected in the excerpt.
 
 If you do not read Lean every day, four conventions cover almost every box in this book:

@@ -555,13 +555,14 @@ def pair : DirectiveExpanderOf DeclarationConfig
 /-! ## Live SubVerso highlighting for line ranges and Veil specifications
 
 Every Lean snippet in the book (including private declarations, `#guard` and `#guard_msgs`
-pins, and Veil models in `LeanPiSpec`) uses SubVerso's `Highlighted` AST with live token
-hovers. Standard `LeanPi.*` and `LeanPiSpec.LockModel` modules load through Lake's
+pins, and Veil models in `LeanPiSpec`) uses SubVerso's `Highlighted` AST, with live token
+hovers except where noted below. Standard `LeanPi.*` and `LeanPiSpec.LockModel` modules load through Lake's
 `:highlighted` facet. Veil specification and refinement modules (`Smoke`, `Lifecycle`,
-`ConfigLock`, `AuthLock`, `ConfigLockAll`, `ConfigLockKernel`, `AuthLockKernel`,
-`AuthLockRefines`) extract once with `cvc5`'s shared library loaded and cache the resulting
-SubVerso JSON under `docs/.lake/build/highlighted/` keyed on toolchain, manifests, and
-sources, so warm builds and cached CI runs never re-run model checking or SMT checks. -/
+`ConfigLock`, `AuthLock`, `ConfigLockAll`, `ConfigLockKernel`) extract once with `cvc5`'s
+shared library loaded and cache the resulting SubVerso JSON under
+`docs/.lake/build/highlighted/` keyed on toolchain, manifests, and sources, so warm builds and
+cached CI runs never re-run model checking or SMT checks. Snippets from `AuthLockKernel` and
+`AuthLockRefines` show the checked source text without hovers (see `isPlainSourceModule`). -/
 
 private def sliceLines (content : String) (startLine endLine : Nat) : Except String String := do
   if startLine == 0 || endLine < startLine then
@@ -618,9 +619,7 @@ private def isVeilSpecModule (modName : String) : Bool :=
   modName == "LeanPiSpec.ConfigLock" ||
   modName == "LeanPiSpec.AuthLock" ||
   modName == "LeanPiSpec.ConfigLockAll" ||
-  modName == "LeanPiSpec.ConfigLockKernel" ||
-  modName == "LeanPiSpec.AuthLockKernel" ||
-  modName == "LeanPiSpec.AuthLockRefines"
+  modName == "LeanPiSpec.ConfigLockKernel"
 
 private def veilSpecDepSources : String → List String
   | "LeanPiSpec.Smoke" | "LeanPiSpec.ConfigLockAll" => []
@@ -632,12 +631,6 @@ private def veilSpecDepSources : String → List String
   | "LeanPiSpec.ConfigLockKernel" =>
       ["../LeanPi/Lock.lean", "../LeanPi/LockTheorems.lean", "../LeanPiSpec/LockModel.lean",
        "../LeanPiSpec/ConfigLockAll.lean"]
-  | "LeanPiSpec.AuthLockKernel" =>
-      ["../LeanPi/Lock.lean", "../LeanPi/LockTheorems.lean", "../LeanPiSpec/LockModel.lean",
-       "../LeanPiSpec/AuthLockAll.lean"]
-  | "LeanPiSpec.AuthLockRefines" =>
-      ["../LeanPi/Lock.lean", "../LeanPi/LockTheorems.lean", "../LeanPiSpec/LockModel.lean",
-       "../LeanPiSpec/AuthLockAll.lean", "../LeanPiSpec/AuthLockKernel.lean"]
   | _ => []
 
 private def veilSpecDepTargets : String → Array String
@@ -646,11 +639,6 @@ private def veilSpecDepTargets : String → Array String
   | "LeanPiSpec.ConfigLock" | "LeanPiSpec.AuthLock" => #["cvc5", "Veil", "LeanPiSpec.LockModel"]
   | "LeanPiSpec.ConfigLockKernel" =>
       #["cvc5", "Veil", "LeanPi.LockTheorems", "LeanPiSpec.LockModel", "LeanPiSpec.ConfigLockAll"]
-  | "LeanPiSpec.AuthLockKernel" =>
-      #["cvc5", "Veil", "LeanPi.LockTheorems", "LeanPiSpec.LockModel", "LeanPiSpec.AuthLockAll"]
-  | "LeanPiSpec.AuthLockRefines" =>
-      #["cvc5", "Veil", "LeanPi.LockTheorems", "LeanPiSpec.LockModel", "LeanPiSpec.AuthLockAll",
-        "LeanPiSpec.AuthLockKernel"]
   | _ => #["cvc5", "Veil"]
 
 private def veilSpecCacheKey (modName repoPath : String) : IO String := do
@@ -886,6 +874,8 @@ structure SliceCardData where
   startLine : Nat
   endLine : Nat
   hash : String
+  /-- False when the card shows the checked source text without hovers. -/
+  hovers : Bool := true
 deriving Repr, Inhabited, ToJson, FromJson, Quote
 
 block_extension Block.sliceCard (data : SliceCardData) where
@@ -912,7 +902,7 @@ block_extension Block.sliceCard (data : SliceCardData) where
             tag "span" #[("class", "bp_declaration_card_pill")] (.text true provenance),
             tag "code" #[("class", "bp_declaration_card_name")] (.text true d.name),
             tag "span" #[("class", "bp_declaration_card_hint")]
-              (.text true s!"lines {d.startLine}-{d.endLine} · hover names for types")
+              (.text true s!"lines {d.startLine}-{d.endLine} · {if d.hovers then "hover names for types" else "source text, no hovers"}")
           ]),
           tag "div" #[("class", "bp_declaration_card_body")] (.seq code),
           tag "a" #[("class", "bp_source_link"), ("href", sourceUrl)]
@@ -936,6 +926,12 @@ instance {m : Type → Type} [Monad m] [MonadError m] [MonadLiftT CoreM m] :
      <*> .named `endLine .nat false
      <*> .named `hash .string false
 
+/-- Modules whose cards show the checked source text without hovers. Hovers for them need
+`LeanPiSpec.AuthLockAll` built, and that build peaks near 27 GB of memory, above the 16 GB
+GitHub runner that publishes the book. -/
+private def isPlainSourceModule (modName : String) : Bool :=
+  modName == "LeanPiSpec.AuthLockKernel" || modName == "LeanPiSpec.AuthLockRefines"
+
 private def loadHighlightedSliceCard (cfg : RangePairConfig) : DocElabM (TSyntax `term) := do
   let (content, expected) ← match ← liftM (m := IO) (readVerifiedSlice cfg.path cfg.startLine cfg.endLine cfg.hash).toBaseIO with
     | .ok res => pure res
@@ -943,10 +939,17 @@ private def loadHighlightedSliceCard (cfg : RangePairConfig) : DocElabM (TSyntax
   let modName ← match repoPathToModule cfg.path with
     | .ok m => pure m
     | .error err => throwError "{err}"
-  let items ← loadModuleItemsForRange modName cfg.path
-  let hl ← match highlightedLineSlice items content cfg.startLine cfg.endLine expected cfg.name s!"{cfg.name} ({cfg.path})" with
-    | .ok h => pure h
-    | .error err => throwError "{err}"
+  let hovers := !isPlainSourceModule modName
+  let hl ← if hovers then do
+      let items ← loadModuleItemsForRange modName cfg.path
+      match highlightedLineSlice items content cfg.startLine cfg.endLine expected cfg.name s!"{cfg.name} ({cfg.path})" with
+      | .ok h => pure h
+      | .error err => throwError "{err}"
+    else do
+      let short := (cfg.name.splitOn ".").getLast!
+      if isDeclarationTitle cfg.name && (expected.splitOn short).length < 2 then
+        throwError "{cfg.name} ({cfg.path}): lines {cfg.startLine}-{cfg.endLine} do not mention '{short}'"
+      pure (Highlighted.text expected)
   let source ← ``(ExternalCode.leanBlock (genre := Verso.Genre.Manual)
     $(quote hl) $(quote ({} : CodeConfig)))
   let d : SliceCardData := {
@@ -955,6 +958,7 @@ private def loadHighlightedSliceCard (cfg : RangePairConfig) : DocElabM (TSyntax
     startLine := cfg.startLine
     endLine := cfg.endLine
     hash := cfg.hash
+    hovers := hovers
   }
   ``(Verso.Doc.Block.other (Block.sliceCard $(quote d)) #[$source])
 
