@@ -1,4 +1,4 @@
-import LeanPi.Lifecycle
+import Specs.SecondarySpecs.Runtime.Lifecycle
 
 /-!
 # Theorems about the run lifecycle kernel
@@ -14,20 +14,6 @@ the effect it had.
 namespace LeanPi.Lifecycle
 
 variable {α β : Type}
-
-/-- The states that some list of events reaches from the initial state. -/
-inductive Reachable (v : Variant) : LifecycleState α β → Prop
-  | init : Reachable v .init
-  | step {s : LifecycleState α β} (e : Event α β) : Reachable v s → Reachable v (lifecycleStep v s e).1
-
-/-- Apply `events` in order from `s`: the final state and each event with its effect. -/
-def trace (v : Variant) (s : LifecycleState α β) :
-    List (Event α β) → LifecycleState α β × List (Event α β × Effect α β)
-  | [] => (s, [])
-  | e :: es =>
-    let (next, effect) := lifecycleStep v s e
-    let (final, rest) := trace v next es
-    (final, (e, effect) :: rest)
 
 theorem take_append_keep (mode : QueueMode) (q : List α) : take mode q ++ keep mode q = q := by
   cases mode
@@ -62,19 +48,6 @@ theorem exclusion (v : Variant) (hv : v.compactIgnoresBusy = false) {s : Lifecyc
     cases e <;> simp only [lifecycleStep] <;> (repeat' split) <;> (try simp_all) <;> grind
 
 /-! ## Queue conservation -/
-
-/-- The messages an event put into the queues. -/
-def accepted : Event α β × Effect α β → List α
-  | (.enqueue _ m, _) => [m]
-  | (.prompt _ m, .queued) => [m]
-  | _ => []
-
-/-- The messages an event took out of the queues: delivered to a run or removed by a clear. -/
-def released : Event α β × Effect α β → List α
-  | (_, .delivered ms) => ms
-  | (_, .continue ms _ _) => ms
-  | (_, .cleared st fu) => st ++ fu
-  | _ => []
 
 theorem conservation_step (v : Variant) (hd : v.drainKeeps = false)
     (hc : v.clearKeepsFollowUp = false) (s : LifecycleState α β) (e : Event α β) :
@@ -177,19 +150,6 @@ theorem continuations (v : Variant) (hq : v.failReportsQueued = true) (hs : v.sp
   cases e <;> simp only [lifecycleStep, hq, hs, hi, ho] at he <;> (repeat' split at he) <;> grind
 
 /-! ## Settlement order -/
-
-/-- `some true` for an acknowledged start, `some false` for a settlement. -/
-def ack : Effect α β → Option Bool
-  | .started => some true
-  | .settled _ => some false
-  | _ => none
-
-/-- A sequence of starts and settlements that alternates, from a state that is busy iff `busy`. -/
-def Alternates : Bool → List Bool → Prop
-  | _, [] => True
-  | false, true :: rest => Alternates true rest
-  | true, false :: rest => Alternates false rest
-  | _, _ => False
 
 /-- One event's part in the start/settle sequence, away from `abandon`. -/
 theorem ack_step (v : Variant) (hs : v.splitFail = false) (hb : v.startIgnoresBusy = false)
@@ -347,10 +307,6 @@ theorem real_continue_delivers (s : LifecycleState α β) (i a : Bool) (sm fm : 
 theorem real_compactEnd_own (s : LifecycleState α β) (gen : Nat) (h : gen ≠ s.compactGen) :
     lifecycleStep .real s (.compactEnd gen) = (s, .none) :=
   compactEnd_own .real rfl s gen h
-
-/-- The variant under which continuations belong to their run: a failed prompt that leaves
-queued messages reports its settlement as aborted. -/
-def reportsQueued : Variant := { Variant.real with splitFail := false, failReportsQueued := true }
 
 /-- In the variant that reports a failed prompt with waiting messages as aborted, a normal
 settlement leaves both queues empty. -/

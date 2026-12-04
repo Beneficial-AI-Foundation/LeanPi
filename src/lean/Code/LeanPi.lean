@@ -61,6 +61,9 @@ import LeanPi.Tui.Theme
 import LeanPi.Tui.View
 import LeanPi.Types
 import Proofs.Code.Verified
+import Specs.SecondarySpecs.Runtime.Lifecycle
+import Specs.SecondarySpecs.Runtime.Lock
+import Specs.SecondarySpecs.Runtime.Transcript
 
 /-!
 # LeanPi root module and constructor audit

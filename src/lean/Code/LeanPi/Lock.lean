@@ -4,8 +4,8 @@
 LeanPi guards `auth.json`, `settings.json` and `trust.json` with Pi's directory locks: the
 directory `<file>.lock`, created with `mkdir` and judged stale by its modification time. This
 module is LeanPi's side of those locks as one pure client machine. `Auth.withLock` and
-`Settings.withConfigLock` drive it, and the Veil lock models (`src/lean/Specs/Models/AuthLock.lean`,
-`src/lean/Specs/Models/ConfigLock.lean`) call the same `lockStep` for LeanPi's process.
+`Settings.withConfigLock` drive it, and the Veil lock models (`src/lean/Specs/SecondarySpecs/Models/AuthLock.lean`,
+`src/lean/Specs/SecondarySpecs/Models/ConfigLock.lean`) call the same `lockStep` for LeanPi's process.
 
 The machine never touches the file system or the clock. Each step returns an effect, the next
 thing the caller must do (create the directory, stat it, remove a stale lock, wait, record the

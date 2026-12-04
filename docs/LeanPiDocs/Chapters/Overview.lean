@@ -40,15 +40,15 @@ Because Veil runs in Lean, a Veil model calls LeanPi's production step functions
 
 In LeanPi on `main`, Veil checks two concurrent areas plus a setup test:
 
-- *RPC run-lifecycle threads.* `src/lean/Specs/Models/Lifecycle.lean` models the RPC reader, prompt worker, manual compaction, and bash tasks around `LeanPi.Lifecycle.lifecycleStep`. Veil's `#model_check interpreted` searches bounded schedules for safety violations, and `#temporal_check` checks eventual prompt settlement under weak fairness.
-- *Shared file locks with Pi.* Finite models (`src/lean/Specs/Models/ConfigLock.lean`, `src/lean/Specs/Models/ConfigLockTen.lean`, `src/lean/Specs/Models/AuthLock.lean`, and `src/lean/Specs/Slow/AuthLockThreshold.lean`) step LeanPi through `LeanPi.Lock.lockStep` alongside hand-transcribed Pi 1.5.2 processes. Inductive models (`src/lean/Specs/Models/ConfigLockAll.lean` with `src/lean/Proofs/Models/ConfigLockKernel.lean`, and `src/lean/Specs/Models/AuthLockAll.lean` with `src/lean/Proofs/Models/AuthLockKernel.lean` and `src/lean/Proofs/Models/AuthLockRefines.lean`) prove lock properties for any finite number of processes using `#check_invariants` (`veil.smt.trust false`) and refinement to `lockStep .real`.
-- *Setup check.* `src/lean/Specs/Models/Smoke.lean` checks a small two-action mutex with both `#model_check interpreted` and `#check_invariants` (`veil.smt.trust false`, D15).
+- *RPC run-lifecycle threads.* `src/lean/Specs/SecondarySpecs/Models/Lifecycle.lean` models the RPC reader, prompt worker, manual compaction, and bash tasks around `LeanPi.Lifecycle.lifecycleStep`. Veil's `#model_check interpreted` searches bounded schedules for safety violations, and `#temporal_check` checks eventual prompt settlement under weak fairness.
+- *Shared file locks with Pi.* Finite models (`src/lean/Specs/SecondarySpecs/Models/ConfigLock.lean`, `src/lean/Specs/SecondarySpecs/Models/ConfigLockTen.lean`, `src/lean/Specs/SecondarySpecs/Models/AuthLock.lean`, and `src/lean/Specs/SecondarySpecs/Slow/AuthLockThreshold.lean`) step LeanPi through `LeanPi.Lock.lockStep` alongside hand-transcribed Pi 1.5.2 processes. Inductive models (`src/lean/Specs/SecondarySpecs/Models/ConfigLockAll.lean` with `src/lean/Proofs/Models/ConfigLockKernel.lean`, and `src/lean/Specs/SecondarySpecs/Models/AuthLockAll.lean` with `src/lean/Proofs/Models/AuthLockKernel.lean` and `src/lean/Proofs/Models/AuthLockRefines.lean`) prove lock properties for any finite number of processes using `#check_invariants` (`veil.smt.trust false`) and refinement to `lockStep .real`.
+- *Setup check.* `src/lean/Specs/SecondarySpecs/Models/Smoke.lean` checks a small two-action mutex with both `#model_check interpreted` and `#check_invariants` (`veil.smt.trust false`, D15).
 
 ## Is there a TLA+ model?
 
 Yes, for the settings and trust lock model.
-{LeanPiDocs.sourceLink "tla/ConfigLock.tla"}[tla/ConfigLock.tla] restates `src/lean/Specs/Models/ConfigLock.lean` by hand for TLC.
-{LeanPiDocs.sourceLink "scripts/tlc-check.sh"}[scripts/tlc-check.sh] parses every pinned `#model_check` run in `src/lean/Specs/Models/ConfigLock.lean` and `src/lean/Specs/Models/ConfigLockTen.lean` with {LeanPiDocs.sourceLink "src/lean/Proofs/Audit/ReadModelChecks.lean"}[src/lean/Proofs/Audit/ReadModelChecks.lean] (31 runs in total).
+{LeanPiDocs.sourceLink "tla/ConfigLock.tla"}[tla/ConfigLock.tla] restates `src/lean/Specs/SecondarySpecs/Models/ConfigLock.lean` by hand for TLC.
+{LeanPiDocs.sourceLink "scripts/tlc-check.sh"}[scripts/tlc-check.sh] parses every pinned `#model_check` run in `src/lean/Specs/SecondarySpecs/Models/ConfigLock.lean` and `src/lean/Specs/SecondarySpecs/Models/ConfigLockTen.lean` with {LeanPiDocs.sourceLink "src/lean/Proofs/Audit/ReadModelChecks.lean"}[src/lean/Proofs/Audit/ReadModelChecks.lean] (31 runs in total).
 It then runs TLC with the same constants and compares the verdicts.
 For the nine runs with no violation, the script also checks that TLC explores the same number of distinct states.
 For failing runs, the property check goes one way, and failing state counts are not compared.
