@@ -318,7 +318,7 @@ With `pr.variant = .real` (`lockStep .real .auth`), for any finite mix of the fo
 ::::
 
 A canary (`bothCommit`, `src/lean/Proofs/Models/AuthLockKernel.lean:2233-2235`) shows LeanPi and Pi's refresher both committing with all three conditions holding.
-The `skipOwnershipCheck` mutant (`lostBeforeVerify`, lines 2776-2778) commits stale even when all three conditions hold, whereas production gives up.
+The `skipOwnershipCheck` mutant (`lostBeforeVerify`, `src/lean/Proofs/Models/AuthLockKernel.lean:2247-2249`) commits stale even when all three conditions hold, whereas production gives up.
 K11 uses K10's initial state and timer model. Its theorem has no stall hypothesis.
 K11 trusts that ghost lock generations stand for directory identity and that a Pi process starts its next operation only after its update timer finishes (D38, D39).
 
