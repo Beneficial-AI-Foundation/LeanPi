@@ -23,17 +23,26 @@ lean_lib LeanPiProofs where
   roots := #[`Proofs.Code]
   globs := #[.submodules `Proofs.Code]
 
+/-- Predicates used to state the theorems about the executable. -/
+lean_lib LeanPiRuntimeSpecs where
+  srcDir := "src/lean"
+  roots := #[`Specs.SecondarySpecs.Runtime]
+  globs := #[.submodules `Specs.SecondarySpecs.Runtime]
+
 /-- Veil specifications and their refinement proofs. Build with `lake build LeanPiSpec`. -/
 lean_lib LeanPiSpec where
   srcDir := "src/lean"
-  roots := #[`Specs.Models, `Proofs.Models]
-  globs := #[.submodules `Specs.Models, .submodules `Proofs.Models]
+  roots := #[`Specs.SecondarySpecs.Models, `Specs.SecondarySpecs.Session,
+    `Specs.SpecsForHumans, `Proofs.Models, `Proofs.Claims]
+  globs := #[.submodules `Specs.SecondarySpecs.Models, .one `Specs.SecondarySpecs.Session,
+    .submodules `Specs.SpecsForHumans,
+    .submodules `Proofs.Models, .submodules `Proofs.Claims]
 
 /-- Slow specification checks, built only on request: `lake build LeanPiSpecSlow`. -/
 lean_lib LeanPiSpecSlow where
   srcDir := "src/lean"
-  roots := #[`Specs.Slow]
-  globs := #[.submodules `Specs.Slow]
+  roots := #[`Specs.SecondarySpecs.Slow]
+  globs := #[.submodules `Specs.SecondarySpecs.Slow]
 
 target shim.o pkg : System.FilePath := do
   let src ← inputTextFile <| pkg.dir / "src" / "c" / "shim.c"

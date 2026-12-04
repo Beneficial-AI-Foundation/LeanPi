@@ -418,10 +418,11 @@ private def declarationCardCss : String := r#"
 "#
 
 private def provenanceForSource (sourcePath : String) : String :=
-  if (sourcePath.splitOn "/src/lean/Specs/Models/LockModel.lean").length > 1 ||
+  if (sourcePath.splitOn "/src/lean/Specs/SecondarySpecs/Models/LockModel.lean").length > 1 ||
       (sourcePath.splitOn "/src/lean/Proofs/Models/ConfigLockKernel.lean").length > 1 ||
       (sourcePath.splitOn "/src/lean/Proofs/Models/AuthLockKernel.lean").length > 1 ||
       (sourcePath.splitOn "/src/lean/Proofs/Models/AuthLockRefines.lean").length > 1 then "Lean spec"
+  else if (sourcePath.splitOn "/src/lean/Specs/SecondarySpecs/Runtime/").length > 1 then "Lean spec"
   else if (sourcePath.splitOn "/src/lean/Specs/").length > 1 then "Veil model"
   else if (sourcePath.splitOn "Theorems.lean").length > 1 then "Theorems"
   else if (sourcePath.splitOn "Traces.lean").length > 1 then "Traces"
@@ -559,7 +560,7 @@ def pair : DirectiveExpanderOf DeclarationConfig
 
 Every Lean snippet in the book (including private declarations, `#guard` and `#guard_msgs`
 pins, and Veil models in `LeanPiSpec`) uses SubVerso's `Highlighted` AST, with live token
-hovers except where noted below. Standard `LeanPi.*` and `Specs.Models.LockModel` modules load through Lake's
+hovers except where noted below. Standard `LeanPi.*` and `Specs.SecondarySpecs.Models.LockModel` modules load through Lake's
 `:highlighted` facet. Veil specification and refinement modules (`Smoke`, `Lifecycle`,
 `ConfigLock`, `AuthLock`, `ConfigLockAll`, `ConfigLockKernel`) extract once with `cvc5`'s
 shared library loaded and cache the resulting SubVerso JSON under
@@ -624,31 +625,33 @@ private def repoPathToModule (repoPath : String) : Except String String := do
   pure (stem.replace "/" ".")
 
 private def isVeilSpecModule (modName : String) : Bool :=
-  modName == "Specs.Models.Smoke" ||
-  modName == "Specs.Models.Lifecycle" ||
-  modName == "Specs.Models.ConfigLock" ||
-  modName == "Specs.Models.AuthLock" ||
-  modName == "Specs.Models.ConfigLockAll" ||
+  modName == "Specs.SecondarySpecs.Models.Smoke" ||
+  modName == "Specs.SecondarySpecs.Models.Lifecycle" ||
+  modName == "Specs.SecondarySpecs.Models.ConfigLock" ||
+  modName == "Specs.SecondarySpecs.Models.AuthLock" ||
+  modName == "Specs.SecondarySpecs.Models.ConfigLockAll" ||
   modName == "Proofs.Models.ConfigLockKernel"
 
 private def veilSpecDepSources : String → List String
-  | "Specs.Models.Smoke" | "Specs.Models.ConfigLockAll" => []
-  | "Specs.Models.Lifecycle" => ["../src/lean/Code/LeanPi/Lifecycle.lean"]
-  | "Specs.Models.ConfigLock" =>
-      ["../src/lean/Code/LeanPi/Lock.lean", "../src/lean/Specs/Models/LockModel.lean"]
-  | "Specs.Models.AuthLock" =>
-      ["../src/lean/Code/LeanPi/Lock.lean", "../src/lean/Specs/Models/LockModel.lean", "../src/lean/Specs/Slow/AuthLockThreshold.lean"]
+  | "Specs.SecondarySpecs.Models.Smoke" | "Specs.SecondarySpecs.Models.ConfigLockAll" => []
+  | "Specs.SecondarySpecs.Models.Lifecycle" => ["../src/lean/Code/LeanPi/Lifecycle.lean"]
+  | "Specs.SecondarySpecs.Models.ConfigLock" =>
+      ["../src/lean/Code/LeanPi/Lock.lean", "../src/lean/Specs/SecondarySpecs/Models/LockModel.lean"]
+  | "Specs.SecondarySpecs.Models.AuthLock" =>
+      ["../src/lean/Code/LeanPi/Lock.lean", "../src/lean/Specs/SecondarySpecs/Models/LockModel.lean", "../src/lean/Specs/SecondarySpecs/Slow/AuthLockThreshold.lean"]
   | "Proofs.Models.ConfigLockKernel" =>
-      ["../src/lean/Code/LeanPi/Lock.lean", "../src/lean/Proofs/Code/LockTheorems.lean", "../src/lean/Specs/Models/LockModel.lean",
-       "../src/lean/Specs/Models/ConfigLockAll.lean"]
+      ["../src/lean/Code/LeanPi/Lock.lean", "../src/lean/Proofs/Code/LockTheorems.lean", "../src/lean/Specs/SecondarySpecs/Runtime/Lock.lean",
+       "../src/lean/Specs/SecondarySpecs/Models/ConfigLockSystem.lean", "../src/lean/Specs/SecondarySpecs/Models/LockModel.lean",
+       "../src/lean/Specs/SecondarySpecs/Models/ConfigLockAll.lean"]
   | _ => []
 
 private def veilSpecDepTargets : String → Array String
-  | "Specs.Models.Smoke" | "Specs.Models.ConfigLockAll" => #["cvc5", "Veil"]
-  | "Specs.Models.Lifecycle" => #["cvc5", "Veil", "LeanPi.Lifecycle"]
-  | "Specs.Models.ConfigLock" | "Specs.Models.AuthLock" => #["cvc5", "Veil", "Specs.Models.LockModel"]
+  | "Specs.SecondarySpecs.Models.Smoke" | "Specs.SecondarySpecs.Models.ConfigLockAll" => #["cvc5", "Veil"]
+  | "Specs.SecondarySpecs.Models.Lifecycle" => #["cvc5", "Veil", "LeanPi.Lifecycle"]
+  | "Specs.SecondarySpecs.Models.ConfigLock" | "Specs.SecondarySpecs.Models.AuthLock" => #["cvc5", "Veil", "Specs.SecondarySpecs.Models.LockModel"]
   | "Proofs.Models.ConfigLockKernel" =>
-      #["cvc5", "Veil", "Proofs.Code.LockTheorems", "Specs.Models.LockModel", "Specs.Models.ConfigLockAll"]
+      #["cvc5", "Veil", "Proofs.Code.LockTheorems", "Specs.SecondarySpecs.Models.LockModel",
+        "Specs.SecondarySpecs.Models.ConfigLockAll", "Specs.SecondarySpecs.Models.ConfigLockSystem"]
   | _ => #["cvc5", "Veil"]
 
 private def veilSpecCacheKey (modName repoPath : String) : IO String := do
@@ -937,7 +940,7 @@ instance {m : Type → Type} [Monad m] [MonadError m] [MonadLiftT CoreM m] :
      <*> .named `hash .string false
 
 /-- Modules whose cards show the checked source text without hovers. Hovers for them need
-`Specs.Models.AuthLockAll` built, and that build peaks near 27 GB of memory, above the 16 GB
+`Specs.SecondarySpecs.Models.AuthLockAll` built, and that build peaks near 27 GB of memory, above the 16 GB
 GitHub runner that publishes the book. -/
 private def isPlainSourceModule (modName : String) : Bool :=
   modName == "Proofs.Models.AuthLockKernel" || modName == "Proofs.Models.AuthLockRefines"

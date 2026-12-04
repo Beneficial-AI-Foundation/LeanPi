@@ -6,7 +6,7 @@ import Proofs.Models.AuthLockKernel
 Row K10 of `FV-LEDGER.md`. `src/lean/Proofs/Models/AuthLockKernel.lean` holds the system, in which each LeanPi
 process takes every lock decision from its own `LockClient`. With LeanPi's production client
 (`LockVariant.real`), no Pi refresher and `MaxPause + MaxGap ≤ 8`, each step of that system is one step of
-the abstract model `AuthLockAll` (`src/lean/Specs/Models/AuthLockAll.lean`) on the state without the clients
+the abstract model `AuthLockAll` (`src/lean/Specs/SecondarySpecs/Models/AuthLockAll.lean`) on the state without the clients
 and the ghost lock generations:
 
 - `sim_step`: one model action per system step. The kernel's effects at each LeanPi step are read

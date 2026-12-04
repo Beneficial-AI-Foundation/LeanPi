@@ -34,16 +34,20 @@ structure DeclSlice where
   docstrings : Bool := false
 deriving Repr, Inhabited
 
+structure SlideDeclSource where
+  moduleName : String
+  repoPath : String
+  declarations : Array DeclSlice
+deriving Repr, Inhabited
+
 structure SlideDeclCardSpec where
   id : String
   kind : String
   title : String
   provenance : String
   metaLabel : String
-  moduleName : String
-  repoPath : String
   cardHintSuffix : String := "hover for types"
-  declarations : Array DeclSlice
+  sources : Array SlideDeclSource
 deriving Repr, Inhabited
 
 structure LoadedDeclCard where
@@ -56,13 +60,17 @@ def slideDeclCards : Array SlideDeclCardSpec := #[
     kind := "Theorem"
     title := "ack, Alternates, and real_settled_once"
     provenance := "Theorems"
-    metaLabel := "src/lean/Proofs/Code/LifecycleTheorems.lean · axioms: [propext, Quot.sound]"
-    moduleName := "Proofs.Code.LifecycleTheorems"
-    repoPath := "src/lean/Proofs/Code/LifecycleTheorems.lean"
-    declarations := #[
-      { declName := ``LeanPi.Lifecycle.ack, part := "full", docstrings := false },
-      { declName := ``LeanPi.Lifecycle.Alternates, part := "full", docstrings := false },
-      { declName := ``LeanPi.Lifecycle.real_settled_once, part := "signature", docstrings := false }
+    metaLabel := "Axioms: [propext, Quot.sound]"
+    sources := #[
+      { moduleName := "Specs.SecondarySpecs.Runtime.Lifecycle"
+        repoPath := "src/lean/Specs/SecondarySpecs/Runtime/Lifecycle.lean"
+        declarations := #[
+          { declName := ``LeanPi.Lifecycle.ack },
+          { declName := ``LeanPi.Lifecycle.Alternates }
+        ] },
+      { moduleName := "Proofs.Code.LifecycleTheorems"
+        repoPath := "src/lean/Proofs/Code/LifecycleTheorems.lean"
+        declarations := #[{ declName := ``LeanPi.Lifecycle.real_settled_once, part := "signature" }] }
     ] }
 ]
 
@@ -311,25 +319,27 @@ checks every highlighted token against the live source file under `src/lean/`, a
 derives the displayed line ranges from the verified positions. -/
 def loadVerifiedDeclCard (spec : SlideDeclCardSpec) : IO LoadedDeclCard := do
   let (docsDir, repoDir) ← resolveProjectDirs
-  let sourceFile := repoDir / spec.repoPath
-  unless (← sourceFile.pathExists) do
-    throw <| IO.userError s!"Slide declaration source file not found: {sourceFile}"
-  let original ← IO.FS.readFile sourceFile
-  buildHighlightedFacet docsDir spec.moduleName
-  let jsonFile := highlightedJsonPath docsDir spec.moduleName
-  let items ← readModuleItems jsonFile
-  let slices ← match spec.declarations.mapM (extractVerifiedDeclSlice original items) with
-    | .ok res => pure res
-    | .error err => throw <| IO.userError s!"Slide card '{spec.id}' ({spec.repoPath}): {err}"
   let mut combined : Array Highlighted := #[]
-  let mut ranges : Array String := #[]
-  for h : i in [:slices.size] do
-    let (hl, startLine, endLine) := slices[i]
-    if i > 0 then
-      combined := combined.push (.text "\n\n")
-    combined := combined.push hl
-    ranges := ranges.push (formatLineRange startLine endLine)
-  return { code := .seq combined, lineSummary := ", ".intercalate ranges.toList }
+  let mut summaries : Array String := #[]
+  for source in spec.sources do
+    let sourceFile := repoDir / source.repoPath
+    unless (← sourceFile.pathExists) do
+      throw <| IO.userError s!"Slide declaration source file not found: {sourceFile}"
+    let original ← IO.FS.readFile sourceFile
+    buildHighlightedFacet docsDir source.moduleName
+    let items ← readModuleItems (highlightedJsonPath docsDir source.moduleName)
+    let slices ← match source.declarations.mapM (extractVerifiedDeclSlice original items) with
+      | .ok res => pure res
+      | .error err => throw <| IO.userError s!"Slide card '{spec.id}' ({source.repoPath}): {err}"
+    let mut ranges : Array String := #[]
+    for (hl, startLine, endLine) in slices do
+      if !combined.isEmpty then
+        combined := combined.push (.text "\n\n")
+      combined := combined.push hl
+      ranges := ranges.push (formatLineRange startLine endLine)
+    let shortFile := (source.repoPath.splitOn "/").getLast!
+    summaries := summaries.push s!"{shortFile} {", ".intercalate ranges.toList}"
+  return { code := .seq combined, lineSummary := " · ".intercalate summaries.toList }
 
 def verifyAllSlideDecls : IO Unit := do
   for spec in slideDeclCards do
@@ -696,7 +706,7 @@ Minute 1. LeanPi is an AI-built, work-in-progress Lean 4.35.0 port of the Pi 1.5
       <rect x="832" y="30" width="148" height="16" rx="2" fill="#ffffff" stroke="#166534" stroke-width="0.8"/>
       <text x="906" y="41" fill="#166534" font-size="9" font-weight="600" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">FINITE-CHECKED · RPC</text>
       <text x="990" y="70" fill="#0f172a" font-size="15" font-weight="600" font-family="Helvetica Neue, Segoe UI, Arial, sans-serif" text-anchor="middle">Veil RPC Lifecycle</text>
-      <text x="990" y="96" fill="#166534" font-size="11" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">Specs.Models.Lifecycle (42 actions)</text>
+      <text x="990" y="96" fill="#166534" font-size="11" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">Specs.SecondarySpecs.Models.Lifecycle (42 actions)</text>
       <text x="990" y="118" fill="#166534" font-size="11" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">#model_check: 10,461,506 states</text>
       <text x="990" y="140" fill="#166534" font-size="11" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">#temporal_check: 60k &amp; 88k (L9)</text>
       <line x1="844" y1="158" x2="1136" y2="158" stroke="#bbf7d0" stroke-width="1"/>
@@ -747,7 +757,7 @@ From any state with `s.owed = 0` on any event sequence without {name Lifecycle.E
   <div class="lp-diagram-scroll">
     <svg viewBox="0 0 1184 164" role="img" aria-labelledby="s3-races-title s3-races-desc" xmlns="http://www.w3.org/2000/svg">
       <title id="s3-races-title">Veil RPC schedule model and discovered races</title>
-      <desc id="s3-races-desc">Specs.Models.Lifecycle wraps lifecycleStep across 42 thread actions over 10.46M safety states and 60,318 and 87,993 product states. It found races R7 and R8, while L6 and R3 stay failing for Pi parity.</desc>
+      <desc id="s3-races-desc">Specs.SecondarySpecs.Models.Lifecycle wraps lifecycleStep across 42 thread actions over 10.46M safety states and 60,318 and 87,993 product states. It found races R7 and R8, while L6 and R3 stay failing for Pi parity.</desc>
       <defs>
         <marker id="s3-arrow" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
           <polygon points="0 0, 8 3, 0 6" fill="#166534"/>
@@ -769,7 +779,7 @@ From any state with `s.owed = 0` on any event sequence without {name Lifecycle.E
       <rect x="20" y="18" width="288" height="128" rx="6" fill="#f0fdf4" stroke="#166534" stroke-width="1.4"/>
       <rect x="32" y="28" width="128" height="16" rx="2" fill="#ffffff" stroke="#166534" stroke-width="0.8"/>
       <text x="96" y="39" fill="#166534" font-size="9" font-weight="600" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">VEIL RPC MODEL</text>
-      <text x="164" y="68" fill="#0f172a" font-size="14" font-weight="600" font-family="Helvetica Neue, Segoe UI, Arial, sans-serif" text-anchor="middle">Specs.Models.Lifecycle</text>
+      <text x="164" y="68" fill="#0f172a" font-size="14" font-weight="600" font-family="Helvetica Neue, Segoe UI, Arial, sans-serif" text-anchor="middle">Specs.SecondarySpecs.Models.Lifecycle</text>
       <text x="164" y="92" fill="#166534" font-size="10.8" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">42 actions around lifecycleStep</text>
       <text x="164" y="112" fill="#334155" font-size="10.5" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">10,461,506 safety states (6 flags)</text>
       <text x="164" y="130" fill="#334155" font-size="10.5" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">60,318 &amp; 87,993 product states (L9)</text>
@@ -806,7 +816,7 @@ From any state with `s.owed = 0` on any event sequence without {name Lifecycle.E
 ```
 
 :::notes
-Minute 3. `src/lean/Proofs/Code/LifecycleTheorems.lean` proves unbounded-trace theorems on `lifecycleStep .real`: single-flight admission (`L1`), prompt and compaction exclusion (`L2`), abort stopping runs (`L3`, `L4`), queue conservation up to handoff (`L5`), start and settlement alternation (`L7`, shown above), and release of held bash records for writing before settlement, except after a failed append (`L8`). Applying `real_settled_once` to RPC assumes `Std.Mutex` exclusion, `started` and `agent_settled` emitted inside `Queues.applyWith`, ordered stdout, and no `.abandon` write failure. Around that kernel, `src/lean/Specs/Models/Lifecycle.lean` models the RPC reader, worker, compaction, bash counter, `lifecycle` mutex, and three lock-free flags across 42 actions. `#model_check interpreted` explores `10,461,506` states (63-bit fingerprint collision bound below `6.0 * 10^-6`, `D13`), and `#temporal_check` checks `settles` (`L9`) on `60,318` and `87,993` product states under `D14` fairness. Races `R1`, `R2`, and `R4` were confirmed and fixed (`7,354`, `42`, and `50` states), `R5` and `R6` were refuted, `R7` and `R8` were found by Veil and fixed, and `L6` and `R3` (`steeringAcrossRuns`) stay failing for Pi 1.5.2 parity.
+Minute 3. `src/lean/Proofs/Code/LifecycleTheorems.lean` proves unbounded-trace theorems on `lifecycleStep .real`: single-flight admission (`L1`), prompt and compaction exclusion (`L2`), abort stopping runs (`L3`, `L4`), queue conservation up to handoff (`L5`), start and settlement alternation (`L7`, shown above), and release of held bash records for writing before settlement, except after a failed append (`L8`). Applying `real_settled_once` to RPC assumes `Std.Mutex` exclusion, `started` and `agent_settled` emitted inside `Queues.applyWith`, ordered stdout, and no `.abandon` write failure. Around that kernel, `src/lean/Specs/SecondarySpecs/Models/Lifecycle.lean` models the RPC reader, worker, compaction, bash counter, `lifecycle` mutex, and three lock-free flags across 42 actions. `#model_check interpreted` explores `10,461,506` states (63-bit fingerprint collision bound below `6.0 * 10^-6`, `D13`), and `#temporal_check` checks `settles` (`L9`) on `60,318` and `87,993` product states under `D14` fairness. Races `R1`, `R2`, and `R4` were confirmed and fixed (`7,354`, `42`, and `50` states), `R5` and `R6` were refuted, `R7` and `R8` were found by Veil and fixed, and `L6` and `R3` (`steeringAcrossRuns`) stay failing for Pi 1.5.2 parity.
 :::
 
 # Shared locks hold under stall bounds and fail next to Pi's refresher

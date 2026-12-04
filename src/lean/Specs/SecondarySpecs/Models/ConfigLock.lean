@@ -1,5 +1,5 @@
 import Veil
-import Specs.Models.LockModel
+import Specs.SecondarySpecs.Models.LockModel
 
 /-!
 # The settings.json and trust.json locks shared by Pi and LeanPi
@@ -570,14 +570,14 @@ termination [quiet] (pc lean = Done ∨ pc lean = Failed ∨ pc lean = Idle) ∧
     MaxPause := 0, attempts := 2, lockVariant := LeanPi.Lock.LockVariant.real,
     checkData := false, checkLock := false, canary := 1 }
 
--- K4 mutant: LeanPi goes ahead past a held lock.
+-- K4 mutant: LeanPi goes ahead past a held lock. Pin the sequential witness.
 -- ledger: K4 mutant
-/-- error: ❌ Violation: safety_failure (violates: data_kept) -/
+/-- error: ❌ Violation: safety_failure (violates: data_kept, distrust_kept) -/
 #guard_msgs (substring := true) in
 #model_check interpreted {}
   { trustFile := true, startExists := true, piLockFirst := false,
     MaxPause := 0, attempts := 2, lockVariant := { ignoreHeldLock := true },
-    checkData := true, checkLock := false, canary := 0 }
+    checkData := true, checkLock := false, canary := 0 } (sequential := true)
 
 -- K5: trust.json absent, no stall: both decisions survive.
 -- ledger: K5 verdict
@@ -597,14 +597,14 @@ termination [quiet] (pc lean = Done ∨ pc lean = Failed ∨ pc lean = Idle) ∧
     MaxPause := 0, attempts := 2, lockVariant := LeanPi.Lock.LockVariant.real,
     checkData := false, checkLock := false, canary := 1 }
 
--- K5 mutant: LeanPi goes ahead past a held lock.
+-- K5 mutant: LeanPi goes ahead past a held lock. Pin the sequential witness.
 -- ledger: K5 mutant
-/-- error: ❌ Violation: safety_failure (violates: data_kept) -/
+/-- error: ❌ Violation: safety_failure (violates: data_kept, distrust_kept) -/
 #guard_msgs (substring := true) in
 #model_check interpreted {}
   { trustFile := true, startExists := false, piLockFirst := false,
     MaxPause := 0, attempts := 2, lockVariant := { ignoreHeldLock := true },
-    checkData := true, checkLock := false, canary := 0 }
+    checkData := true, checkLock := false, canary := 0 } (sequential := true)
 
 -- K7, settings present: one process late by 10 ticks in total: every property holds.
 -- ledger: K7 verdict

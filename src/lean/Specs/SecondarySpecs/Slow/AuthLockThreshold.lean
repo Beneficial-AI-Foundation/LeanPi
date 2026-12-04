@@ -1,12 +1,12 @@
 import Veil
-import Specs.Models.LockModel
+import Specs.SecondarySpecs.Models.LockModel
 
 /-!
 # Stall thresholds for the auth.json lock model
 
 Slow checks, built only on request with `lake build LeanPiSpecSlow` (about 140 minutes in the
 sandbox). The model is
-`src/lean/Specs/Models/AuthLock.lean`'s, copied verbatim, because a Veil module cannot be reopened from
+`src/lean/Specs/SecondarySpecs/Models/AuthLock.lean`'s, copied verbatim, because a Veil module cannot be reopened from
 another file. A `#guard` at the end of this file fails the build if the copy differs.
 
 Each run has LeanPi, Pi's startup reader and Pi's login/logout writer, and lets one process
@@ -16,7 +16,7 @@ between reachable states' 64-bit hashes after truncation to Veil's 63-bit finger
 
 veil module AuthLockThreshold
 
--- BEGIN MODEL. `src/lean/Specs/Slow/AuthLockThreshold.lean` holds a verbatim copy of everything up to
+-- BEGIN MODEL. `src/lean/Specs/SecondarySpecs/Slow/AuthLockThreshold.lean` holds a verbatim copy of everything up to
 -- the end marker below, and its build checks that the copy is still verbatim.
 
 set_option maxRecDepth 4000

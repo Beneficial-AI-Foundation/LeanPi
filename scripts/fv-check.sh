@@ -63,9 +63,9 @@ CALL_SITE_LIMITS='
 executeBash: src/lean/Code/LeanPi/Tools/Bash.lean src/lean/Code/LeanPi/Rpc.lean
 authorizeCall: src/lean/Code/LeanPi/Guard.lean src/lean/Code/LeanPi/Agent.lean
 projectInputs: src/lean/Code/LeanPi/Settings.lean
-lifecycleStep: src/lean/Code/LeanPi/Lifecycle.lean src/lean/Proofs/Code/LifecycleTheorems.lean src/lean/Proofs/Code/LifecycleTraces.lean src/lean/Code/LeanPi/Agent.lean
+lifecycleStep: src/lean/Code/LeanPi/Lifecycle.lean src/lean/Specs/SecondarySpecs/Runtime/Lifecycle.lean src/lean/Proofs/Code/LifecycleTheorems.lean src/lean/Proofs/Code/LifecycleTraces.lean src/lean/Code/LeanPi/Agent.lean
 closePending: src/lean/Code/LeanPi/Transcript.lean src/lean/Proofs/Code/TranscriptTheorems.lean src/lean/Code/LeanPi/Agent.lean
-lockStep: src/lean/Code/LeanPi/Lock.lean src/lean/Proofs/Code/LockTheorems.lean src/lean/Proofs/Code/LockTraces.lean src/lean/Code/LeanPi/Auth.lean src/lean/Code/LeanPi/Settings.lean
+lockStep: src/lean/Code/LeanPi/Lock.lean src/lean/Specs/SecondarySpecs/Runtime/Lock.lean src/lean/Proofs/Code/LockTheorems.lean src/lean/Proofs/Code/LockTraces.lean src/lean/Code/LeanPi/Auth.lean src/lean/Code/LeanPi/Settings.lean
 closeTrailing: src/lean/Code/LeanPi/Transcript.lean src/lean/Proofs/Code/TranscriptTheorems.lean
 keepUnmatched: src/lean/Code/LeanPi/Transcript.lean src/lean/Proofs/Code/TranscriptTheorems.lean
 checkParent: src/lean/Code/LeanPi/Session.lean
@@ -205,8 +205,8 @@ main_file=$code_src/Main.lean
 root_file=$code_src/LeanPi.lean
 
 # The original audit covers implementation modules and their build-time checks.
-tree_files=$(find "$code_src/LeanPi" "$lean_src/Proofs/Code" -type f -name '*.lean' | LC_ALL=C sort)
-spec_files=$(find "$lean_src/Specs" "$lean_src/Proofs/Models" -type f -name '*.lean' | LC_ALL=C sort)
+tree_files=$(find "$code_src/LeanPi" "$lean_src/Proofs/Code" "$lean_src/Specs/SecondarySpecs/Runtime" -type f -name '*.lean' | LC_ALL=C sort)
+spec_files=$(find "$lean_src/Specs" "$lean_src/Proofs/Models" "$lean_src/Proofs/Claims" -type f -name '*.lean' | LC_ALL=C sort)
 source_files="$tree_files $main_file"
 all_files=$source_files
 if [ -f "$root_file" ]; then
@@ -509,8 +509,12 @@ check_source_layers() {
   sl_import='^[[:space:]]*(public[[:space:]]+)?(meta[[:space:]]+)?import[[:space:]]+(all[[:space:]]+)?'
   sl_code=$(find "$code_src" -type f -name '*.lean' | LC_ALL=C sort)
   sl_specs=$(find "$lean_src/Specs" -type f -name '*.lean' | LC_ALL=C sort)
-  sl_hits=$(search -nH -E -e "${sl_import}(Specs|Proofs[.]Models)([.]|[[:space:]]|\$)" $sl_code)
-  fail_hits '' 'code may not import a model or its proof' "$sl_hits"
+  sl_hits=$(search -nH -E -e "${sl_import}(Specs|Proofs[.](Models|Claims))([.]|[[:space:]]|\$)" $sl_code)
+  sl_runtime_import="^[^:]+:[0-9]+:${sl_import#^}Specs[.]SecondarySpecs[.]Runtime[.]"
+  sl_other=$(printf '%s\n' "$sl_hits" | search -v -E -e "$sl_runtime_import")
+  fail_hits '' 'code may not import a model or its proof' "$sl_other"
+  sl_runtime=$(printf '%s\n' "$sl_hits" | search -E -e "$sl_runtime_import")
+  fail_hits "$root_file" 'only the audit root may import specification predicates directly' "$sl_runtime"
   sl_hits=$(search -nH -E -e "${sl_import}Proofs([.]|[[:space:]]|\$)" $sl_code)
   fail_hits "$main_file $root_file" 'only Main and the audit root may import code proofs' "$sl_hits"
   sl_hits=$(search -nH -E -e "${sl_import}Proofs([.]|[[:space:]]|\$)" $sl_specs)

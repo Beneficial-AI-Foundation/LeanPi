@@ -1,7 +1,7 @@
 #!/bin/sh
 # Cross-check the settings.json and trust.json lock runs with TLC.
 #
-# tla/ConfigLock.tla is src/lean/Specs/Models/ConfigLock.lean written again by hand for TLC. This script
+# tla/ConfigLock.tla is src/lean/Specs/SecondarySpecs/Models/ConfigLock.lean written again by hand for TLC. This script
 # runs TLC once for every `#model_check` run of the Veil files below, with the same run
 # constants, and compares the result that Lean pins for that run:
 #   - a run with no violation: TLC finds no error and the same number of distinct states;
@@ -38,15 +38,15 @@ cd "$(dirname "$0")/.."
 # `LockModel.lean`, which gives the Veil runs `configStep`. After an edit to one of them, re-read
 # tla/ConfigLock.tla against it, then update its line.
 PINNED='
-src/lean/Code/LeanPi/Lock.lean 1316446615 8101
-src/lean/Specs/Models/ConfigLock.lean 3882369655 26138
-src/lean/Specs/Models/ConfigLockTen.lean 718563899 12257
-src/lean/Specs/Models/LockModel.lean 1290867699 923
-tla/ConfigLock.tla 268585203 13297
+src/lean/Code/LeanPi/Lock.lean 1824629193 8131
+src/lean/Specs/SecondarySpecs/Models/ConfigLock.lean 1483831376 26281
+src/lean/Specs/SecondarySpecs/Models/ConfigLockTen.lean 2457165056 12302
+src/lean/Specs/SecondarySpecs/Models/LockModel.lean 2473036272 968
+tla/ConfigLock.tla 958952439 13312
 '
 
 # The Veil files whose runs are paired.
-VEIL_FILES='src/lean/Specs/Models/ConfigLock.lean src/lean/Specs/Models/ConfigLockTen.lean'
+VEIL_FILES='src/lean/Specs/SecondarySpecs/Models/ConfigLock.lean src/lean/Specs/SecondarySpecs/Models/ConfigLockTen.lean'
 
 failed=0
 fail() {
