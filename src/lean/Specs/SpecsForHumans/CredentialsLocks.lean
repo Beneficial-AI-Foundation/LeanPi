@@ -11,8 +11,10 @@ the total of the per-hold stall and the stall between inspecting the lock and re
 to be at most eight whole ticks. LeanPi commits or removes only its own lock and does not
 commit after losing it in an earlier tick. No process judges a lock stale or enters stale
 removal. Token versions are not used twice or lowered, and the other provider entry survives.
-Directory creation is atomic and the file already exists. Pi writes only the other provider
-entry, and successful refreshes publish a new token version before unlocking.
+Directory creation is atomic. The file starts with both providers' entries, and each Pi
+process starts without a cached measurement of the filesystem's lock timestamp precision.
+Pi writes only the other provider entry, and successful refreshes publish a new token version
+before unlocking.
 -/
 def productionCredentialsLocks : Prop :=
   ∀ {P : Type} [DecidableEq P] [Inhabited P] (pr : Params P) (_hv : pr.variant = .real) (_hall : ∀ p, p ∈ pr.procs)

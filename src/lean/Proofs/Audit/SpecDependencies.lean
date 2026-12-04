@@ -15,12 +15,24 @@ private def references (info : ConstantInfo) : NameSet :=
   info.type.getUsedConstantsAsSet ++
     ((info.value? (allowOpaque := true)).map Expr.getUsedConstantsAsSet).getD {}
 
-private def isCodePredicate (env : Environment) (name : Name) : Bool :=
-  (moduleName env name).startsWith "LeanPi." &&
-    (env.find? name).any fun
-      | .defnInfo info => info.type.getForallBody.isProp
-      | .inductInfo info => info.type.getForallBody.isProp
-      | _ => false
+private def throughProofs (env : Environment) (initial : NameSet) : NameSet := Id.run do
+  let mut used := initial
+  let mut pending := initial.toList
+  while let helper :: rest := pending do
+    pending := rest
+    if (moduleName env helper).startsWith "Proofs." then
+      let some info := env.find? helper | continue
+      for dependency in (references info).toList do
+        unless used.contains dependency do
+          used := used.insert dependency
+          pending := dependency :: pending
+  return used
+
+private def isPredicate (env : Environment) (name : Name) : Bool :=
+  (env.find? name).any fun
+    | .defnInfo info => info.type.getForallBody.isProp
+    | .inductInfo info => info.type.getForallBody.isProp
+    | _ => false
 
 private def formatNames (names : List Name) : String :=
   if names.isEmpty then "None" else
@@ -43,21 +55,25 @@ run_cmd do
   let primary := entries.filter (fun entry => isPrimary entry.1)
   let mut output := ["# Specification dependencies", "",
     "Each row links a specification to its existing theorem or model predicate. The dependencies",
-    "include directly referenced secondary specifications and predicates kept beside the implementation.",
+    "include secondary definitions used directly by the claim or its evidence. They also include",
+    "secondary predicates and theorems used by proof helpers, and predicates kept beside the code.",
     "When the proof uses another listed theorem, the row names that theorem’s specification.",
     "The model modules keep the state definitions, assumptions, and concrete check runs together.", "",
     "| Role | Specification | Evidence | Dependencies |", "| --- | --- | --- | --- |"]
   for (spec, evidence, checks) in primary ++ entries.filter (fun entry => !isPrimary entry.1) do
     let some specInfo := env.find? spec | throwError "missing specification: {spec}"
     let some evidenceInfo := env.find? evidence | throwError "missing evidence: {evidence}"
-    let used := references specInfo ++ references evidenceInfo
+    let direct := references specInfo ++ references evidenceInfo
+    let used := throughProofs env direct
     for (other, otherEvidence, _) in primary do
       if spec != other && (used.contains other || used.contains otherEvidence) then
         throwError "specification {spec} uses primary specification {other}"
     let dependencies := used.toList.filter fun name =>
+      let owner := moduleName env name
+      let secondary := owner.startsWith "Specs.SecondarySpecs." &&
+        (direct.contains name || isPredicate env name || (env.find? name).any ConstantInfo.isTheorem)
       name != spec && name != evidence &&
-        ((moduleName env name).startsWith "Specs.SecondarySpecs." || isCodePredicate env name ||
-          specByEvidence.contains name)
+        (secondary || (owner.startsWith "LeanPi." && isPredicate env name) || specByEvidence.contains name)
     let specifications := dependencies.map fun name => (specByEvidence.find? name).getD name
     let evidenceText := if checks.isEmpty then s!"`{evidence}`" else s!"`{evidence}` ({checks})"
     let role := if isPrimary spec then "Primary" else "Secondary"
