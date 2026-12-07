@@ -5,20 +5,11 @@ namespace Specs.PromptRuns
 open LeanPi LeanPi.Lifecycle
 
 /-- PRIMARY SPEC
-The production run kernel (the state machine that coordinates prompts, queues, and compactions)
-rejects a second worker start while a worker is already running and leaves its state unchanged.
+The run kernel refuses a second worker entry if a worker is already running. It refuses
+another prompt start while the current prompt is active. Each refusal keeps the state unchanged.
 -/
-def oneWorker : Prop :=
-  ∀ {α β : Type} (s : LifecycleState α β) (_h : s.running = true),
-    lifecycleStep .real s .runBegin = (s, .alreadyRunning)
-
-/-- PRIMARY SPEC
-The production run kernel rejects a new prompt start while a prompt is already active and
-leaves its state unchanged.
--/
-def onePrompt : Prop :=
-  ∀ {α β : Type} (s : LifecycleState α β) (_h : s.busy = true),
-    lifecycleStep .real s .start = (s, .rejectedBusy)
+def oneRunAtATime : Prop :=
+  LeanPi.Lifecycle.WorkerEntrySingleFlight ∧ LeanPi.Lifecycle.PromptStartSingleFlight
 
 /-- PRIMARY SPEC
 In every reachable production kernel state, a prompt cannot be active while manual compaction

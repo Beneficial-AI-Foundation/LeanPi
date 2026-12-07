@@ -9,6 +9,22 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 SPECS = ROOT / 'src/lean/Specs/SpecsForHumans'
 CATEGORIES = ('Security', 'Privacy', 'Stability', 'Correctness')
+# Keep the user-facing properties before their lower-level checks.
+TOPICS = {
+    'ToolPermission': 'Tool permissions',
+    'ProjectTrust': 'Project trust',
+    'PackageSources': 'Package sources',
+    'PromptRuns': 'Starting and stopping prompts',
+    'BoundedPromptRuns': 'Ending prompts sent by a client',
+    'SessionHistory': 'Conversation history',
+    'ToolHistory': 'Tool results in conversation history',
+    'SettingsAndTrustLocks': 'Settings and trust updates',
+    'CredentialsLocks': 'Credential updates',
+    'CredentialEntries': 'Credential entries',
+    'LockClient': 'File lock rules',
+    'BoundedSettingsLocks': 'Checked settings and trust updates',
+    'BoundedCredentialsLocks': 'Checked credential updates',
+}
 MARKER = re.compile(r'/--\s*PRIMARY SPEC\b')
 ENTRY = re.compile(
     r'/--\s*PRIMARY SPEC\b\s*(.*?)\s*-/\s*(?:def|abbrev|theorem)\s+(\w+)',
@@ -19,8 +35,9 @@ NAMESPACE = re.compile(r'^namespace (Specs\.\w+)$', flags=re.MULTILINE)
 
 def rows():
     names = set()
+    order = {topic: index for index, topic in enumerate(TOPICS)}
     for category in CATEGORIES:
-        files = sorted((SPECS / category).glob('*.lean'))
+        files = sorted((SPECS / category).glob('*.lean'), key=lambda path: order[path.stem])
         if not files:
             yield category, '', f'No verified {category.lower()} specification.', ''
         for path in files:
@@ -34,7 +51,7 @@ def rows():
                 if name in names:
                     raise ValueError(f'Duplicate primary specification: {name}')
                 names.add(name)
-                yield category, path.stem, ' '.join(prose.split()), name
+                yield category, TOPICS[path.stem], ' '.join(prose.split()), name
 
 
 def main():

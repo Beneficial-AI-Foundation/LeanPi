@@ -35,10 +35,6 @@ example : Specs.SessionHistory.sessionCompactionWithoutAnchor := @LeanPi.Session
 
 example : Specs.SessionHistory.sessionContextEdits := @LeanPi.Session.visibleEntries_split
 
-example : Specs.PromptRuns.oneWorker := @LeanPi.Lifecycle.real_runBegin_single
-
-example : Specs.PromptRuns.onePrompt := @LeanPi.Lifecycle.real_start_single
-
 example : Specs.PromptRuns.promptExcludesManualCompaction := @LeanPi.Lifecycle.real_exclusion
 
 example : Specs.PromptRuns.abortPreservesQueues := @LeanPi.Lifecycle.real_abort_stops_run
@@ -72,3 +68,11 @@ example : Specs.LockClient.staleRemovalChecksAge := @LeanPi.Lock.removeStale_aft
 example : Specs.LockClient.configurationRetriesBounded := @LeanPi.Lock.config_attempts_le
 
 example : Specs.LockClient.credentialsRenewAtTwoSeconds := @LeanPi.Lock.real_auth_touch_when_due
+
+namespace SpecProofs
+
+/-- The two admission rules hold together for the production run controller. -/
+theorem oneRunAtATime : Specs.PromptRuns.oneRunAtATime :=
+  ⟨LeanPi.Lifecycle.real_runBegin_single, LeanPi.Lifecycle.real_start_single⟩
+
+end SpecProofs

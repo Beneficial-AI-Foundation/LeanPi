@@ -8,8 +8,6 @@ Specs.SessionHistory.sessionTreeAfterInsert	LeanPi.Session.insert_wellFormed
 Specs.SessionHistory.sessionBranchBound	LeanPi.Session.activeEntries_fuel
 Specs.SessionHistory.sessionCompactionWithoutAnchor	LeanPi.Session.projectEntries_noAnchor
 Specs.SessionHistory.sessionContextEdits	LeanPi.Session.visibleEntries_split
-Specs.PromptRuns.oneWorker	LeanPi.Lifecycle.real_runBegin_single
-Specs.PromptRuns.onePrompt	LeanPi.Lifecycle.real_start_single
 Specs.PromptRuns.promptExcludesManualCompaction	LeanPi.Lifecycle.real_exclusion
 Specs.PromptRuns.abortPreservesQueues	LeanPi.Lifecycle.real_abort_stops_run
 Specs.PromptRuns.clearAndAbort	LeanPi.Lifecycle.real_interrupt_clears
@@ -37,3 +35,6 @@ Specs.BoundedSettingsLocks.boundedTrustUpdates	ConfigLock.distrust_kept	[present
 Specs.BoundedSettingsLocks.boundedSettingsWithTenAttempts	ConfigLockTen.data_kept	[ten-attempt settings](SecondarySpecs/Models/ConfigLockTen.lean#L416-L421)
 Specs.BoundedCredentialsLocks.boundedCredentialFreshness	AuthLock.lean_fresh_commit	[writer](SecondarySpecs/Models/AuthLock.lean#L790-L795), [refresher](SecondarySpecs/Models/AuthLock.lean#L816-L821), [nine-tick check](SecondarySpecs/Slow/AuthLockThreshold.lean#L689-L695), [model copy guard](SecondarySpecs/Slow/AuthLockThreshold.lean#L711-L714)
 Specs.BoundedCredentialsLocks.boundedCredentialSiblingPreservation	AuthLock.lean_sibling	[zero-stall check](SecondarySpecs/Models/AuthLock.lean#L790-L795), [eight-tick check](SecondarySpecs/Slow/AuthLockThreshold.lean#L664-L671), [model copy guard](SecondarySpecs/Slow/AuthLockThreshold.lean#L711-L714)
+Specs.PromptRuns.oneRunAtATime	SpecProofs.oneRunAtATime
+LeanPi.Lifecycle.WorkerEntrySingleFlight	LeanPi.Lifecycle.real_runBegin_single
+LeanPi.Lifecycle.PromptStartSingleFlight	LeanPi.Lifecycle.real_start_single
