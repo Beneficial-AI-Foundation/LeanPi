@@ -60,15 +60,18 @@ def sourceLink : RoleExpanderOf SourceLinkConfig
 
 /-- Where the source of a module lives: the local file the card is checked against (Lake runs
 the elaborator in `docs/`, whose parent is the repository root) and the public URL it links to. -/
-def moduleSource (modName : String) : Option (String × String) :=
+def moduleSource (modName : String) : Option (String × String) := do
   let modulePath := modName.replace "." "/" ++ ".lean"
-  if modName.startsWith "LeanPi." || modName == "LeanPi" then
-    some ("../" ++ modulePath, repositorySourceUrl ++ modulePath)
-  else if modName.startsWith "LeanPiSpec." || modName.startsWith "LeanPiSpecSlow." then
-    some ("../" ++ modulePath, repositorySourceUrl ++ modulePath)
-  else if modName.startsWith "LeanPiDocs." || modName == "LeanPiDocs" then
-    some (modulePath, repositorySourceUrl ++ "docs/" ++ modulePath)
-  else none
+  let repoPath ←
+    if modName.startsWith "LeanPi." || modName == "LeanPi" || modName == "Main" then
+      some ("src/lean/Code/" ++ modulePath)
+    else if modName.startsWith "Specs." || modName.startsWith "Proofs." then
+      some ("src/lean/" ++ modulePath)
+    else if modName.startsWith "LeanPiDocs." || modName == "LeanPiDocs" then
+      some ("docs/" ++ modulePath)
+    else none
+  let localPath := if repoPath.startsWith "docs/" then modulePath else "../" ++ repoPath
+  some (localPath, repositorySourceUrl ++ repoPath)
 
 structure DeclarationConfig where
   name : Name
@@ -415,15 +418,15 @@ private def declarationCardCss : String := r#"
 "#
 
 private def provenanceForSource (sourcePath : String) : String :=
-  if (sourcePath.splitOn "/LeanPiSpec/LockModel.lean").length > 1 ||
-      (sourcePath.splitOn "/LeanPiSpec/ConfigLockKernel.lean").length > 1 ||
-      (sourcePath.splitOn "/LeanPiSpec/AuthLockKernel.lean").length > 1 ||
-      (sourcePath.splitOn "/LeanPiSpec/AuthLockRefines.lean").length > 1 then "Lean spec"
-  else if (sourcePath.splitOn "/LeanPiSpec").length > 1 then "Veil model"
+  if (sourcePath.splitOn "/src/lean/Specs/Models/LockModel.lean").length > 1 ||
+      (sourcePath.splitOn "/src/lean/Proofs/Models/ConfigLockKernel.lean").length > 1 ||
+      (sourcePath.splitOn "/src/lean/Proofs/Models/AuthLockKernel.lean").length > 1 ||
+      (sourcePath.splitOn "/src/lean/Proofs/Models/AuthLockRefines.lean").length > 1 then "Lean spec"
+  else if (sourcePath.splitOn "/src/lean/Specs/").length > 1 then "Veil model"
   else if (sourcePath.splitOn "Theorems.lean").length > 1 then "Theorems"
   else if (sourcePath.splitOn "Traces.lean").length > 1 then "Traces"
-  else if (sourcePath.splitOn "/LeanPi/Lifecycle.lean").length > 1 ||
-      (sourcePath.splitOn "/LeanPi/Lock.lean").length > 1 then "Kernel"
+  else if (sourcePath.splitOn "/src/lean/Code/LeanPi/Lifecycle.lean").length > 1 ||
+      (sourcePath.splitOn "/src/lean/Code/LeanPi/Lock.lean").length > 1 then "Kernel"
   else "LeanPi"
 
 block_extension Block.declarationCard (name part sourcePath : String) where
@@ -469,7 +472,7 @@ def declaration : CodeBlockExpanderOf DeclarationConfig
     unless hits.size == 1 do
       throwError "Expected one highlighted command for {cfg.name} in {modName}, found {hits.size}"
     let some (originalPath, sourcePath) := moduleSource modName.toString
-      | throwError "{cfg.name}: only LeanPi, LeanPiSpec and LeanPiDocs declarations have source links"
+      | throwError "{cfg.name}: module '{modName}' has no repository source path"
     let original ← IO.FS.readFile (System.FilePath.mk originalPath)
     let normalized := hits[0]!.code.toString
     let code ← if (original.splitOn normalized.trimAscii.toString).length > 1 then
@@ -556,7 +559,7 @@ def pair : DirectiveExpanderOf DeclarationConfig
 
 Every Lean snippet in the book (including private declarations, `#guard` and `#guard_msgs`
 pins, and Veil models in `LeanPiSpec`) uses SubVerso's `Highlighted` AST, with live token
-hovers except where noted below. Standard `LeanPi.*` and `LeanPiSpec.LockModel` modules load through Lake's
+hovers except where noted below. Standard `LeanPi.*` and `Specs.Models.LockModel` modules load through Lake's
 `:highlighted` facet. Veil specification and refinement modules (`Smoke`, `Lifecycle`,
 `ConfigLock`, `AuthLock`, `ConfigLockAll`, `ConfigLockKernel`) extract once with `cvc5`'s
 shared library loaded and cache the resulting SubVerso JSON under
@@ -610,35 +613,42 @@ private def readVerifiedSlice (repoPath : String) (startLine endLine : Nat) (exp
 private def repoPathToModule (repoPath : String) : Except String String := do
   unless repoPath.endsWith ".lean" do
     throw s!"Expected a .lean source file, got {repoPath}"
-  let stem := SubVerso.Compat.String.take repoPath (repoPath.length - 5)
+  let path ←
+    if repoPath.startsWith "src/lean/Code/" then
+      pure (repoPath.drop "src/lean/Code/".length).toString
+    else if repoPath.startsWith "src/lean/" then
+      pure (repoPath.drop "src/lean/".length).toString
+    else
+      throw s!"Expected a source file under src/lean/, got {repoPath}"
+  let stem := SubVerso.Compat.String.take path (path.length - 5)
   pure (stem.replace "/" ".")
 
 private def isVeilSpecModule (modName : String) : Bool :=
-  modName == "LeanPiSpec.Smoke" ||
-  modName == "LeanPiSpec.Lifecycle" ||
-  modName == "LeanPiSpec.ConfigLock" ||
-  modName == "LeanPiSpec.AuthLock" ||
-  modName == "LeanPiSpec.ConfigLockAll" ||
-  modName == "LeanPiSpec.ConfigLockKernel"
+  modName == "Specs.Models.Smoke" ||
+  modName == "Specs.Models.Lifecycle" ||
+  modName == "Specs.Models.ConfigLock" ||
+  modName == "Specs.Models.AuthLock" ||
+  modName == "Specs.Models.ConfigLockAll" ||
+  modName == "Proofs.Models.ConfigLockKernel"
 
 private def veilSpecDepSources : String → List String
-  | "LeanPiSpec.Smoke" | "LeanPiSpec.ConfigLockAll" => []
-  | "LeanPiSpec.Lifecycle" => ["../LeanPi/Lifecycle.lean", "../LeanPi/LifecycleTheorems.lean"]
-  | "LeanPiSpec.ConfigLock" =>
-      ["../LeanPi/Lock.lean", "../LeanPiSpec/LockModel.lean"]
-  | "LeanPiSpec.AuthLock" =>
-      ["../LeanPi/Lock.lean", "../LeanPiSpec/LockModel.lean", "../LeanPiSpecSlow/AuthLockThreshold.lean"]
-  | "LeanPiSpec.ConfigLockKernel" =>
-      ["../LeanPi/Lock.lean", "../LeanPi/LockTheorems.lean", "../LeanPiSpec/LockModel.lean",
-       "../LeanPiSpec/ConfigLockAll.lean"]
+  | "Specs.Models.Smoke" | "Specs.Models.ConfigLockAll" => []
+  | "Specs.Models.Lifecycle" => ["../src/lean/Code/LeanPi/Lifecycle.lean"]
+  | "Specs.Models.ConfigLock" =>
+      ["../src/lean/Code/LeanPi/Lock.lean", "../src/lean/Specs/Models/LockModel.lean"]
+  | "Specs.Models.AuthLock" =>
+      ["../src/lean/Code/LeanPi/Lock.lean", "../src/lean/Specs/Models/LockModel.lean", "../src/lean/Specs/Slow/AuthLockThreshold.lean"]
+  | "Proofs.Models.ConfigLockKernel" =>
+      ["../src/lean/Code/LeanPi/Lock.lean", "../src/lean/Proofs/Code/LockTheorems.lean", "../src/lean/Specs/Models/LockModel.lean",
+       "../src/lean/Specs/Models/ConfigLockAll.lean"]
   | _ => []
 
 private def veilSpecDepTargets : String → Array String
-  | "LeanPiSpec.Smoke" | "LeanPiSpec.ConfigLockAll" => #["cvc5", "Veil"]
-  | "LeanPiSpec.Lifecycle" => #["cvc5", "Veil", "LeanPi.LifecycleTheorems"]
-  | "LeanPiSpec.ConfigLock" | "LeanPiSpec.AuthLock" => #["cvc5", "Veil", "LeanPiSpec.LockModel"]
-  | "LeanPiSpec.ConfigLockKernel" =>
-      #["cvc5", "Veil", "LeanPi.LockTheorems", "LeanPiSpec.LockModel", "LeanPiSpec.ConfigLockAll"]
+  | "Specs.Models.Smoke" | "Specs.Models.ConfigLockAll" => #["cvc5", "Veil"]
+  | "Specs.Models.Lifecycle" => #["cvc5", "Veil", "LeanPi.Lifecycle"]
+  | "Specs.Models.ConfigLock" | "Specs.Models.AuthLock" => #["cvc5", "Veil", "Specs.Models.LockModel"]
+  | "Proofs.Models.ConfigLockKernel" =>
+      #["cvc5", "Veil", "Proofs.Code.LockTheorems", "Specs.Models.LockModel", "Specs.Models.ConfigLockAll"]
   | _ => #["cvc5", "Veil"]
 
 private def veilSpecCacheKey (modName repoPath : String) : IO String := do
@@ -927,10 +937,10 @@ instance {m : Type → Type} [Monad m] [MonadError m] [MonadLiftT CoreM m] :
      <*> .named `hash .string false
 
 /-- Modules whose cards show the checked source text without hovers. Hovers for them need
-`LeanPiSpec.AuthLockAll` built, and that build peaks near 27 GB of memory, above the 16 GB
+`Specs.Models.AuthLockAll` built, and that build peaks near 27 GB of memory, above the 16 GB
 GitHub runner that publishes the book. -/
 private def isPlainSourceModule (modName : String) : Bool :=
-  modName == "LeanPiSpec.AuthLockKernel" || modName == "LeanPiSpec.AuthLockRefines"
+  modName == "Proofs.Models.AuthLockKernel" || modName == "Proofs.Models.AuthLockRefines"
 
 private def loadHighlightedSliceCard (cfg : RangePairConfig) : DocElabM (TSyntax `term) := do
   let (content, expected) ← match ← liftM (m := IO) (readVerifiedSlice cfg.path cfg.startLine cfg.endLine cfg.hash).toBaseIO with

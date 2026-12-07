@@ -33,12 +33,12 @@ Lean's kernel checks theorems on those pure definitions, while a build-time term
 
 # A real example: `Guard.Permit`
 
-Before looking at the build audit, consider how tool-call authorization works in `LeanPi/Guard.lean`.
+Before looking at the build audit, consider how tool-call authorization works in `src/lean/Code/LeanPi/Guard.lean`.
 When a language model asks to run a tool such as `bash` or `write`, LeanPi must check five conditions (truncation, abort before guards, known tool name, extension guards, and abort after guards) before running the tool body.
 
 :::LeanPiDocs.pair LeanPi.Guard.Permit -docstrings -comments
 `Permit call` is a zero-field structure indexed by a specific `ToolCall`, with a `private` constructor `mk`.
-Every built-in tool runner in `LeanPi/Tools.lean` and every extension tool `invoke` function requires a `Permit call` argument.
+Every built-in tool runner in `src/lean/Code/LeanPi/Tools.lean` and every extension tool `invoke` function requires a `Permit call` argument.
 Only `Guard.authorizeCall` is allowed to construct one.
 Because `Permit` has zero fields, it adds no runtime overhead.
 Lean's type checker requires a `Permit call`, and the build-time audit restricts its construction to `authorizeCall`.
@@ -51,7 +51,7 @@ The same pattern guards untrusted repository settings (`Settings.ProjectAccess`)
 
 Marking a constructor `private` stops other modules from writing `Permit.mk` in source text, yet Lean still allows indirect ways to build a value of a type without naming its constructor: `unsafe` code (such as `unsafeCast`), `@[implemented_by]` substitutions, custom axioms (including `sorryAx`), foreign `@[extern]` functions, or compiler-generated wrappers.
 
-To close those paths, `lake build LeanPi` elaborates `LeanPi.lean`, which imports `Main` and every `LeanPi.*` module and runs the metaprogram `LeanPi.Audit.run` over the elaborated environment (`Main` never imports `LeanPi.lean`, so the `Lean` elaborator stays out of the compiled `leanpi` binary).
+To close those paths, `lake build LeanPi` elaborates `src/lean/Code/LeanPi.lean`, which imports `Main` and every `LeanPi.*` module and runs the metaprogram `LeanPi.Audit.run` over the elaborated environment (`Main` never imports `src/lean/Code/LeanPi.lean`, so the `Lean` elaborator stays out of the compiled `leanpi` binary).
 The audit guarantees four things across all six audited types (`Guard.Permit`, `Settings.ProjectAccess`, `Auth.CheckedSplice`, `Lifecycle.LifecycleState`, `Lock.LockClient`, and `AuditCanary`):
 
 - *Constructor control.* Only the listed minter functions, the pinned compiler-generated declarations, and (for kernel states, D16) the defining kernel module plus theorems and matchers in its proof module may refer to the private constructor or its constructor-like wrappers.
@@ -61,9 +61,9 @@ The audit guarantees four things across all six audited types (`Guard.Permit`, `
 
 Two further build checks back up the term audit:
 
-- *Binary axiom and forgery pins (`LeanPi/Verified.lean`).*
-  `Main.lean` imports `LeanPi.Verified`, so every `lake build` of the `leanpi` binary checks `#guard_msgs in #print axioms` on the listed production theorems and checkers (confirming each uses only its exact subset of `[propext, Classical.choice, Quot.sound]`).
+- *Binary axiom and forgery pins (`src/lean/Proofs/Code/Verified.lean`).*
+  `src/lean/Code/Main.lean` imports `Proofs.Code.Verified`, so every `lake build` of the `leanpi` binary checks `#guard_msgs in #print axioms` on the listed production theorems and checkers (confirming each uses only its exact subset of `[propext, Classical.choice, Quot.sound]`).
   It also runs negative elaboration tests confirming that anonymous constructors (`⟨...⟩`), `Nonempty` synthesis, and record-update syntax (`{ s with ... }`) fail outside the defining modules.
 - *Source and span checks (`scripts/fv-check.sh`).*
-  This script checks for forbidden words (`sorry`, `admit`, `axiom`, `unsafe`, `native_decide`, `implemented_by`, `csimp`), restricts `@[extern]` to 10 listed files, enforces call-site allow-lists (including `.real` kernel calls), verifies `veil.smt.trust false` and rejects weakening options (`veil.synthesizer.trust`, `veil.violationIsError`, D37) in `LeanPiSpec*/`, checks all 32 `FV-LEDGER.md` rows (stages A through D) and their mutation controls, pins stage D's 25 tagged checks by checksum (`STAGE_D_PINS`, D42), and compares 35 reviewed `IO` glue spans (`CITED_SPANS`) against pinned `cksum` values.
+  This script checks for forbidden words (`sorry`, `admit`, `axiom`, `unsafe`, `native_decide`, `implemented_by`, `csimp`), restricts `@[extern]` to 10 listed files, enforces call-site allow-lists (including `.real` kernel calls), verifies `veil.smt.trust false` and rejects weakening options (`veil.synthesizer.trust`, `veil.violationIsError`, D37) in `src/lean/Specs/` and `src/lean/Proofs/Models/`, checks all 32 `FV-LEDGER.md` rows (stages A through D) and their mutation controls, pins stage D's 25 tagged checks by checksum (`STAGE_D_PINS`, D42), and compares 35 reviewed `IO` glue spans (`CITED_SPANS`) against pinned `cksum` values.
   When a cited span changes, `fv-check.sh` fails until the span is reviewed and re-pinned; that flags edits, and does not prove that the `IO` code matches a hand-written model.

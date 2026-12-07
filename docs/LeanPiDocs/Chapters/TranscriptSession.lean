@@ -1,7 +1,7 @@
 import VersoManual
 import VersoBlueprint
 import LeanPi.Transcript
-import LeanPi.TranscriptTheorems
+import Proofs.Code.TranscriptTheorems
 import LeanPi.Session
 import LeanPiDocs.Code
 import LeanPiDocs.Diagrams
@@ -41,7 +41,7 @@ Before every `reply` call, `Agent.runMessages` passes the current timestamp and 
 ::::
 
 Earlier LeanPi omitted the trailing close (`closeTrailing := false`), leaving open calls in the final assistant reply when no later user message followed.
-Row T1 pins that fix on `trailing = #[say "go", asks ["x", "y"], answer "x"]` (`LeanPi/TranscriptTheorems.lean:274-286`, D19).
+Row T1 pins that fix on `trailing = #[say "go", asks ["x", "y"], answer "x"]` (`src/lean/Proofs/Code/TranscriptTheorems.lean:274-286`, D19).
 Row T2 proves pairing for every history whose finished assistant replies have distinct tool-call IDs, and proves preservation of non-result messages other than unfinished assistant replies for all histories.
 
 ::::definition "transcript_open_after" (lean := "LeanPi.Transcript.openAfter")
@@ -91,17 +91,17 @@ Inducts over `messages.toList` tracking that `st.history.toList.filter (!isResul
 Synthetic results emitted by `Pairing.close` are all tool results (`missing_results`), so filtering them out leaves the non-result order intact.
 ::::
 
-Both theorems are pinned to `[propext, Classical.choice, Quot.sound]` in `LeanPi/Verified.lean`.
-Three boundaries sit outside T2: dropping unmatched tool results differs on purpose from Pi (which keeps them, D20); `closePending_paired` assumes distinct full `call.id` strings, while distinctness after provider wire truncation (`ToolCall.wireId` strips after `|` in `LeanPi/Types.lean:313-314`, D21) is an unvalidated adapter assumption; and provider JSON serialization is outside T2.
+Both theorems are pinned to `[propext, Classical.choice, Quot.sound]` in `src/lean/Proofs/Code/Verified.lean`.
+Three boundaries sit outside T2: dropping unmatched tool results differs on purpose from Pi (which keeps them, D20); `closePending_paired` assumes distinct full `call.id` strings, while distinctness after provider wire truncation (`ToolCall.wireId` strips after `|` in `src/lean/Code/LeanPi/Types.lean:313-314`, D21) is an unvalidated adapter assumption; and provider JSON serialization is outside T2.
 
 # Session tree well-formedness and active branch (T3)
 
 LeanPi stores conversations in Pi's JSONL tree format (`~/.pi/agent/sessions/.../*.jsonl`).
 Each entry carries an `id` and an optional `parentId`, allowing `/tree` navigation and branching without rewriting prior lines.
-`LeanPi/Session.lean` validates every entry on insertion and walks parent links from `session.leaf` to the root using explicit fuel so the recursion terminates structurally (D22).
+`src/lean/Code/LeanPi/Session.lean` validates every entry on insertion and walks parent links from `session.leaf` to the root using explicit fuel so the recursion terminates structurally (D22).
 
 ::::definition "session_insert"
-:::LeanPiDocs.rangePair "LeanPi.Session.insert" (path := "LeanPi/Session.lean") (startLine := 53) (endLine := 63) (hash := "5064323b540ea00a")
+:::LeanPiDocs.rangePair "LeanPi.Session.insert" (path := "src/lean/Code/LeanPi/Session.lean") (startLine := 53) (endLine := 63) (hash := "5064323b540ea00a")
 Private `insert session entry` accepts `entry` only when its `id` is a non-empty string absent from `session.byId`, its optional `parentId` (under the default `checkParent := true`) is already present in `session.byId`, and its `type` and `timestamp` fields are strings.
 On success, it appends `entry` to `session.entries`, inserts `id ↦ entry` into `session.byId`, and advances `session.leaf` to `some id`.
 :::
@@ -147,7 +147,7 @@ Because every parent lies in a strictly shorter prefix of `Ordered`, `Ordered.an
 ::::
 
 Both theorems are pinned to `[propext, Classical.choice, Quot.sound]`.
-The earlier `while`-loop implementation (`activeEntriesLoop`) is compared against `activeEntries` on every leaf of `tests/fixtures/session-v3.jsonl` via `#guard` (`LeanPi/Session.lean:560-566`); that is a fixture check, not a universal equivalence theorem.
+The earlier `while`-loop implementation (`activeEntriesLoop`) is compared against `activeEntries` on every leaf of `tests/fixtures/session-v3.jsonl` via `#guard` (`src/lean/Code/LeanPi/Session.lean:560-566`); that is a fixture check, not a universal equivalence theorem.
 JSON field decoding and disk persistence sit outside T3.
 
 # Compaction projection and context edits (T4, R5)
@@ -157,13 +157,13 @@ Projection can also read Pi's self-anchored compactions, where `firstKeptEntryId
 Candidate race R5 asked whether an RPC `compact` command that reads a snapshot, summarizes over the network, and appends the compaction entry could lose a `bashExecution` record appended while the summary ran.
 
 Two pieces answer R5.
-First, inspected, checksum-pinned `IO` code (`LeanPi/RpcSession.lean:59-64, 237`, `LeanPi/InteractiveCompaction.lean:163`, D7) appends the compaction entry onto the live session under the session mutex, so any intervening record `b1` sits *before* the compaction entry on disk.
+First, inspected, checksum-pinned `IO` code (`src/lean/Code/LeanPi/RpcSession.lean:59-64, 237`, `src/lean/Code/LeanPi/InteractiveCompaction.lean:163`, D7) appends the compaction entry onto the live session under the session mutex, so any intervening record `b1` sits *before* the compaction entry on disk.
 Second, the pure theorem `projectEntries_split` proves that on a branch satisfying its hypotheses with `b1` between `firstKeptEntryId` and the compaction, projection retains `b1` because `b1` satisfies `eligible`.
 
 :::LeanPiDocs.compactionSliceDiagram
 :::
 
-The boxes below use two private JSON helpers in `LeanPi/Session.lean`: `str e k` reads string field `k` from JSON object `e` and returns `""` if the field is missing or not a string; `editsOf entries` collects every `context_edit` entry in `entries` into a map from `targetId` to its `replacement` JSON value (where `some .null` marks an entry for removal).
+The boxes below use two private JSON helpers in `src/lean/Code/LeanPi/Session.lean`: `str e k` reads string field `k` from JSON object `e` and returns `""` if the field is missing or not a string; `editsOf entries` collects every `context_edit` entry in `entries` into a map from `targetId` to its `replacement` JSON value (where `some .null` marks an entry for removal).
 
 ::::definition "session_eligible" (lean := "LeanPi.Session.eligible")
 :::LeanPiDocs.pair LeanPi.Session.eligible -docstrings -comments
@@ -207,5 +207,5 @@ This follows directly by unfolding `visibleEntries` and rewriting with `projectE
 ::::
 
 All three T4 theorems take raw `List Json` hypotheses directly (without needing a separate `WellFormed` premise) and are pinned to `[propext, Classical.choice, Quot.sound]`.
-Row R5 also pins `#guard (projectEntries branchEntries).any (str · "id" == "b1")` (`LeanPi/Session.lean:619`), confirming that a bash record placed before the compaction stays in the projected branch subject to later `visibleEntries` context-edit filtering.
+Row R5 also pins `#guard (projectEntries branchEntries).any (str · "id" == "b1")` (`src/lean/Code/LeanPi/Session.lean:619`), confirming that a bash record placed before the compaction stays in the projected branch subject to later `visibleEntries` context-edit filtering.
 The live mutex commit order, final JSON-to-`Message` conversion in `Session.projected`, and disk appends sit outside T4.

@@ -1,5 +1,5 @@
---- a/LeanPiSpec/Smoke.lean
-+++ b/LeanPiSpec/Smoke.lean
+--- a/src/lean/Specs/Models/Smoke.lean
++++ b/src/lean/Specs/Models/Smoke.lean
 @@ -54,3 +54,4 @@
  #model_check interpreted { process := Fin 2 } { }
 -

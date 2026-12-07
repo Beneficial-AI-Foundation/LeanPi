@@ -3,8 +3,8 @@ import VersoManual
 import VersoBlueprint
 import LeanPiDocs.Code
 import LeanPi.Lifecycle
-import LeanPi.LifecycleTheorems
-import LeanPi.LifecycleTraces
+import Proofs.Code.LifecycleTheorems
+import Proofs.Code.LifecycleTraces
 
 set_option verso.docstring.allowMissing true
 
@@ -14,11 +14,11 @@ open Informal
 
 #doc (Manual) "The pure run-lifecycle kernel" =>
 
-This chapter walks through LeanPi's first concurrency kernel: the shared run-lifecycle state machine (`LeanPi/Lifecycle.lean`) and the theorems proved over all event sequences (`LeanPi/LifecycleTheorems.lean`).
-Chapter 6 follows the threads that call this kernel in `LeanPiSpec/Lifecycle.lean`.
+This chapter walks through LeanPi's first concurrency kernel: the shared run-lifecycle state machine (`src/lean/Code/LeanPi/Lifecycle.lean`) and the theorems proved over all event sequences (`src/lean/Proofs/Code/LifecycleTheorems.lean`).
+Chapter 6 follows the threads that call this kernel in `src/lean/Specs/Models/Lifecycle.lean`.
 
 :::group "lifecycle_kernel"
-The pure run lifecycle state, events, effects, and transition function in `LeanPi/Lifecycle.lean`.
+The pure run lifecycle state, events, effects, and transition function in `src/lean/Code/LeanPi/Lifecycle.lean`.
 :::
 
 :::group "lifecycle_properties"
@@ -27,13 +27,13 @@ Safety theorems proved on `lifecycleStep`, the interactive busy-command guard, a
 
 # The problem: overlapping events during a run
 
-When an admitted prompt begins a run, the agent sends the conversation history to a model provider, runs any returned tool calls that pass the tool guard (`LeanPi/Agent.lean:143-155`), appends the tool results, and calls the model again.
-A prompt can also be rejected, handled by an extension command, or queued while another run is active (`LeanPi/Rpc.lean:115-134`).
-Inside `Agent.runMessages`, the loop stops on an `.error`, `.aborted`, or `.deferred` reply, or on a reply without tool calls once both steering and follow-up queues are empty (`LeanPi/Agent.lean:217-230`).
+When an admitted prompt begins a run, the agent sends the conversation history to a model provider, runs any returned tool calls that pass the tool guard (`src/lean/Code/LeanPi/Agent.lean:143-155`), appends the tool results, and calls the model again.
+A prompt can also be rejected, handled by an extension command, or queued while another run is active (`src/lean/Code/LeanPi/Rpc.lean:115-134`).
+Inside `Agent.runMessages`, the loop stops on an `.error`, `.aborted`, or `.deferred` reply, or on a reply without tool calls once both steering and follow-up queues are empty (`src/lean/Code/LeanPi/Agent.lean:217-230`).
 In RPC mode, the agent then emits an `agent_settled` event so the client knows the agent is idle again.
 
 While a prompt runs, the rest of the process keeps accepting commands.
-In RPC mode (`LeanPi/Rpc.lean`, `LeanPi/RpcSession.lean`), one reader thread handles incoming JSON commands while a worker task runs the active prompt and background tasks run `bash` commands.
+In RPC mode (`src/lean/Code/LeanPi/Rpc.lean`, `src/lean/Code/LeanPi/RpcSession.lean`), one reader thread handles incoming JSON commands while a worker task runs the active prompt and background tasks run `bash` commands.
 Before the active run settles, the user can queue a `steer` or `follow_up` message, send `abort`, run `clear_queue`, start a `bash` command whose output arrives mid-run, or request a manual `compact` to summarize older history.
 The model provider can also return a retryable error or throw an exception.
 
@@ -81,11 +81,11 @@ In interactive mode, the terminal UI refuses every command that changes the sess
 
 # Design: one pure transition function
 
-LeanPi places its synchronized lifecycle state and queues in one pure module, `LeanPi/Lifecycle.lean`, while three lock-free runtime flags (`Runtime.cancelled`, `Runtime.retrying`, `Runtime.retryAborted`) stay outside it (D11).
+LeanPi places its synchronized lifecycle state and queues in one pure module, `src/lean/Code/LeanPi/Lifecycle.lean`, while three lock-free runtime flags (`Runtime.cancelled`, `Runtime.retrying`, `Runtime.retryAborted`) stay outside it (D11).
 The state type `LifecycleState` has a private constructor (`private mk`), enforced by `LeanPi.Audit.run` (Chapter 2, D16).
 Production code can change lifecycle state only through `LifecycleState.init` and `lifecycleStep`.
 
-The `IO` layer stores one `LifecycleState` inside a `Std.Mutex` in `Agent.Queues` (`LeanPi/Agent.lean:19-40`).
+The `IO` layer stores one `LifecycleState` inside a `Std.Mutex` in `Agent.Queues` (`src/lean/Code/LeanPi/Agent.lean:19-40`).
 Callers inspect the state with `queues.read`, apply a transition and receive its effect with `queues.apply`, or pass a callback to `queues.applyWith` so the callback runs before the mutex releases.
 For `start`, `settle`, and `fail`, `applyWith` emits the RPC acknowledgement or settlement inside the critical section so wire order matches kernel order (D18).
 
@@ -109,7 +109,7 @@ The initial state `LifecycleState.init` starts idle (`running = false`, `busy = 
 :::
 ::::
 
-Together, the `private mk` constructor and the elaborated-term constructor audit in `LeanPi.lean` block runtime modules from constructing or updating a `LifecycleState` directly.
+Together, the `private mk` constructor and the elaborated-term constructor audit in `src/lean/Code/LeanPi.lean` block runtime modules from constructing or updating a `LifecycleState` directly.
 
 ::::definition "lifecycle_events" (parent := "lifecycle_kernel") (lean := "LeanPi.Lifecycle.QueueMode, LeanPi.Lifecycle.Event") (uses := "lifecycle_state")
 :::LeanPiDocs.pair LeanPi.Lifecycle.QueueMode -docstrings -comments
@@ -159,9 +159,9 @@ Once `pendingBash` is empty, `settle` continues with queued messages or clears `
 
 # Kernel properties
 
-The production theorems in `LeanPi/LifecycleTheorems.lean` hold for event sequences of arbitrary length that satisfy each theorem's hypotheses on `lifecycleStep .real`.
+The production theorems in `src/lean/Proofs/Code/LifecycleTheorems.lean` hold for event sequences of arbitrary length that satisfy each theorem's hypotheses on `lifecycleStep .real`.
 One extra theorem (`reportsQueued_continuations`, row L6) proves the continuation property on the alternative variant `reportsQueued`.
-`LeanPi/Verified.lean` checks every pinned theorem with `#print axioms`, confirming each proof depends only on Lean's standard axioms (`propext`, `Classical.choice`, `Quot.sound`) and uses no `sorry`.
+`src/lean/Proofs/Code/Verified.lean` checks every pinned theorem with `#print axioms`, confirming each proof depends only on Lean's standard axioms (`propext`, `Classical.choice`, `Quot.sound`) and uses no `sorry`.
 Single-step lemmas below follow directly by unfolding `lifecycleStep .real` on the named event; multi-step inductions carry explicit proof blocks.
 
 ## Single-flight admission and interactive command guard (L1, R6)
@@ -184,11 +184,11 @@ Applying them to the running agent assumes `Std.Mutex` exclusion and that caller
 In interactive mode, candidate race R6 asked whether a user slash command could overwrite the session `IO.Ref` while a background worker runs a prompt or compaction.
 
 ::::definition "interactive_refused_while_running" (parent := "lifecycle_properties")
-:::LeanPiDocs.rangePair "LeanPi.Interactive.refusedWhileRunning" (path := "LeanPi/Interactive.lean") (startLine := 295) (endLine := 301) (hash := "e5f64bb169b34b2c")
+:::LeanPiDocs.rangePair "LeanPi.Interactive.refusedWhileRunning" (path := "src/lean/Code/LeanPi/Interactive.lean") (startLine := 295) (endLine := 301) (hash := "e5f64bb169b34b2c")
 `busyCommands` lists all twelve slash commands that are refused while an interactive request or compaction is running, and `refusedWhileRunning` checks `running && gate.contains cmd`.
 :::
-:::LeanPiDocs.rangePair "R6 sessionCommands #guard" (path := "LeanPi/Verified.lean") (startLine := 182) (endLine := 187) (hash := "12205878572df45a")
-`LeanPi/Verified.lean:182-187` checks with `#guard` that all ten session-mutating commands (`/new`, `/resume`, `/tree`, `/model`, `/name`, `/fork`, `/thinking`, `/compact`, `/reload`, `/trust`) are refused when `running = true` and allowed when `running = false`.
+:::LeanPiDocs.rangePair "R6 sessionCommands #guard" (path := "src/lean/Proofs/Code/Verified.lean") (startLine := 182) (endLine := 187) (hash := "12205878572df45a")
+`src/lean/Proofs/Code/Verified.lean:182-187` checks with `#guard` that all ten session-mutating commands (`/new`, `/resume`, `/tree`, `/model`, `/name`, `/fork`, `/thinking`, `/compact`, `/reload`, `/trust`) are refused when `running = true` and allowed when `running = false`.
 :::
 ::::
 
@@ -249,10 +249,10 @@ For every state $`s`, applying the two-event trace `[.clear, .abort]` under `Var
 
 Both theorems follow by unfolding `lifecycleStep .real` (with case analysis over all 17 events for the preservation of `abortRequested` when `e ≠ .start`).
 When an RPC abort acquires the lifecycle mutex before settlement, settlement stops the current run, reports it as aborted, and leaves any still-queued follow-up in the queue (R1, D2).
-In interactive mode, when the `app.interrupt` key binding (Escape by default) reaches the running branch past overlay and completion handlers (`LeanPi/Interactive.lean:471-495`), it calls `.clear` and `.abort` in that order; other UI key paths and interleavings are outside `real_interrupt_clears`.
+In interactive mode, when the `app.interrupt` key binding (Escape by default) reaches the running branch past overlay and completion handlers (`src/lean/Code/LeanPi/Interactive.lean:471-495`), it calls `.clear` and `.abort` in that order; other UI key paths and interleavings are outside `real_interrupt_clears`.
 
 `Runtime.cancelled` stays lock-free for readers (D11).
-Inside an active turn, `Agent.runMessages` polls cancellation before it drains steering and follow-up messages (`LeanPi/Agent.lean:185-189, 220-228`), so an abort arriving in that window can precede one drain (one message in `.oneAtATime` mode, or the whole queue in `.all` mode; D2).
+Inside an active turn, `Agent.runMessages` polls cancellation before it drains steering and follow-up messages (`src/lean/Code/LeanPi/Agent.lean:185-189, 220-228`), so an abort arriving in that window can precede one drain (one message in `.oneAtATime` mode, or the whole queue in `.all` mode; D2).
 
 ## Queue conservation and atomic continuations (L5, R7)
 
@@ -318,11 +318,11 @@ Case analysis on `e` (excluding `.fail a false`) then shows that `.settled b` is
 
 An RPC client tracks whether the agent is busy from `disposition: "started"` and `agent_settled`.
 Before R2 was fixed (D3), a failed prompt could emit `agent_settled` after the next prompt had already been acknowledged, so a client could treat a live run as finished.
-The hypothesis `.abandon ∉ es` excludes the case where writing the `started` acknowledgement itself throws an `IO` error (`LeanPi/Rpc.lean:64-66`).
+The hypothesis `.abandon ∉ es` excludes the case where writing the `started` acknowledgement itself throws an `IO` error (`src/lean/Code/LeanPi/Rpc.lean:64-66`).
 Applying `real_settled_once` to the running RPC server also assumes the caller emits `started` and `agent_settled` inside `Queues.applyWith` and that stdout delivers them in order.
 `real_settled_once` proves safety (at most one settlement per start); eventual settlement (L9) is checked by the Veil model in Chapter 6.
 Similarly, `real_settled_after_flush` proves that `s.pendingBash` is empty on any reachable settling step other than `.fail a false`.
-Physical write-before-settlement comes from the caller in `LeanPi/RpcSession.lean` executing the `.flush` effect before settling when the session append succeeds; on a failed append, LeanPi restores the unwritten suffix and settles via `.fail a false` (D5).
+Physical write-before-settlement comes from the caller in `src/lean/Code/LeanPi/RpcSession.lean` executing the `.flush` effect before settling when the session append succeeds; on a failed append, LeanPi restores the unwritten suffix and settles via `.fail a false` (D5).
 
 ## Continuations belong to their run: fails on production (L6, R3)
 
@@ -339,8 +339,8 @@ The trace `steeringAcrossRuns` replays the failure in eight events:
 2. The agent call exits with an escaping exception (`.runEnd`, `.fail false true`). Because no abort arrived and `pendingBash` is empty, `lifecycleStep .real` emits `.settled false` while `7` stays in `steering`.
 3. Run 2 starts (`.start`, `.runBegin`) and calls `.drain .oneAtATime true`, which returns `.delivered [7]`.
 :::
-:::LeanPiDocs.rangePair "L6 expected effects #guard" (path := "LeanPi/LifecycleTraces.lean") (startLine := 214) (endLine := 217) (hash := "64742cefb1bf7411")
-The pinned `#guard` in `LeanPi/LifecycleTraces.lean:214-217` checks at build time that `effects Variant.real steeringAcrossRuns` equals `[.started, .began, .queued, .none, .settled false, .started, .began, .delivered [7]]` and leaves `steering` empty after run 2 drains it.
+:::LeanPiDocs.rangePair "L6 expected effects #guard" (path := "src/lean/Proofs/Code/LifecycleTraces.lean") (startLine := 214) (endLine := 217) (hash := "64742cefb1bf7411")
+The pinned `#guard` in `src/lean/Proofs/Code/LifecycleTraces.lean:214-217` checks at build time that `effects Variant.real steeringAcrossRuns` equals `[.started, .began, .queued, .none, .settled false, .started, .began, .delivered [7]]` and leaves `steering` empty after run 2 drains it.
 :::
 ::::
 
