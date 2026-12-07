@@ -13,6 +13,11 @@ the same tick as its save, and a save can overwrite the other provider’s entry
 an earlier-tick loss can precede a save. A second setup replaces the Pi writer with one Pi
 refresher. With no pause, the earlier-tick guarantee still holds, although LeanPi can lose
 ownership and the two refreshers can use the same token.
+
+The model schedules LeanPi to check the lock at least once per tick while waiting for a
+refresh response, subject to the delay allowance. A refresh response counts as successful
+only before 15 ticks of waiting. File timestamps have millisecond precision. Pi’s timestamp
+probe can repeat a timestamp within the same second. Other updates get distinct timestamps.
 -/
 abbrev boundedCredentialFreshness := @AuthLock.lean_fresh_commit
 
@@ -25,6 +30,11 @@ with up to eight whole-second ticks of total delay for one process, every LeanPi
 preserves the other provider’s entry as it stands at the time of the save. Pi’s saves have a
 separate check. At nine ticks, the model admits a LeanPi save that overwrites the Pi
 writer’s entry.
+
+The model schedules LeanPi to check the lock at least once per tick while waiting for a
+refresh response, subject to the delay allowance. A refresh response counts as successful
+only before 15 ticks of waiting. File timestamps have millisecond precision. Pi’s timestamp
+probe can repeat a timestamp within the same second. Other updates get distinct timestamps.
 -/
 abbrev boundedCredentialSiblingPreservation := @AuthLock.lean_sibling
 

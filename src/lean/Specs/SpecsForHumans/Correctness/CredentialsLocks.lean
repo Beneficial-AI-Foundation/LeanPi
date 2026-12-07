@@ -13,14 +13,15 @@ limits ticks between finding a lock and reading the clock to judge its age. Unde
 limits, each LeanPi refresher saves only while it owns the lock, removes only its own lock
 on release, and never saves after losing its lock in an earlier tick. No process judges a
 lock expired or enters the step that removes expired locks. Across all refreshers combined,
-each token version is spent at most once. Every save preserves the other provider’s entry
-and keeps stored versions from going backwards. The file starts with both providers’ entries
-and no lock. The model assumes millisecond filesystem timestamps and calculates lock age in
-whole-second ticks. It treats lock creation and each file save as separate indivisible
-operations. Each Pi process starts without a saved measurement of timestamp precision and
-finishes its own lock-update timer before its next operation. Pi writers update only the
-other provider. Successful refreshes publish the new version before unlocking. Locks left by
-crashed programs are outside the model.
+each modeled token version is spent at most once. Every save preserves the other provider’s
+entry and keeps stored versions from going backwards. The file starts with both providers’
+entries and no lock. The model assumes millisecond filesystem timestamps and calculates lock
+age in whole-second ticks. It treats lock creation and each file save as separate
+indivisible operations. Each Pi process starts without a saved measurement of timestamp
+precision and finishes its own lock-update timer before its next operation. Pi writers
+update only the other provider. Every successful token spend publishes the new version
+before unlocking. Lost refresh responses, failed checks of the edited file, and locks left
+by crashed programs are outside the model.
 -/
 def productionCredentialsLocks : Prop :=
   ∀ {P : Type} [DecidableEq P] [Inhabited P] (pr : Params P) (_hv : pr.variant = .real) (_hall : ∀ p, p ∈ pr.procs)

@@ -37,10 +37,14 @@ def rows():
     names = set()
     order = {topic: index for index, topic in enumerate(TOPICS)}
     for category in CATEGORIES:
-        files = sorted((SPECS / category).glob('*.lean'), key=lambda path: order[path.stem])
+        files = sorted(
+            (SPECS / category).glob('*.lean'),
+            key=lambda path: (order.get(path.stem, len(order)), path.name),
+        )
         if not files:
             yield category, '', f'No verified {category.lower()} specification.', ''
         for path in files:
+            topic = TOPICS.get(path.stem, path.stem)
             source = path.read_text(encoding='utf-8')
             namespaces = NAMESPACE.findall(source)
             entries = ENTRY.findall(source)
@@ -51,7 +55,7 @@ def rows():
                 if name in names:
                     raise ValueError(f'Duplicate primary specification: {name}')
                 names.add(name)
-                yield category, TOPICS[path.stem], ' '.join(prose.split()), name
+                yield category, topic, ' '.join(prose.split()), name
 
 
 def main():

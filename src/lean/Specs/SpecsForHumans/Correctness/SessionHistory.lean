@@ -3,23 +3,24 @@ import LeanPi.Session
 namespace Specs.SessionHistory
 
 /-- PRIMARY SPEC
-Suppose the latest conversation summary on the active branch has an ID different from every
-earlier entry. Suppose also that the first-kept ID it names matches an earlier entry on that
-branch. Then visible history selects entries in this order: the summary entry, the eligible
-entries from the first match up to the summary (neither system messages nor earlier
-summaries), and every entry after the summary. Visible history then drops an entry if and
-only if the last selected history edit targeting its ID gives it a null (removal)
-replacement.
+Suppose the latest compaction summary on the active branch has an ID different from every
+earlier entry. A compaction summary condenses older conversation history. Suppose also that
+the first-kept ID it names matches an earlier entry on that branch. Visible history selects
+the compaction summary, then the eligible entries from the first match up to the summary,
+then every entry after it. System messages and older compaction summaries are ineligible
+before the summary. Visible history then drops an entry exactly when the last selected
+history edit targeting its ID omits the replacement or explicitly sets it to null to remove
+the entry.
 -/
 def sessionContextEdits : Prop :=
   type_of% (@LeanPi.Session.visibleEntries_split)
 
 /-- PRIMARY SPEC
-A conversation summary entry summarizes earlier history and names the ID of the first entry
-to keep. Suppose the latest summary on the active branch has an ID different from every
-earlier entry. If no earlier entry on that branch has that named ID, history selection
-(before LeanPi applies history edits) returns only that summary entry followed by the
-entries after it.
+A compaction summary condenses older conversation history and names the ID of the first
+entry to keep. Suppose the latest compaction summary on the active branch has an ID
+different from every earlier entry. If no earlier entry on that branch has the named ID,
+history selection before edits returns only that compaction summary and the entries after
+it.
 -/
 def sessionCompactionWithoutAnchor : Prop :=
   type_of% (@LeanPi.Session.projectEntries_noAnchor)
