@@ -5,13 +5,24 @@ namespace Specs.SettingsAndTrustLocks
 open LeanPi.Lock ConfigLockKernel
 
 /-- PRIMARY SPEC
-In the hand-written model, LeanPi uses its production lock client. For any finite number of
-LeanPi and Pi writers, with ten attempts and the sum of the per-hold stall and the stall between
-checking the lock and reading the clock at most ten whole ticks, a held lock is never judged
-stale. LeanPi commits only while it owns the lock and removes only its own lock. Disjoint
-updates survive when the settings file exists initially, when the file is the trust file, or
-when Pi locks before reading. In the trust model, initial and LeanPi distrust entries are
-preserved. The model assumes atomic lock-directory creation and atomic publication of file writes.
+In a hand-written model of Pi writers alongside LeanPi writers running LeanPi's production
+settings-and-trust lock client, take any finite nonempty set of LeanPi and Pi writers, each
+allowed ten lock attempts and any number of operations, starting with no lock on disk. Suppose
+a writer's stall during a lock hold plus its stall between inspecting an existing lock and
+reading the clock totals at most ten whole-second ticks.
+
+Under those limits, no process judges a lock stale. Each LeanPi writer commits only while it
+owns the lock and removes only its own lock at release. When `settings.json` exists at startup,
+when the file is `trust.json`, or in the model variant where Pi locks before reading, no commit
+by any writer drops a starting entry or another writer's latest committed entry. If
+`settings.json` starts absent and Pi uses its real read-before-lock order, this theorem does
+not exclude lost updates. For `trust.json`, the starting entries and every committed LeanPi
+entry remain in the file.
+
+The model assumes atomic lock-directory creation, atomic file writes, zero-time retries, and a
+whole-second clock. It also assumes that each writer updates a fixed current-format key that
+does not overlap the starting entries or another writer's key. Locks left by crashed processes
+are outside the model.
 -/
 def productionSettingsAndTrustLocks : Prop :=
   ∀ {P : Type} [DecidableEq P] [Inhabited P] (pr : Params P) (_hv : pr.variant = .real) (_ha : pr.attempts = 10)

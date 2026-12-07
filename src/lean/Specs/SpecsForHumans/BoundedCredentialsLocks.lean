@@ -3,19 +3,27 @@ import Specs.SecondarySpecs.Models.AuthLock
 namespace Specs.BoundedCredentialsLocks
 
 /-- PRIMARY SPEC
-In the hand-written authentication-lock model, LeanPi never commits after losing
-its lock in an earlier tick in the checked runs with a Pi startup reader and one operation
-per process. With Pi’s writer and no Pi refresher, freshness holds when one process can
-stall for up to nine whole ticks. Next to Pi’s refresher and without Pi’s writer, freshness
-holds in the zero-stall run. The file starts present and creating the lock is atomic.
+In the hand-written finite authentication-lock model, LeanPi (running its production
+credentials lock client) never commits after losing its lock in an earlier whole-second tick
+(the freshness property) in the checked runs. Each process runs one locked operation alongside
+a Pi startup reader, with `auth.json` starting present (holding both providers' entries), no
+lock at startup, atomic lock-directory creation, and atomic commits. With Pi's writer and no
+Pi refresher, freshness holds at zero stall and when one process stalls for up to nine
+whole-second ticks in total. At nine ticks, lock-ownership and data checks already fail, and
+freshness fails past nine ticks. Next to Pi's refresher and without Pi's writer, freshness
+holds in the zero-stall single-operation run, where lock-ownership and token-reuse checks fail.
 -/
 abbrev boundedCredentialFreshness := @AuthLock.lean_fresh_commit
 
 /-- PRIMARY SPEC
-In the hand-written authentication-lock model with one LeanPi refresher, one Pi
-startup reader, and one Pi writer, committing preserves the other provider entry in the
-checked runs with no stall or up to eight whole ticks of stall by one process. Each process
-performs one operation, the file starts present, and creating the lock is atomic.
+When one LeanPi refresher (running LeanPi's production credentials lock client), one Pi
+startup reader, and one Pi writer run one operation each in the hand-written finite model
+(with no Pi refresher), LeanPi's commit preserves the other provider's entry in the checked
+runs. That holds with no stall and when one process stalls for up to eight whole-second ticks
+in total. This property checks LeanPi's commit only (Pi's commit has its own check in the
+model), and LeanPi's data checks fail past eight ticks. In the model, `auth.json` starts
+present with both providers' entries, no lock exists at startup, and lock-directory creation
+and commits are atomic.
 -/
 abbrev boundedCredentialSiblingPreservation := @AuthLock.lean_sibling
 

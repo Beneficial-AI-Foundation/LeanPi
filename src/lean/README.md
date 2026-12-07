@@ -1,58 +1,69 @@
 # Lean source layout
 
-- `Code/` contains the executable and its Lean modules. The lock and run lifecycle kernels
-  and the private constructors for checked values stay with the code that uses them. Some
-  results also stay beside private definitions where the proof needs access to them.
-- `Specs/` contains the transition systems, their properties and the bounded runs that
-  check specific schedules. The Veil files keep their generated state, properties, and
-  checker commands together so the commands run in the same model context.
-- `Proofs/Code/` contains the proofs and replay checks for the executable's Lean code.
-  `Proofs/Models/` contains the refinement arguments and replays that tie the abstract
-  file-lock models to the production kernel. `Proofs/Audit/` contains the Lean parsers
-  that the shell audits invoke.
-- `Tests/` contains the Lean entry points built by `tests/run.sh`. The C sources are in
-  `src/c/`. The manual and slides remain in their separate Lake package under `docs/`,
-  and the independent TLC model and its driver retain the `tla/` and `scripts/` paths.
+- `Code/` contains the executable and its Lean modules. The lock kernel, the run-lifecycle
+  kernel, and the private constructors for checked values sit beside the code that uses them.
+  Some theorems also sit beside private definitions so their proofs can access those
+  definitions.
+- `Specs/` contains the human-facing specifications, reusable specification definitions,
+  transition systems, and bounded model checks. Each Veil file (Veil is the Lean model-checking
+  and transition-system framework used here) keeps its generated state, properties, and checker
+  commands in one module so the commands run in the same model context.
+- `Proofs/Code/` contains the proofs and concrete trace checks for LeanPi's executable Lean
+  code. `Proofs/Models/` has the refinement proofs (showing that LeanPi's real lock client
+  matches the abstract file-lock models) and schedule replays. `Proofs/Claims/` checks that
+  each proved primary specification matches the type of its proof. `Proofs/Audit/` contains the
+  Lean helper scripts for the shell audits and the script that generates
+  `Specs/DEPENDENCIES.md`.
+- `Tests/` contains the Lean test entry points built by `tests/run.sh`. The C sources are in
+  `src/c/`. The manual and slides are in a separate Lake package under `docs/`, and the
+  independent TLC (TLA+ model checker) model and its driver use the `tla/` and `scripts/`
+  paths.
 
-The `Main` module imports `Proofs.Code.Verified` so an executable build still checks the
-axiom pins and constructor forgery cases. The `LeanPi` root module imports the code and
-its proofs for the full constructor audit. Run `lake build LeanPi` or
-`sh scripts/fv-check.sh` to run that audit. Veil is only needed for the model checks and
-proofs, which build with `lake build LeanPiSpec` and `lake build LeanPiSpecSlow`.
+The `Main` module imports `Proofs.Code.Verified`, so building the executable checks that
+verified theorems depend only on Lean's standard axioms (axiom pins) and that outside modules
+cannot forge values with private constructors (constructor forgery cases). The `LeanPi` root
+module imports the implementation code and its proofs to run the full constructor audit. For
+that audit, run `lake build LeanPi` or `sh scripts/fv-check.sh`. Veil is needed only for the
+model checks and model proofs. Build them with `lake build LeanPiSpec` and
+`lake build LeanPiSpecSlow`.
 
 ## Reading the specifications
 
-- **Local gates.** Theorems in `Code/LeanPi/Guard.lean`, `Settings.lean`, `PackageSource.lean`,
-  and `Auth.lean` cover the tool permission check, the project trust check, the package-source
-  parser, and preservation of other providers' data when updating the credentials file.
-- **Prompts and session history.** `Proofs/Code/LifecycleTheorems.lean` describes which prompt
-  and compaction operations the kernel admits, where queued messages go, and in what order
-  a prompt starts and settles. `Specs/SecondarySpecs/Models/Lifecycle.lean` checks additional schedules in
-  a finite model of the RPC threads. `Proofs/Code/TranscriptTheorems.lean` and
-  `Code/LeanPi/Session.lean` cover tool-result pairing and which entries a session supplies
-  as conversation history.
-- **File locks.** `Proofs/Code/LockTheorems.lean` spells out what each lock client must check
-  before acting. `ConfigLock*.lean` and `AuthLock*.lean` in `Specs/SecondarySpecs/Models/`
-  describe interacting clients. Their results distinguish finite checked schedules from proofs for any number
-  of processes, with separate bounds for delays and explicit assumptions about Pi.
+- For local gates, theorems in `Code/LeanPi/Guard.lean`, `Settings.lean`, `PackageSource.lean`,
+  and `Auth.lean` cover the pure tool-permission decision check, the project-trust checks, the
+  package-source parser, and the key check used to keep other providers' entries unchanged
+  during a credentials update.
+- For prompt runs and session history, `Proofs/Code/LifecycleTheorems.lean` proves which prompt
+  and compaction operations the run kernel admits, how the kernel tracks queued messages, and
+  in what order a prompt starts and settles. `Specs/SecondarySpecs/Models/Lifecycle.lean`
+  checks more schedules in a finite model of the RPC threads.
+  `Proofs/Code/TranscriptTheorems.lean` and `Code/LeanPi/Session.lean` cover tool-result
+  pairing and which entries a session supplies as conversation history.
+- For file locks, `Proofs/Code/LockTheorems.lean` proves what the lock client checks before
+  issuing action, commit, release, or stale-removal instructions. `ConfigLock*.lean` and
+  `AuthLock*.lean` in `Specs/SecondarySpecs/Models/` model interacting Pi and LeanPi clients.
+  Their results separate finite checked schedules from proofs for any finite number of
+  processes, with explicit stall limits and explicit assumptions about Pi.
 
-[The verification ledger](../../FV-LEDGER.md) records each property's result, the evidence
-behind it, and the assumptions that connect it to the executable.
+[The verification ledger](../../FV-LEDGER.md) records the result of each property, the
+evidence behind it, and the assumptions that link it to the executable.
 
 ## Primary and secondary specifications
 
-`Specs/SpecsForHumans/` contains the properties exposed for review. Each `PRIMARY SPEC`
-comment describes either a Lean proposition with an existing proof or a model predicate
-with pinned finite runs. The modules under `Proofs/Claims/` check that the propositions have the
-same types as their existing proofs. For a finite check, the primary declaration aliases
-its original Veil predicate and the ledger records which concrete instances were run.
+`Specs/SpecsForHumans/` holds the properties exposed for human review. Each `PRIMARY SPEC`
+comment describes either a Lean theorem statement with a proof or a model property checked on
+pinned finite runs. The modules under `Proofs/Claims/` verify that each proved primary
+statement has the exact same type as its proof. For a finite check, the primary declaration
+aliases its Veil property, and the verification ledger records which concrete instances ran.
 
-`Specs/SecondarySpecs/` contains the reusable state, step, and history definitions. The Veil
-models still keep their generated state, properties, and checker commands in the same model
-context. Refinement proofs and concrete replays remain under `Proofs/Models/`. The source
-audit imports the runtime predicates directly so it continues to inspect every dependency
-of the implementation proofs.
+`Specs/SecondarySpecs/` holds the reusable state, step, and history definitions, the supporting
+session specification, and the Veil models with their bounded runs. Each Veil model keeps its
+generated state, properties, and checker commands in the same module. Refinement proofs and
+concrete replays live under `Proofs/Models/`. The constructor audit in the `LeanPi` root module
+imports the runtime predicates directly so it inspects every dependency of the implementation
+proofs.
 
-[Specification dependencies](Specs/DEPENDENCIES.md) shows which auxiliary declarations enter
-each primary statement or proof. The project generates it from Lean's elaborated constant
-references and the evidence names in `Specs/claim-evidence.tsv`.
+[Specification dependencies](Specs/DEPENDENCIES.md) lists which supporting declarations enter
+each primary statement or proof. `Proofs/Audit/SpecDependencies.lean` generates that table from
+the compiled references Lean records for each declaration and the evidence list in
+`Specs/claim-evidence.tsv`.

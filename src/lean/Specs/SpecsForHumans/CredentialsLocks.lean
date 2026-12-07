@@ -5,16 +5,25 @@ namespace Specs.CredentialsLocks
 open LeanPi.Lock AuthLockKernel
 
 /-- PRIMARY SPEC
-In the hand-written model with LeanPi's production lock client, any finite number of LeanPi
-refreshers, Pi startup readers and Pi writers, no Pi refresher and no lock initially, take
-the total of the per-hold stall and the stall between inspecting the lock and reading the clock
-to be at most eight whole ticks. LeanPi commits or removes only its own lock and does not
-commit after losing it in an earlier tick. No process judges a lock stale or enters stale
-removal. Token versions are not used twice or lowered, and the other provider entry survives.
-Directory creation is atomic. The file starts with both providers' entries, and each Pi
-process starts without a cached measurement of the filesystem's lock timestamp precision.
-Pi writes only the other provider entry, and successful refreshes publish a new token version
-before unlocking.
+In a hand-written model of Pi processes alongside LeanPi refreshers running LeanPi's production
+credentials lock client, take any finite nonempty set of LeanPi refreshers, Pi startup readers,
+and Pi writers, with no Pi refresher and no lock on disk at startup. Suppose a process's
+overdue stall during a lock hold plus its stall between inspecting an existing lock and reading
+the clock totals at most eight whole-second ticks.
+
+Under those limits, every LeanPi refresher commits only while it owns the lock, removes only
+its own lock at release, never removes an unobserved lock as stale, and never commits after
+losing its lock in an earlier whole tick. Across all processes, no process judges a lock stale
+or enters stale removal. No modelled refresh token version is spent twice, no commit lowers a
+stored version, and every commit preserves the other provider's entry.
+
+The model assumes atomic lock-directory creation, atomic commits, a whole-second clock, and
+millisecond modification times. It assumes that `auth.json` starts present with both providers'
+entries and that each Pi process starts without a cached measurement of filesystem timestamp
+precision. Each Pi process also finishes its update timer before starting a new operation. Pi
+writers update only the other provider's entry, and every successful refresh stores and
+publishes a new token version before unlocking. Locks left by crashed processes are outside
+the model.
 -/
 def productionCredentialsLocks : Prop :=
   ∀ {P : Type} [DecidableEq P] [Inhabited P] (pr : Params P) (_hv : pr.variant = .real) (_hall : ∀ p, p ∈ pr.procs)
@@ -27,11 +36,22 @@ def productionCredentialsLocks : Prop :=
     (∀ p, c.obsStale p = false ∧ c.pc p ≠ .RmStale)
 
 /-- PRIMARY SPEC
-In the hand-written authentication-lock system, including runs with Pi refreshers, a
-LeanPi process using the production lock client cannot commit after its lock was removed
-in an earlier tick if it recorded the right lock after creation and renewal, its checks
-never mistook a replacement lock with the same timestamp for its own, and its rename
-went through in the same whole tick as its preceding check.
+In the same hand-written authentication-lock system, with any mix of processes (including Pi
+refreshers) and any stall bounds, a LeanPi refresher running the production credentials lock
+client never commits after its lock was removed in an earlier whole-second tick if these
+conditions hold throughout the run:
+
+- after creating a lock or touching it (updating its modification time), the process recorded
+  the lock it just created or last verified;
+- no passing ownership check mistook a replacement lock with the same modification time for
+  its own lock;
+- every committing file rename ran in the same whole-second tick as the pre-commit ownership
+  check before it.
+
+This theorem governs only stale commits by that LeanPi process and relies on the same model
+assumptions (atomic lock-directory creation, whole-second ticks, no lock at startup, and Pi
+finishing its update timer before starting a new operation). Without these conditions, a Pi
+refresher or a long stall can break the first condition and allow a stale commit.
 -/
 def credentialsFreshnessConditions : Prop :=
   ∀ {P : Type} [DecidableEq P] [Inhabited P] (pr : Params P) (_hv : pr.variant = .real)

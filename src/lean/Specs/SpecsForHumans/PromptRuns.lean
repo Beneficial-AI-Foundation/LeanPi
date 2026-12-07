@@ -5,32 +5,35 @@ namespace Specs.PromptRuns
 open LeanPi LeanPi.Lifecycle
 
 /-- PRIMARY SPEC
-The run kernel refuses a second worker entry if a worker is already running and keeps the
-state unchanged.
+The production run kernel (the state machine that coordinates prompts, queues, and compactions)
+rejects a second worker start while a worker is already running and leaves its state unchanged.
 -/
 def oneWorker : Prop :=
   ∀ {α β : Type} (s : LifecycleState α β) (_h : s.running = true),
     lifecycleStep .real s .runBegin = (s, .alreadyRunning)
 
 /-- PRIMARY SPEC
-The run kernel refuses a new prompt start while the current prompt is active.
+The production run kernel rejects a new prompt start while a prompt is already active and
+leaves its state unchanged.
 -/
 def onePrompt : Prop :=
   ∀ {α β : Type} (s : LifecycleState α β) (_h : s.busy = true),
     lifecycleStep .real s .start = (s, .rejectedBusy)
 
 /-- PRIMARY SPEC
-In any state reachable by the run kernel, an active prompt and manual history compaction
-cannot be in progress at the same time.
+In any state reachable from startup in the production run kernel, an active prompt and a manual
+history compaction never run together. This exclusion applies to manual compaction only.
 -/
 def promptExcludesManualCompaction : Prop :=
   ∀ {α β : Type} {s : LifecycleState α β} (_h : Reachable .real s),
     ¬ (s.busy = true ∧ s.manual = true)
 
 /-- PRIMARY SPEC
-Aborting an active prompt records the abort and preserves the queues. With the abort
-recorded, settlement cannot continue the run, reports an abort if it settles, and cancels
-a worker entry while no worker is already running. Only a start can clear the abort flag.
+Aborting in the production run kernel leaves both the steering and follow-up queues unchanged
+and records an abort flag if a prompt is active. While that abort flag is set, a settlement
+step cannot continue the run and reports the run as aborted if it settles. If no worker is
+running while that flag is set, a worker start marks the run cancelled. Only a prompt start
+event can clear the abort flag.
 -/
 def abortPreservesQueues : Prop :=
   ∀ {α β : Type} (s : LifecycleState α β),
@@ -45,8 +48,8 @@ def abortPreservesQueues : Prop :=
     (s.abortRequested = true → ∀ e, e ≠ .start → (lifecycleStep .real s e).1.abortRequested = true)
 
 /-- PRIMARY SPEC
-Clearing the two queues and then aborting leaves both queues empty and marks the worker
-cancelled.
+From any state in the production run kernel, clearing the two queues (steering and follow-up)
+and then aborting leaves both queues empty and marks the run cancelled.
 -/
 def clearAndAbort : Prop :=
   ∀ {α β : Type} (s : LifecycleState α β),
@@ -54,8 +57,10 @@ def clearAndAbort : Prop :=
     («trace» .real s [.clear, .abort]).1.cancelled = true
 
 /-- PRIMARY SPEC
-Over any sequence of run-kernel events, each accepted message or message already waiting
-is still queued, handed to the run, or explicitly cleared.
+Over any sequence of production run-kernel events from any state, the kernel conserves every
+message already waiting or accepted into the steering and follow-up queues. Every occurrence is
+still queued, handed to a run, or explicitly cleared, with no loss or duplication in the
+kernel. This theorem stops at kernel handoff and does not cover later disk writes.
 -/
 def queuedMessagesAccountedFor : Prop :=
   ∀ {α β : Type} (s : LifecycleState α β) (es : List (Event α β)),
@@ -64,8 +69,11 @@ def queuedMessagesAccountedFor : Prop :=
         («trace» .real s es).1.followUp)
 
 /-- PRIMARY SPEC
-If no settlement is owed at the start and an acknowledgment write does not fail,
-start and settlement notifications alternate over any sequence of run-kernel events.
+Suppose no settlement is owed at the start and no abandon event occurs (such as after a failed
+acknowledgment write or an interactive prompt exit). Then over any sequence of production
+run-kernel events, start and settlement notifications alternate. The sequence starts with a
+settlement if a prompt is active, or with a start if idle. This theorem governs notification
+order only. It does not prove that a settlement arrives.
 -/
 def orderedSettlement : Prop :=
   ∀ {α β : Type} (s : LifecycleState α β) (_ho : s.owed = 0) (es : List (Event α β))
@@ -73,8 +81,8 @@ def orderedSettlement : Prop :=
     Alternates s.busy ((«trace» .real s es).2.filterMap (ack ∘ Prod.snd))
 
 /-- PRIMARY SPEC
-If the run kernel receives a shell command record while a prompt is active, it adds the
-record to the end of the held records.
+When a prompt is active, a shell command record sent to the production run kernel triggers no
+write effect. The kernel appends that record to the end of the held shell records.
 -/
 def holdsShellRecords : Prop :=
   ∀ {α β : Type} (s : LifecycleState α β) (_h : s.busy = true) (r : β),
@@ -82,8 +90,9 @@ def holdsShellRecords : Prop :=
     (lifecycleStep .real s (.record r)).1.pendingBash = s.pendingBash ++ [r]
 
 /-- PRIMARY SPEC
-In a reachable state, a settlement leaves no shell records waiting in the run kernel,
-except for the failed-write path.
+In any state reachable from startup in the production run kernel, the kernel emits a settlement
+only when no held shell records are waiting. The only exception is a failed prompt after
+writing those held shell records already failed.
 -/
 def settlementAfterShellRecords : Prop :=
   ∀ {α β : Type} {s : LifecycleState α β} (_h : Reachable .real s) (e : Event α β)
@@ -91,8 +100,9 @@ def settlementAfterShellRecords : Prop :=
     s.pendingBash = []
 
 /-- PRIMARY SPEC
-When a settlement asks the run to continue, it hands over a nonempty message batch in
-the same step and requires no later queue drain.
+When a settlement step tells the run to continue, the production run kernel hands over at least
+one queued message in that same step. The kernel also sets the separate follow-up drain flag to
+false, so no later drain step is needed.
 -/
 def continuationHasMessages : Prop :=
   ∀ {α β : Type} (s : LifecycleState α β) (i a : Bool) (sm fm : QueueMode)
@@ -100,8 +110,8 @@ def continuationHasMessages : Prop :=
     ms ≠ [] ∧ d = false
 
 /-- PRIMARY SPEC
-Finishing a manual compaction has no effect if its identifier differs from the current
-compaction’s identifier.
+Ending a compaction in the production run kernel changes nothing and emits no effect if its
+generation number differs from the latest started compaction.
 -/
 def compactionEndsItsOwnTask : Prop :=
   ∀ {α β : Type} (s : LifecycleState α β) (gen : Nat) (_h : gen ≠ s.compactGen),
