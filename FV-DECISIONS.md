@@ -15,7 +15,7 @@ package root, and the quoted lines are from those files.
   specifications that use them are ordinary files too, starting with `import Veil`. Lean 4.35
   refuses a `module` file that imports a non-`module` one, so a spec that imports a kernel cannot
   be a `module`. Interpreted `#model_check` and `#temporal_check` both work this way.
-- **Evidence.** `src/lean/Specs/Models/Lifecycle.lean` imports `LeanPi.Lifecycle` and calls
+- **Evidence.** `src/lean/Specs/SecondarySpecs/Models/Lifecycle.lean` imports `LeanPi.Lifecycle` and calls
   `lifecycleStep` in every action that touches the kernel state.
 - **Compiled checking.** Not available. Veil compiles a checker only for a `module` file, and the
   compiled checker links the package's C library, whose sources do not compile in the sandbox
@@ -39,7 +39,7 @@ package root, and the quoted lines are from those files.
   Nothing in `abort()` clears the queues; `clearQueue()` is a separate command
   (`dist/core/agent-session.js:2046-2053`). Before the fix, LeanPi's end of run continued
   whenever a queue was not empty and cleared `Runtime.cancelled`
-  (`src/lean/Specs/Models/Lifecycle.lean`, run R1 on the old behaviour: prompt, steer, abort, turn, end,
+  (`src/lean/Specs/SecondarySpecs/Models/Lifecycle.lean`, run R1 on the old behaviour: prompt, steer, abort, turn, end,
   settle, continue, then the kernel abort lands and the next turn starts uncancelled).
   Recording the kernel abort after setting the external flag also allowed a settlement that
   already saw cancellation to take a queued follow-up. LeanPi now records the kernel abort
@@ -473,8 +473,8 @@ package root, and the quoted lines are from those files.
   holder's late ticks plus the window's.
   The auth.json model charges a holder only while it is overdue, so a LeanPi refresher polling on
   time holds its lock across ticks at zero stall (D38); K10 assumes `MaxPause + MaxGap ≤ 8`.
-- **Evidence.** "One staller per run" (`src/lean/Specs/Models/ConfigLock.lean:210-220`,
-  `src/lean/Specs/Models/AuthLock.lean:189-192`) says nothing about a run with more processes. In the
+- **Evidence.** "One staller per run" (`src/lean/Specs/SecondarySpecs/Models/ConfigLock.lean:210-220`,
+  `src/lean/Specs/SecondarySpecs/Models/AuthLock.lean:189-192`) says nothing about a run with more processes. In the
   settings and trust model each tick charges every holder, so a held lock's age never exceeds
   its holder's late ticks (`ConfigLockAll`, clause `age_late`).
   The bound is sharp in the new model: `ConfigLockKernel` replays ten ticks at `MaxPause = 10`,
@@ -695,8 +695,8 @@ package root, and the quoted lines are from those files.
 - **Default.** One record variable `s` whose fields are the fields of `ConfigLock`'s state, and
   one TLA+ action per Veil action, in the same order and with the same sequential updates.
   LeanPi's client is `stepView` with `LockConfig.config` (D33), written for the events the model
-  sends. `scripts/tlc-check.sh` reads every `#model_check` run of `src/lean/Specs/Models/ConfigLock.lean`
-  and `src/lean/Specs/Models/ConfigLockTen.lean` with its pinned message, runs TLC with the same
+  sends. `scripts/tlc-check.sh` reads every `#model_check` run of `src/lean/Specs/SecondarySpecs/Models/ConfigLock.lean`
+  and `src/lean/Specs/SecondarySpecs/Models/ConfigLockTen.lean` with its pinned message, runs TLC with the same
   constants, and requires: for a run with no violation, no error and the same number of distinct
   states; for a failing run, a first reported violation of one of the properties Veil names, and
   a violation of each of them when TLC checks it alone. Veil stops at its first violating state,
@@ -708,7 +708,7 @@ package root, and the quoted lines are from those files.
   with Lean's parser (`src/lean/Proofs/Audit/ReadModelChecks.lean`, no elaboration): comments and string
   literals are not live commands, so a run inside one fails the count, and each pinned message
   must belong to a `#guard_msgs ... in` that wraps the `#model_check` directly. It pins
-  `src/lean/Code/LeanPi/Lock.lean`, both Veil files, `src/lean/Specs/Models/LockModel.lean` (which gives the Veil runs
+  `src/lean/Code/LeanPi/Lock.lean`, both Veil files, `src/lean/Specs/SecondarySpecs/Models/LockModel.lean` (which gives the Veil runs
   `configStep`) and the TLA+ file by checksum. `lake build LeanPiSpec` checks each pinned message
   against Veil (`#guard_msgs`); the script checks the same messages against TLC. It is not part of
   `scripts/fv-check.sh`: it needs Java and TLC (D36).
@@ -723,8 +723,8 @@ package root, and the quoted lines are from those files.
 ## D41. Where the ten-attempt run lives
 
 - **Question.** The settings and trust runs give each client two attempts (D25). Where does a
-  run at production's ten attempts go, with `src/lean/Specs/Models/ConfigLock.lean` unchanged?
-- **Default.** In `src/lean/Specs/Models/ConfigLockTen.lean`, a verbatim copy of `ConfigLock`'s model under
+  run at production's ten attempts go, with `src/lean/Specs/SecondarySpecs/Models/ConfigLock.lean` unchanged?
+- **Default.** In `src/lean/Specs/SecondarySpecs/Models/ConfigLockTen.lean`, a verbatim copy of `ConfigLock`'s model under
   the module name `ConfigLockTen`, with one run: settings present, a 10-tick stall,
   `attempts := 10`. That counts LeanPi's `mkdir` calls and Pi's outer `lockSync` attempts
   (`acquireLockSyncWithRetry`, `dist/core/settings-manager.js:126-149`;
@@ -733,7 +733,7 @@ package root, and the quoted lines are from those files.
   removal (`Mkdir0`).
   A `#guard` compares the text from the `veil module` line to `#gen_spec` in both files, and the
   file imports `ConfigLock` so that Lake rebuilds it, and runs the guard, when `ConfigLock.lean`
-  changes. This follows `src/lean/Specs/Slow/AuthLockThreshold.lean`.
+  changes. This follows `src/lean/Specs/SecondarySpecs/Slow/AuthLockThreshold.lean`.
 - **Evidence.** `#model_check` runs only inside its module's block ("You cannot #model_check
   outside of a Veil module!"). A file that imports `ConfigLock` and opens
   `veil module ConfigLock` again gets an empty module ("The specification of module ConfigLock

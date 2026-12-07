@@ -1,12 +1,12 @@
 import Veil
-import Specs.Models.LockModel
+import Specs.SecondarySpecs.Models.LockModel
 -- Imported only so that Lake rebuilds this file, and checks the copy, when `ConfigLock.lean` changes.
-import Specs.Models.ConfigLock
+import Specs.SecondarySpecs.Models.ConfigLock
 
 /-!
 # The settings.json and trust.json locks at production's ten attempts
 
-`src/lean/Specs/Models/ConfigLock.lean`'s runs give each client two attempts (D25): LeanPi two `mkdir` calls,
+`src/lean/Specs/SecondarySpecs/Models/ConfigLock.lean`'s runs give each client two attempts (D25): LeanPi two `mkdir` calls,
 Pi two outer `lockSync` attempts, each of which may call `mkdir` twice. This file runs the same
 model at production's ten, with a 10-tick stall: one run, which `scripts/tlc-check.sh`
 also checks with TLC (D40). The model is `ConfigLock`'s, copied verbatim under another name,

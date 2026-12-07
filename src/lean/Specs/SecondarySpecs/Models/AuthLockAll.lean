@@ -11,13 +11,13 @@ number of locked operations. Pi's refresher is a role of the model, but the assu
 `no_pi_refresher` leaves it out: next to it, LeanPi's lock and freshness can fail (row K11).
 `#check_invariants` proves the clauses below with `veil.smt.trust false`, and
 `reachable_invariants` turns them into one theorem about every reachable state.
-`src/lean/Proofs/Models/AuthLockKernel.lean` holds the system in which each LeanPi process runs its own
+`src/lean/Specs/SecondarySpecs/Models/AuthLockSystem.lean` defines the system in which each LeanPi process runs its own
 `LockClient` through `LeanPi.Lock.lockStep .real .auth` and replays the failing mixes;
 `src/lean/Proofs/Models/AuthLockRefines.lean` proves the refinement.
 
 ## Code modelled
 
-The same as `src/lean/Specs/Models/AuthLock.lean`: Pi 1.5.2's `dist/core/auth-storage.js` (`withLock` from
+The same as `src/lean/Specs/SecondarySpecs/Models/AuthLock.lean`: Pi 1.5.2's `dist/core/auth-storage.js` (`withLock` from
 line 63, `acquireLockAsync` from 82, `withLockAsync` from 124) and `proper-lockfile` 4.1.2 as
 bundled with Pi (`dist/bundle/chunks/chunk-4KSTFUIK.js`: `acquireLock`, `updateLock`, `unlock`,
 `mtime-precision`); LeanPi's `Auth.withLock`, `writeEntries` and `OAuth.requestTokens`, with the

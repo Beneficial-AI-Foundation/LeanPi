@@ -18,11 +18,9 @@ private def renderBpHeading (spec : SlideDeclCardSpec) : Html :=
   ])
 
 private def renderDeclarationCardHeader (spec : SlideDeclCardSpec) (lineSummary : String) : Html :=
-  let shortFile := (spec.repoPath.splitOn "/").getLast!
   let hint := s!"{lineSummary} · {spec.cardHintSuffix}"
   tag "div" #[("class", "bp_declaration_card_header")] (.seq #[
     tag "span" #[("class", "bp_declaration_card_pill")] (.text true spec.provenance),
-    tag "code" #[("class", "bp_declaration_card_name")] (.text true shortFile),
     tag "span" #[("class", "bp_declaration_card_hint")] (.text true hint)
   ])
 

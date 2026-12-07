@@ -338,7 +338,7 @@ private def r8SequenceDiagramSvg : String := r##"
     <text x="671" y="372" text-anchor="middle" font-size="11" fill="#166534">manual stays true; no prompt can start</text>
     <text x="671" y="387" text-anchor="middle" font-size="11" font-weight="600" fill="#14532d">(3,919 states pass with no violation).</text>
   </svg>
-  <figcaption>Candidate race R8 found by <code>src/lean/Specs/Models/Lifecycle.lean</code>. <code>Runtime.compact</code> allocates inner generation 2 with <code>compactBegin false</code> and clears <code>manual</code> via <code>compactEnd 2</code>; an intervening prompt replaces compact 1 in <code>jobs.active</code>, so a second <code>compact</code> can allocate generation 3 while the first task's outer <code>compactEnd 1</code> is still pending, and the generation check makes that delayed call do nothing.</figcaption>
+  <figcaption>Candidate race R8 found by <code>src/lean/Specs/SecondarySpecs/Models/Lifecycle.lean</code>. <code>Runtime.compact</code> allocates inner generation 2 with <code>compactBegin false</code> and clears <code>manual</code> via <code>compactEnd 2</code>; an intervening prompt replaces compact 1 in <code>jobs.active</code>, so a second <code>compact</code> can allocate generation 3 while the first task's outer <code>compactEnd 1</code> is still pending, and the generation check makes that delayed call do nothing.</figcaption>
 </figure>
 "##
 
@@ -380,7 +380,7 @@ private def lockProofArchDiagramSvg : String := r##"
 
     <!-- Middle bottom: LockModel wrappers -->
     <rect x="284" y="246" width="248" height="92" rx="10" fill="#e0e7ff" stroke="#4338ca" stroke-width="1.8"/>
-    <text x="408" y="270" text-anchor="middle" font-size="12.5" font-weight="700" fill="#312e81">src/lean/Specs/Models/LockModel.lean</text>
+    <text x="408" y="270" text-anchor="middle" font-size="12.5" font-weight="700" fill="#312e81">src/lean/Specs/SecondarySpecs/Models/LockModel.lean</text>
     <text x="408" y="290" text-anchor="middle" font-size="11" fill="#3730a3">configStep · authStep</text>
     <text x="408" y="308" text-anchor="middle" font-size="10" fill="#475569">Steps LeanPi in Veil &amp; kernel systems</text>
     <text x="408" y="324" text-anchor="middle" font-size="10" fill="#475569">Hand-modelled Pi 1.5.2 contenders</text>

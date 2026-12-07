@@ -1,5 +1,5 @@
 import Veil
-import Specs.Models.LockModel
+import Specs.SecondarySpecs.Models.LockModel
 
 /-!
 # The auth.json lock shared by Pi and LeanPi
@@ -78,7 +78,7 @@ refresher is active, so reuse is vacuous.
 
 ## Results
 
-Each run below, and in `src/lean/Specs/Slow/AuthLockThreshold.lean`, is pinned with `#guard_msgs`, so the
+Each run below, and in `src/lean/Specs/SecondarySpecs/Slow/AuthLockThreshold.lean`, is pinned with `#guard_msgs`, so the
 build fails if a result changes. A failing run pins only that some invariant of the checked group
 fails; the schedules described below are read from the counterexamples. Canary runs show that
 commits by LeanPi, Pi's writer and Pi's refresher are reachable, and that a starting Pi removes a
@@ -124,7 +124,7 @@ lock after observing a stale lock.
 
 veil module AuthLock
 
--- BEGIN MODEL. `src/lean/Specs/Slow/AuthLockThreshold.lean` holds a verbatim copy of everything up to
+-- BEGIN MODEL. `src/lean/Specs/SecondarySpecs/Slow/AuthLockThreshold.lean` holds a verbatim copy of everything up to
 -- the end marker below, and its build checks that the copy is still verbatim.
 
 set_option maxRecDepth 4000
@@ -876,7 +876,7 @@ end AuthLock
 private def modelText (file : String) : String :=
   ((file.splitOn "-- BEGIN MODEL").getD 1 "").splitOn "-- END MODEL" |>.headD ""
 
--- `src/lean/Specs/Slow/AuthLockThreshold.lean` still holds a verbatim copy of the model. Lake does not
+-- `src/lean/Specs/SecondarySpecs/Slow/AuthLockThreshold.lean` still holds a verbatim copy of the model. Lake does not
 -- rebuild a module when a file it reads with `include_str` changes, so each file checks the copy
 -- when it is rebuilt.
 #guard modelText (include_str "AuthLock.lean") ==

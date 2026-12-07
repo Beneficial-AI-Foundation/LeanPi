@@ -1,4 +1,4 @@
-import LeanPi.Lock
+import Specs.SecondarySpecs.Runtime.Lock
 
 /-!
 # Theorems about the lock client kernel
@@ -25,7 +25,7 @@ shows which switch a mutant turns on. `Verified.lean` pins the axioms of the pro
 
 `LockClient` has a private constructor, and `lockStep` calls two private helpers. `stepView`
 is the same step written over the client's three fields (`LockClient.view`), and
-`lockStep_view` proves the two equal. The theorems below, and the lock models in `src/lean/Specs/Models/`,
+`lockStep_view` proves the two equal. The theorems below, and the lock models in `src/lean/Specs/SecondarySpecs/Models/`,
 reason through `stepView`.
 -/
 
@@ -140,13 +140,6 @@ theorem init_view : LockClient.init.view = (.idle, false, 0) := rfl
 
 /-! ## Runs -/
 
-/-- `Run v cfg s h`: some events lead from `LockClient.init` to `s`, and `h` lists each of them
-with the effect it returned, in order. -/
-inductive Run (v : LockVariant) (cfg : LockConfig) : LockClient → List (LockEvent × LockEffect) → Prop
-  | init : Run v cfg LockClient.init []
-  | step {s : LockClient} {h : List (LockEvent × LockEffect)} (e : LockEvent) :
-      Run v cfg s h → Run v cfg (lockStep v cfg s e).1 (h ++ [(e, (lockStep v cfg s e).2)])
-
 /-- Apply `events` in order from `s`: the final client and each event with its effect. -/
 def trace (v : LockVariant) (cfg : LockConfig) (s : LockClient) :
     List LockEvent → LockClient × List (LockEvent × LockEffect)
@@ -167,10 +160,6 @@ theorem trace_run (v : LockVariant) (cfg : LockConfig) (es : List LockEvent) :
     intro s h hr
     have := ih _ _ (Run.step e hr)
     simpa [trace] using this
-
-/-- The `mkdir` calls in a history. -/
-def mkdirs (h : List (LockEvent × LockEffect)) : Nat :=
-  (h.filter fun x => x.2 == .mkdir).length
 
 /-- The phases after a successful `mkdir`: holding the lock, releasing it, or done. -/
 def LockPhase.acquired (p : LockPhase) : Bool :=
@@ -274,12 +263,6 @@ theorem stepView_commit (v : LockVariant) (hv : v.noRenewBeforeCommit = false) (
     (repeat' (first | split at he | split)) <;>
     simp_all [LockPhase.held, LockConfig.auth]
 
-/-- The history since a verify that found the lock still the client's, in which the client only
-touched the lock, recorded the touch, or ignored events. -/
-def VerifiedSince (h : List (LockEvent × LockEffect)) : Prop :=
-  ∃ h₁ h₂, h = h₁ ++ (.verifyResult true, .sample) :: h₂ ∧
-    ∀ x ∈ h₂, x.2 = .touch ∨ x.2 = .recordTouch ∨ x.2 = .none
-
 theorem verifiedSince_of_run (v : LockVariant) (hv : v.skipOwnershipCheck = false)
     {s : LockClient} {h : List (LockEvent × LockEffect)} (hr : Run v .auth s h) :
     s.phase.renewing = true → s.toCommit = true → VerifiedSince h := by
@@ -353,12 +336,6 @@ theorem releaseRemove_after_check (v : LockVariant) (cfg : LockConfig) (s : Lock
     simp only [stepView, retryView, resumeView] <;> (repeat' split) <;> simp_all
 
 /-! ## Removing a stale lock -/
-
-/-- The history since a stat that found a lock older than `staleMs`, in which every event was
-ignored. -/
-def StaleSince (staleMs : Nat) (h : List (LockEvent × LockEffect)) : Prop :=
-  ∃ h₁ h₂ age, h = h₁ ++ (.statResult true age, .stat2) :: h₂ ∧ staleMs < age ∧
-    ∀ x ∈ h₂, x.2 = .none
 
 theorem staleSince_of_run (v : LockVariant) (cfg : LockConfig) {s : LockClient}
     {h : List (LockEvent × LockEffect)} (hr : Run v cfg s h) :
