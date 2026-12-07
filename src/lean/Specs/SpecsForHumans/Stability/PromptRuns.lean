@@ -5,27 +5,31 @@ namespace Specs.PromptRuns
 open LeanPi LeanPi.Lifecycle
 
 /-- PRIMARY SPEC
-The run kernel refuses a second worker entry if a worker is already running. It refuses
-another prompt start while the current prompt is active. Each refusal keeps the state unchanged.
+LeanPi's real run controller (the step-by-step state machine that coordinates prompts,
+waiting message queues, and conversation summaries) refuses a second worker start while a
+worker is already running. It also refuses a new prompt start while a prompt is already
+active. Each refusal leaves the controller state unchanged.
 -/
 def oneRunAtATime : Prop :=
   LeanPi.Lifecycle.WorkerEntrySingleFlight ∧ LeanPi.Lifecycle.PromptStartSingleFlight
 
 /-- PRIMARY SPEC
-In every reachable production kernel state, a prompt cannot be active while manual compaction
-holds admission. A new prompt can start after that admission is released, even if the
-compaction task still has to emit its end notification. This exclusion applies to manual compaction only.
+In every state LeanPi's real run controller can reach from startup, a prompt cannot be
+active while a manual conversation summary holds its slot. A new prompt can start after the
+controller releases that slot, even if the summary task still has to send its end notice.
+This limit applies to manual summaries only.
 -/
 def promptExcludesManualCompaction : Prop :=
   ∀ {α β : Type} {s : LifecycleState α β} (_h : Reachable .real s),
     ¬ (s.busy = true ∧ s.manual = true)
 
 /-- PRIMARY SPEC
-Aborting in the production run kernel leaves both the steering and follow-up queues unchanged
-and records an abort flag if a prompt is active. While that abort flag is set, a settlement
-step cannot continue the run and reports the run as aborted if it settles. If no worker is
-running while that flag is set, a worker start marks the run cancelled. Only a prompt start
-event can clear the abort flag.
+In LeanPi's real run controller, stopping (aborting) leaves both waiting message queues
+(steering and follow-up) unchanged and records a stop request if a prompt is active. While
+that stop request is recorded, the normal end-of-run step (settlement) cannot continue the
+run and reports the run as stopped if that step ends the prompt. If no worker is running
+while that stop request is recorded, starting a worker marks the run cancelled. Only a
+prompt-start event can clear the stop request.
 -/
 def abortPreservesQueues : Prop :=
   ∀ {α β : Type} (s : LifecycleState α β),
@@ -40,8 +44,9 @@ def abortPreservesQueues : Prop :=
     (s.abortRequested = true → ∀ e, e ≠ .start → (lifecycleStep .real s e).1.abortRequested = true)
 
 /-- PRIMARY SPEC
-From any state in the production run kernel, clearing the two queues (steering and follow-up)
-and then aborting leaves both queues empty and marks the run cancelled.
+From any state in LeanPi's real run controller, clearing both waiting message queues
+(steering and follow-up) and then stopping leaves both queues empty and marks the run
+cancelled.
 -/
 def clearAndAbort : Prop :=
   ∀ {α β : Type} (s : LifecycleState α β),
@@ -49,10 +54,11 @@ def clearAndAbort : Prop :=
     («trace» .real s [.clear, .abort]).1.cancelled = true
 
 /-- PRIMARY SPEC
-Over any sequence of production run-kernel events from any state, the kernel conserves every
-message already waiting or accepted into the steering and follow-up queues. Every occurrence is
-still queued, handed to a run, or explicitly cleared, with no loss or duplication in the
-kernel. This theorem stops at kernel handoff and does not cover later disk writes.
+From any state, LeanPi's real run controller accounts for every message waiting or accepted
+in its steering and follow-up queues over any sequence of events. Each copy of a message is
+still waiting, handed to a run, or explicitly cleared, with no loss or duplication inside
+the controller. This proof stops when the controller hands a message to the caller and does
+not cover saving messages to disk later.
 -/
 def queuedMessagesAccountedFor : Prop :=
   ∀ {α β : Type} (s : LifecycleState α β) (es : List (Event α β)),
@@ -61,12 +67,12 @@ def queuedMessagesAccountedFor : Prop :=
         («trace» .real s es).1.followUp)
 
 /-- PRIMARY SPEC
-Suppose no settlement is owed at the start and no abandon event occurs (such as after a failed
-acknowledgment write or an interactive prompt exit). Then over any sequence of production
-run-kernel events, start and settlement notifications alternate. If any start or settlement
-notification occurs, the first is a settlement when the initial state is busy and a start when
-it is idle. This theorem governs notification
-order only. It does not prove that a settlement arrives.
+Suppose LeanPi's real run controller starts with no pending end notice and no abandon event
+happens (such as after writing a start confirmation fails or an interactive prompt exits).
+Then start notices and end notices alternate over any sequence of controller events. If any
+notice occurs, the first is an end notice when the controller starts busy and a start notice
+when it starts idle. This proof covers notice order only. It does not prove that an end
+notice ever arrives.
 -/
 def orderedSettlement : Prop :=
   ∀ {α β : Type} (s : LifecycleState α β) (_ho : s.owed = 0) (es : List (Event α β))
@@ -74,8 +80,9 @@ def orderedSettlement : Prop :=
     Alternates s.busy ((«trace» .real s es).2.filterMap (ack ∘ Prod.snd))
 
 /-- PRIMARY SPEC
-When a prompt is active, a shell command record sent to the production run kernel triggers no
-write effect. The kernel appends that record to the end of the held shell records.
+When a prompt is active and LeanPi's real run controller receives a shell command record, it
+issues no write instruction. The controller adds that record to the end of its held shell
+records.
 -/
 def holdsShellRecords : Prop :=
   ∀ {α β : Type} (s : LifecycleState α β) (_h : s.busy = true) (r : β),
@@ -83,9 +90,11 @@ def holdsShellRecords : Prop :=
     (lifecycleStep .real s (.record r)).1.pendingBash = s.pendingBash ++ [r]
 
 /-- PRIMARY SPEC
-In any state reachable from startup in the production run kernel, the kernel emits a settlement
-only when no held shell records are waiting. The only exception is a failed prompt after
-writing those held shell records already failed.
+In every state reachable from startup, LeanPi’s run controller issues an end notice only
+when no shell command records are waiting to be written, with one exception. When handling a
+failed prompt, the controller can issue the notice with records still waiting if its caller
+tells it to skip the write. LeanPi’s caller uses that instruction after an attempt to write
+the records fails.
 -/
 def settlementAfterShellRecords : Prop :=
   ∀ {α β : Type} {s : LifecycleState α β} (_h : Reachable .real s) (e : Event α β)
@@ -93,9 +102,10 @@ def settlementAfterShellRecords : Prop :=
     s.pendingBash = []
 
 /-- PRIMARY SPEC
-When a settlement step tells the run to continue, the production run kernel hands over at least
-one queued message in that same step. The kernel sets the separate follow-up drain
-flag to false because it has already supplied this continuation's batch.
+When an end-of-run settlement step tells a run to continue, LeanPi's real run controller
+hands over at least one waiting message in that same step. The controller sets the flag for
+a separate follow-up queue read to false because it already supplied that continuation's
+batch of messages.
 -/
 def continuationHasMessages : Prop :=
   ∀ {α β : Type} (s : LifecycleState α β) (i a : Bool) (sm fm : QueueMode)
@@ -103,8 +113,8 @@ def continuationHasMessages : Prop :=
     ms ≠ [] ∧ d = false
 
 /-- PRIMARY SPEC
-Ending a compaction in the production run kernel changes nothing and emits no effect if its
-generation number differs from the latest started compaction.
+In LeanPi's real run controller, ending a conversation summary changes nothing and triggers
+no action if its sequence number differs from the latest started summary.
 -/
 def compactionEndsItsOwnTask : Prop :=
   ∀ {α β : Type} (s : LifecycleState α β) (gen : Nat) (_h : gen ≠ s.compactGen),

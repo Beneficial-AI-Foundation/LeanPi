@@ -5,11 +5,11 @@ namespace Specs.LockClient
 open LeanPi LeanPi.Lock
 
 /-- PRIMARY SPEC
-The lock client is a pure state machine that acts only on events reported by its caller,
-without touching the filesystem or clock directly. In any run of the production lock client
-from startup, for any configuration, the client asks to run the action or commit only after an
-earlier step reported that creating the lock directory succeeded (and asked the caller to
-record it).
+LeanPi's lock controller acts only on reports from its caller and never touches files or the
+clock directly. Take any run of LeanPi's real lock controller from startup, under any lock
+settings. The controller tells its caller to run the locked action or save changes only
+after an earlier step reported that creating the lock folder succeeded (and asked the caller
+to record it).
 -/
 def onlyActsAfterCreatingLock : Prop :=
   ∀ (cfg : LockConfig) {s : LockClient}
@@ -18,10 +18,10 @@ def onlyActsAfterCreatingLock : Prop :=
     (.mkdirResult true, .record) ∈ h
 
 /-- PRIMARY SPEC
-In any run of the production credentials lock client from startup, the client issues a commit
-instruction only after an earlier ownership check reported that the lock was still its own.
-Between that check and the commit, every step asks only to touch the lock (update its
-modification time), record that touch, or do nothing.
+LeanPi's real lock controller for credentials acts only on caller reports. In any run from
+startup, it issues a save instruction only after an earlier ownership check reported that
+the lock was still its own. Between that check and the save instruction, every step asks
+only to update the lock's timestamp, record that update, or do nothing.
 -/
 def credentialsCommitFollowsCheck : Prop :=
   ∀ {s : LockClient} {h : List (LockEvent × LockEffect)}
@@ -29,9 +29,10 @@ def credentialsCommitFollowsCheck : Prop :=
     VerifiedSince h
 
 /-- PRIMARY SPEC
-For any lock client variant and configuration, the client asks to remove the lock at release
-only while in its release-check phase and in answer to a check reporting that the lock is still
-its own.
+For any variant and lock settings, LeanPi's lock controller (which only reads caller reports
+and returns instructions) asks to remove the lock folder on release only during its
+release-check step. That instruction comes only in answer to a check that reports the lock
+is still its own.
 -/
 def releaseChecksOwnership : Prop :=
   ∀ (v : LockVariant) (cfg : LockConfig) (s : LockClient)
@@ -39,10 +40,10 @@ def releaseChecksOwnership : Prop :=
     s.phase = .releaseStat ∧ e = .releaseResult true
 
 /-- PRIMARY SPEC
-For any lock client variant and configuration, over any run from startup, the client asks to
-remove a stale lock only in answer to a second check reporting the same lock. Earlier in the
-run, a first check must have reported a lock older than the configured stale limit, with only
-ignored (no-effect) steps in between.
+Take any run from startup of LeanPi's lock controller, in any variant and setting. It asks
+its caller to remove an expired lock only when a second file check reports the same lock.
+Earlier in that run, a first check must have reported a lock older than the configured age
+limit, with only ignored steps in between.
 -/
 def staleRemovalChecksAge : Prop :=
   ∀ (v : LockVariant) (cfg : LockConfig) {s : LockClient}
@@ -51,8 +52,9 @@ def staleRemovalChecksAge : Prop :=
     e = .stat2Result true ∧ StaleSince cfg.staleMs h
 
 /-- PRIMARY SPEC
-Over any run from startup of the settings-and-trust lock client (in any variant), the client
-counts at most ten attempts and asks to create the lock directory at most ten times.
+In any run from startup, every variant of LeanPi's lock controller for settings and trust
+counts at most ten attempts. It also asks its caller to create the lock folder at most ten
+times.
 -/
 def configurationRetriesBounded : Prop :=
   ∀ (v : LockVariant) {s : LockClient} {h : List (LockEvent × LockEffect)}
@@ -60,9 +62,9 @@ def configurationRetriesBounded : Prop :=
     s.attempts ≤ 10 ∧ mkdirs h ≤ 10
 
 /-- PRIMARY SPEC
-When the production credentials lock client is in its clock-sampling phase and the caller
-reports an elapsed time of two seconds or more, the client asks to touch the lock (update its
-modification time) and enters its touch phase.
+Suppose LeanPi's real lock controller for credentials is in its clock-sampling step and its
+caller reports that at least two seconds have passed. Then the controller asks to update the
+lock's timestamp and enters its timestamp-update step.
 -/
 def credentialsRenewAtTwoSeconds : Prop :=
   ∀ (s : LockClient) (_hs : s.phase = .sample) (elapsedMs : Nat)

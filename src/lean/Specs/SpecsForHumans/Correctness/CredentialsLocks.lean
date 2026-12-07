@@ -5,26 +5,22 @@ namespace Specs.CredentialsLocks
 open LeanPi.Lock AuthLockKernel
 
 /-- PRIMARY SPEC
-In a hand-written model of Pi processes alongside LeanPi refreshers running LeanPi's production
-credentials lock client, take any finite nonempty set of LeanPi refreshers, Pi startup readers,
-and Pi writers, with no Pi refresher and no lock on disk at startup. Two limits apply to all
-processes: one on overdue ticks during any single lock hold, and one on ticks between finding
-an existing lock and reading the clock to judge its age. The two limits together are at most
-eight whole-second ticks.
-
-Under those limits, every LeanPi refresher commits only while it owns the lock, removes only
-its own lock at release, never removes an unobserved lock as stale, and never commits after
-losing its lock in an earlier whole tick. Across all processes, no process judges a lock stale
-or enters stale removal. No modelled refresh token version is spent twice, no commit lowers a
-stored version, and every commit preserves the other provider's entry.
-
-The model assumes atomic lock-directory creation, atomic commits, a whole-second clock, and
-millisecond modification times. It assumes that `auth.json` starts present with both providers'
-entries and that each Pi process starts without a cached measurement of filesystem timestamp
-precision. Each Pi process also finishes its update timer before starting a new operation. Pi
-writers update only the other provider's entry, and every successful refresh stores and
-publishes a new token version before unlocking. Locks left by crashed processes are outside
-the model.
+In this hand-written model, any finite, nonempty group of LeanPi refreshers, Pi startup
+readers, and Pi writers can repeat operations. LeanPi uses its real credentials lock
+controller. There is no Pi refresher. All processes share two limits whose sum is at most
+eight whole-second ticks. One limits overdue ticks during a single lock hold. The other
+limits ticks between finding a lock and reading the clock to judge its age. Under those
+limits, each LeanPi refresher saves only while it owns the lock, removes only its own lock
+on release, and never saves after losing its lock in an earlier tick. No process judges a
+lock expired or enters the step that removes expired locks. Across all refreshers combined,
+each token version is spent at most once. Every save preserves the other provider’s entry
+and keeps stored versions from going backwards. The file starts with both providers’ entries
+and no lock. The model assumes millisecond filesystem timestamps and calculates lock age in
+whole-second ticks. It treats lock creation and each file save as separate indivisible
+operations. Each Pi process starts without a saved measurement of timestamp precision and
+finishes its own lock-update timer before its next operation. Pi writers update only the
+other provider. Successful refreshes publish the new version before unlocking. Locks left by
+crashed programs are outside the model.
 -/
 def productionCredentialsLocks : Prop :=
   ∀ {P : Type} [DecidableEq P] [Inhabited P] (pr : Params P) (_hv : pr.variant = .real) (_hall : ∀ p, p ∈ pr.procs)
@@ -37,22 +33,17 @@ def productionCredentialsLocks : Prop :=
     (∀ p, c.obsStale p = false ∧ c.pc p ≠ .RmStale)
 
 /-- PRIMARY SPEC
-In the same hand-written authentication-lock system, with any mix of processes (including Pi
-refreshers) and any stall bounds, a LeanPi refresher running the production credentials lock
-client never commits after its lock was removed in an earlier whole-second tick if these
-conditions hold throughout the run:
-
-- after creating a lock or touching it (updating its modification time), the process recorded
-  the lock it just created or last verified;
-- no passing ownership check mistook a replacement lock with the same modification time for
-  its own lock;
-- every committing file rename ran in the same whole-second tick as the pre-commit ownership
-  check before it.
-
-This theorem governs only stale commits by that LeanPi process and relies on the same model
-assumptions (atomic lock-directory creation, whole-second ticks, no lock at startup, and Pi
-finishing its update timer before starting a new operation). Without these conditions, a Pi
-refresher or a long stall can break the first condition and allow a stale commit.
+In the hand-written credentials model, a LeanPi refresher using its real lock controller
+never saves after its lock was removed in an earlier whole-second tick if three conditions
+hold for that refresher throughout the run. First, after creating a lock it records the lock
+it created, and after updating a timestamp it records the lock its last successful check
+identified. Second, its ownership checks never accept a replacement lock because its
+timestamp matches. Third, each of its saves occurs in the same tick as its ownership check
+for that save. This holds for any mix of modelled processes, including Pi refreshers, and
+for any delay limits. The model starts without a lock, treats lock creation as indivisible,
+and requires each Pi process to finish its own lock-update timer before starting its next
+operation. The model includes examples where a Pi refresher or a long pause breaks the first
+condition and LeanPi saves late.
 -/
 def credentialsFreshnessConditions : Prop :=
   ∀ {P : Type} [DecidableEq P] [Inhabited P] (pr : Params P) (_hv : pr.variant = .real)

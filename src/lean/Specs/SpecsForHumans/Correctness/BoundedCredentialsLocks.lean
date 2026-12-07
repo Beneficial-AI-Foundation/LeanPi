@@ -3,28 +3,28 @@ import Specs.SecondarySpecs.Models.AuthLock
 namespace Specs.BoundedCredentialsLocks
 
 /-- PRIMARY SPEC
-In the hand-written finite authentication-lock model, LeanPi (running its production
-credentials lock client) never commits after losing its lock in an earlier whole-second tick
-(the freshness property) in the checked runs. Each process runs one locked operation alongside
-a Pi startup reader, with `auth.json` starting present (holding both providers' entries), no
-lock at startup, atomic lock-directory creation, and atomic commits. The writer runs have exactly
-one LeanPi refresher, one Pi startup reader, and one Pi writer, each attempting one operation.
-In these runs freshness holds with no stall and when one process stalls for up to nine
-whole-second ticks in total. At nine ticks, lock-ownership and data checks already fail, and
-freshness fails past nine ticks. Next to Pi's refresher and without Pi's writer, freshness
-holds in the zero-stall single-operation run, where lock-ownership and token-reuse checks fail.
+These finite checks use a hand-written credentials model and LeanPi’s real lock controller.
+The file starts with both providers’ entries and no lock. Creating the lock directory is one
+indivisible step. Saving the file is a separate indivisible step. Each process can attempt
+one operation. With one LeanPi refresher, one Pi startup reader, and one Pi writer, LeanPi
+never saves after losing its lock in an earlier whole-second tick, both with no pause and
+with up to nine ticks of total delay for one process. At nine ticks it can lose the lock in
+the same tick as its save, and a save can overwrite the other provider’s entry. At ten ticks
+an earlier-tick loss can precede a save. A second setup replaces the Pi writer with one Pi
+refresher. With no pause, the earlier-tick guarantee still holds, although LeanPi can lose
+ownership and the two refreshers can use the same token.
 -/
 abbrev boundedCredentialFreshness := @AuthLock.lean_fresh_commit
 
 /-- PRIMARY SPEC
-When one LeanPi refresher (running LeanPi's production credentials lock client), one Pi
-startup reader, and one Pi writer run one operation each in the hand-written finite model
-(with no Pi refresher), LeanPi's commit preserves the other provider's entry in the checked
-runs. That holds with no stall and when one process stalls for up to eight whole-second ticks
-in total. This property checks LeanPi's commit only (Pi's commit has its own check in the
-model), and LeanPi's data checks fail past eight ticks. In the model, `auth.json` starts
-present with both providers' entries, no lock exists at startup, and lock-directory creation
-and commits are atomic.
+The hand-written credentials model has one LeanPi refresher using its real lock controller,
+one Pi startup reader, and one Pi writer. Each can attempt one operation. The file starts
+with both providers’ entries and no lock. Creating the lock directory is one indivisible
+step. Saving the file is a separate indivisible step. In the finite checks with no pause or
+with up to eight whole-second ticks of total delay for one process, every LeanPi save
+preserves the other provider’s entry as it stands at the time of the save. Pi’s saves have a
+separate check. At nine ticks, the model admits a LeanPi save that overwrites the Pi
+writer’s entry.
 -/
 abbrev boundedCredentialSiblingPreservation := @AuthLock.lean_sibling
 

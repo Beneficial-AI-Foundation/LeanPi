@@ -3,18 +3,20 @@ import LeanPi.Guard
 namespace Specs.ToolPermission
 
 /-- PRIMARY SPEC
-The pure tool-permission decision function accepts exactly when its inputs mark the reply as
-untruncated, mark the tool as known, report no abort before or after the guard checks, and
-supply no denial reason. This theorem covers only that pure decision function on its inputs.
-The runtime code that runs extension guards and reads the live abort flag is outside this proof.
+This proof covers only the decision function that evaluates the inputs passed to it before a
+tool runs. That function allows a tool call if and only if those inputs mark the reply as
+not cut off, mark the tool as known, report no stop before or after the permission checks
+(guards), and give no reason to block the call. The program code that runs add-on guards and
+checks the live stop flag is outside this proof.
 -/
 def toolCallAdmission : Prop :=
   type_of% (@LeanPi.Guard.checkGate_ok)
 
 /-- PRIMARY SPEC
-Given a list of precomputed guard answers with no side effects, the first-denial check returns
-no denial if and only if none of the answers gives a reason to block the call. This theorem
-does not cover guard side effects or exceptions thrown by guards at run time.
+Given a list of answers already collected from permission checks (guards) with no outside
+actions, the first-denial check returns no denial if and only if none of those answers gives
+a reason to block the tool call. This proof does not cover outside actions by guards or
+errors that guards raise when they run.
 -/
 def guardAgreement : Prop :=
   type_of% (@LeanPi.Guard.firstDenial_none)

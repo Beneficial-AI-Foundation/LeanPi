@@ -5,11 +5,11 @@ namespace Specs.ToolHistory
 open LeanPi LeanPi.Transcript
 
 /-- PRIMARY SPEC
-Suppose every finished assistant message (one that did not end with an error, an abort, or a
-deferral) uses distinct tool-call IDs. Then repairing the conversation history produces a
-history where every tool result matches an open call of the latest assistant message. In the repaired
-history, each retained call has exactly one matching result before the next non-result message
-or the end of the history. Repair can supply that result when the original history lacks one.
+Suppose each assistant message uses distinct IDs for its tool calls, except for messages
+marked as errored, aborted, or deferred. After repair, every tool result answers an open
+call from the latest assistant message. Each retained call has exactly one matching result
+before the next message of another kind or the end of the history. Repair can supply a
+placeholder result for a missing one.
 -/
 def pairedToolResults : Prop :=
   ∀ (now : Nat) (messages : Array Message)
@@ -17,10 +17,9 @@ def pairedToolResults : Prop :=
     Paired (closePending now messages).toList
 
 /-- PRIMARY SPEC
-After repairing the conversation history, the non-result messages equal the original
-non-result messages in the same order, with only unfinished assistant messages (those that
-ended with an error, an abort, or a deferral) removed. This theorem compares only non-result
-messages and makes no claim about which tool results are kept, dropped, or added.
+Set tool results aside in both histories. The repaired history contains the same remaining
+messages in the same order, except that repair removes assistant messages marked as errored,
+aborted, or deferred. It keeps assistant messages marked as having stopped normally.
 -/
 def preservedMessages : Prop :=
   ∀ (now : Nat) (messages : Array Message),
