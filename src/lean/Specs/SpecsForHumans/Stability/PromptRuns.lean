@@ -94,8 +94,10 @@ In every state reachable from startup, LeanPi’s run controller holds no shell 
 records in its buffer when it tells its caller to send an end notice, with one exception.
 For a failed prompt, the caller can ask the controller to skip handing over any held
 records. The proof covers the controller’s buffer. Records leave that buffer when the
-controller hands them to its caller, before the caller attempts to write them. After a
-failed write, LeanPi’s caller puts the unwritten records back and uses the exception.
+controller hands them to its caller, before the caller attempts to write them. If a write of
+held records fails while LeanPi is handling a failed prompt, the caller restores the
+unwritten records and asks the controller to send the end notice with those records still
+buffered.
 -/
 def settlementAfterShellRecords : Prop :=
   ∀ {α β : Type} {s : LifecycleState α β} (_h : Reachable .real s) (e : Event α β)
