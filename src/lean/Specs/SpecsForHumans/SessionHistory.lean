@@ -3,8 +3,9 @@ import LeanPi.Session
 namespace Specs.SessionHistory
 
 /-- PRIMARY SPEC
-A session is well-formed when every entry has a nonempty unique ID, every entry's parent
-appears earlier in the entry list, and the ID lookup index maps each ID to its matching entry.
+A session is well-formed when its entry IDs are nonempty and unique, every parent ID that is
+present names an earlier entry, and the ID index contains exactly the listed entries under their
+own IDs.
 Starting from a well-formed session, a successful insertion produces a well-formed session.
 -/
 def sessionTreeAfterInsert : Prop :=
@@ -32,8 +33,8 @@ Suppose the last compaction on an active branch has an ID distinct from every ea
 and its anchor ID matches an earlier entry on that branch. Then visible history selects, in
 order, the compaction entry, the eligible entries from the first matching anchor up to the
 compaction (neither system messages nor earlier compactions), and every entry after the
-compaction. Visible history then drops any entry that a context edit within those selected
-entries marks for removal (with a null replacement).
+compaction. Visible history then drops an entry exactly when the last selected context edit
+targeting its ID gives it a null replacement.
 -/
 def sessionContextEdits : Prop :=
   type_of% (@LeanPi.Session.visibleEntries_split)

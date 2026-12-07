@@ -3,10 +3,10 @@ import LeanPi.Guard
 namespace Specs.ToolPermission
 
 /-- PRIMARY SPEC
-The pure tool-permission decision function accepts a tool call if and only if the call was not
-truncated (cut off at the output limit), the run was not aborted before guards ran, the tool
-name is known, the guard-check input carries no denial reason, and the run was not aborted
-after guards ran. This theorem covers only that pure decision function on its inputs. The runtime code that runs extension guards and reads the live abort flag is outside this proof.
+The pure tool-permission decision function accepts exactly when its inputs mark the reply as
+untruncated, mark the tool as known, report no abort before or after the guard checks, and
+supply no denial reason. This theorem covers only that pure decision function on its inputs.
+The runtime code that runs extension guards and reads the live abort flag is outside this proof.
 -/
 def toolCallAdmission : Prop :=
   type_of% (@LeanPi.Guard.checkGate_ok)

@@ -21,8 +21,9 @@ def onePrompt : Prop :=
     lifecycleStep .real s .start = (s, .rejectedBusy)
 
 /-- PRIMARY SPEC
-In any state reachable from startup in the production run kernel, an active prompt and a manual
-history compaction never run together. This exclusion applies to manual compaction only.
+In every reachable production kernel state, a prompt cannot be active while manual compaction
+holds admission. A new prompt can start after that admission is released, even if the
+compaction task still has to emit its end notification. This exclusion applies to manual compaction only.
 -/
 def promptExcludesManualCompaction : Prop :=
   ∀ {α β : Type} {s : LifecycleState α β} (_h : Reachable .real s),
@@ -71,8 +72,9 @@ def queuedMessagesAccountedFor : Prop :=
 /-- PRIMARY SPEC
 Suppose no settlement is owed at the start and no abandon event occurs (such as after a failed
 acknowledgment write or an interactive prompt exit). Then over any sequence of production
-run-kernel events, start and settlement notifications alternate. The sequence starts with a
-settlement if a prompt is active, or with a start if idle. This theorem governs notification
+run-kernel events, start and settlement notifications alternate. If any start or settlement
+notification occurs, the first is a settlement when the initial state is busy and a start when
+it is idle. This theorem governs notification
 order only. It does not prove that a settlement arrives.
 -/
 def orderedSettlement : Prop :=
@@ -101,8 +103,8 @@ def settlementAfterShellRecords : Prop :=
 
 /-- PRIMARY SPEC
 When a settlement step tells the run to continue, the production run kernel hands over at least
-one queued message in that same step. The kernel also sets the separate follow-up drain flag to
-false, so no later drain step is needed.
+one queued message in that same step. The kernel sets the separate follow-up drain
+flag to false because it has already supplied this continuation's batch.
 -/
 def continuationHasMessages : Prop :=
   ∀ {α β : Type} (s : LifecycleState α β) (i a : Bool) (sm fm : QueueMode)

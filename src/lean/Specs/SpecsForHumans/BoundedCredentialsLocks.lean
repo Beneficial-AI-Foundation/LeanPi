@@ -7,8 +7,9 @@ In the hand-written finite authentication-lock model, LeanPi (running its produc
 credentials lock client) never commits after losing its lock in an earlier whole-second tick
 (the freshness property) in the checked runs. Each process runs one locked operation alongside
 a Pi startup reader, with `auth.json` starting present (holding both providers' entries), no
-lock at startup, atomic lock-directory creation, and atomic commits. With Pi's writer and no
-Pi refresher, freshness holds at zero stall and when one process stalls for up to nine
+lock at startup, atomic lock-directory creation, and atomic commits. The writer runs have exactly
+one LeanPi refresher, one Pi startup reader, and one Pi writer, each attempting one operation.
+In these runs freshness holds with no stall and when one process stalls for up to nine
 whole-second ticks in total. At nine ticks, lock-ownership and data checks already fail, and
 freshness fails past nine ticks. Next to Pi's refresher and without Pi's writer, freshness
 holds in the zero-stall single-operation run, where lock-ownership and token-reuse checks fail.

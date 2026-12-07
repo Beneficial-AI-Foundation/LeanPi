@@ -7,9 +7,10 @@ open LeanPi.Lock AuthLockKernel
 /-- PRIMARY SPEC
 In a hand-written model of Pi processes alongside LeanPi refreshers running LeanPi's production
 credentials lock client, take any finite nonempty set of LeanPi refreshers, Pi startup readers,
-and Pi writers, with no Pi refresher and no lock on disk at startup. Suppose a process's
-overdue stall during a lock hold plus its stall between inspecting an existing lock and reading
-the clock totals at most eight whole-second ticks.
+and Pi writers, with no Pi refresher and no lock on disk at startup. Two limits apply to all
+processes: one on overdue ticks during any single lock hold, and one on ticks between finding
+an existing lock and reading the clock to judge its age. The two limits together are at most
+eight whole-second ticks.
 
 Under those limits, every LeanPi refresher commits only while it owns the lock, removes only
 its own lock at release, never removes an unobserved lock as stale, and never commits after

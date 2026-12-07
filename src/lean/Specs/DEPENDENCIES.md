@@ -1,15 +1,11 @@
 # Specification dependencies
 
-Each row maps a specification to its theorem or model property, with links to the checked runs
-for finite model checks. The Dependencies column lists supporting definitions from
-`Specs/SecondarySpecs/` that the specification or its evidence uses directly. It also lists
-supporting properties (predicates) and theorems used by proof helpers, along with predicates
-defined beside the implementation code. For a helper theorem beside the implementation code,
-the dependency generator inspects only its statement (not its proof body) and lists the
-predicates used there. When a proof uses another listed theorem, the row names that theorem's
-specification instead of the raw theorem name. Each Veil model file keeps its state
-definitions, assumptions, transitions, and check runs in one module. Model-based rows
-therefore list those definitions under Dependencies.
+Each row links a specification to its existing theorem or model predicate. The dependencies
+include secondary definitions used directly by the claim or its evidence. They also include
+secondary predicates and theorems used by proof helpers, and predicates kept beside the code.
+For theorem helpers beside the code, the graph includes the predicates in their statements.
+When the proof uses another listed theorem, the row names that theorem’s specification.
+The model modules keep the state definitions, assumptions, and concrete check runs together.
 
 | Role | Specification | Evidence | Dependencies |
 | --- | --- | --- | --- |

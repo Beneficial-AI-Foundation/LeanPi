@@ -9,8 +9,9 @@
   and transition-system framework used here) keeps its generated state, properties, and checker
   commands in one module so the commands run in the same model context.
 - `Proofs/Code/` contains the proofs and concrete trace checks for LeanPi's executable Lean
-  code. `Proofs/Models/` has the refinement proofs (showing that LeanPi's real lock client
-  matches the abstract file-lock models) and schedule replays. `Proofs/Claims/` checks that
+  code. `Proofs/Models/` contains schedule replays and proofs that, under the stated
+  assumptions, reachable states of the models that call LeanPi's production lock kernel map to
+  reachable states of the abstract lock models. `Proofs/Claims/` checks that
   each proved primary specification matches the type of its proof. `Proofs/Audit/` contains the
   Lean helper scripts for the shell audits and the script that generates
   `Specs/DEPENDENCIES.md`.
@@ -19,10 +20,10 @@
   independent TLC (TLA+ model checker) model and its driver use the `tla/` and `scripts/`
   paths.
 
-The `Main` module imports `Proofs.Code.Verified`, so building the executable checks that
-verified theorems depend only on Lean's standard axioms (axiom pins) and that outside modules
-cannot forge values with private constructors (constructor forgery cases). The `LeanPi` root
-module imports the implementation code and its proofs to run the full constructor audit. For
+The `Main` module imports `Proofs.Code.Verified`, so building the executable checks the listed
+axiom dependencies and specific attempts to construct protected values from another module.
+Building the `LeanPi` root module runs the constructor audit over the imported project
+declarations. For
 that audit, run `lake build LeanPi` or `sh scripts/fv-check.sh`. Veil is needed only for the
 model checks and model proofs. Build them with `lake build LeanPiSpec` and
 `lake build LeanPiSpecSlow`.
