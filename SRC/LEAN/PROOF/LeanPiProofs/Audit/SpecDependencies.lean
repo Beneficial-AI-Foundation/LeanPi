@@ -1,9 +1,9 @@
 import Lean
 import PROOF.LeanPiProofs.Claims.Primary
 import PROOF.LeanPiProofs.Claims.Models
-import SPEC.LeanPiSpec.SPECS_FOR_HUMANS.Stability.BoundedPromptRuns
-import SPEC.LeanPiSpec.SPECS_FOR_HUMANS.Correctness.BoundedSettingsLocks
-import SPEC.LeanPiSpec.SPECS_FOR_HUMANS.Correctness.BoundedCredentialsLocks
+import SPEC.LeanPiSpec.Definitions.CheckedModels.BoundedPromptRuns
+import SPEC.LeanPiSpec.Definitions.CheckedModels.BoundedSettingsLocks
+import SPEC.LeanPiSpec.Definitions.CheckedModels.BoundedCredentialsLocks
 
 open Lean
 
@@ -57,7 +57,7 @@ run_cmd do
     map.insert evidence spec) {}
   let isPrimary (name : Name) := (moduleName env name).startsWith "SPEC.LeanPiSpec.SPECS_FOR_HUMANS."
   let primary := entries.filter (fun entry => isPrimary entry.1)
-  let mut output := ["# Specification dependencies", "",
+  let mut output := ["# Specification evidence", "",
     "Each row links a specification to its existing theorem or model predicate. The dependencies",
     "include secondary definitions used directly by the claim or its evidence. They also include",
     "secondary predicates and theorems used by proof helpers, and predicates kept beside the code.",
@@ -82,6 +82,6 @@ run_cmd do
         (secondary || (owner.startsWith "CODE.LeanPi." && isPredicate env name) || specByEvidence.contains name)
     let specifications := dependencies.map fun name => (specByEvidence.find? name).getD name
     let evidenceText := if checks.isEmpty then s!"`{evidence}`" else s!"`{evidence}` ({checks})"
-    let role := if isPrimary spec then "Primary" else "Secondary"
+    let role := if !checks.isEmpty then "Checked model" else if isPrimary spec then "Primary" else "Secondary"
     output := output ++ [s!"| {role} | `{spec}` | {evidenceText} | {formatNames specifications.eraseDups} |"]
-  IO.FS.writeFile "SRC/LEAN/SPEC/LeanPiSpec/DEPENDENCIES.md" (String.intercalate "\n" output ++ "\n")
+  IO.FS.writeFile "SRC/LEAN/SPEC/LeanPiSpec/EVIDENCE.md" (String.intercalate "\n" output ++ "\n")

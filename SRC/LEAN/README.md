@@ -24,20 +24,19 @@ checker commands together so the checks run in the same model context.
 
 ## Reading the specifications
 
-- `SPECS_FOR_HUMANS/` groups the catalog by security, privacy, stability, and correctness.
-  It includes theorems and finite model properties. The latter link to their pinned runs.
+- `SPECS_FOR_HUMANS/` groups the primary specs by security, privacy, stability, and
+  correctness. Each category README also records the scope of any finite model checks.
 - `Definitions/` contains the predicates and models used in statements.
 - `SECONDARY_SPECS/` contains supporting specifications and the slow authentication checks.
-- `PROOF/LeanPiProofs/Claims/` checks that each proved catalog statement has the type of its
-  original proof. `Code/` and `Models/` within the proof layer contain the original proofs.
+- `PROOF/LeanPiProofs/Claims/` names the theorem for each catalog spec. `Code/` and
+  `Models/` within the proof layer contain the original proofs.
 
 The [verification ledger](../../FV-LEDGER.md) records each property's evidence and
-assumptions. The [dependency table](SPEC/LeanPiSpec/DEPENDENCIES.md) links each claim to its
-proof or checker runs. Regenerate the table with `lake run spec-dependencies` after building
-`LeanPiSpec`.
+assumptions. The [dependency graph](SPEC/DEPENDENCIES.md) shows which proofs use other
+catalog proofs. The [evidence table](SPEC/LeanPiSpec/EVIDENCE.md) also links to the finite
+checker runs and the supporting definitions.
 
-`lake build LeanPiSpec` checks the standard models and refinements.
-`lake build LeanPiSpecSlow` runs the slow authentication checks. From the repository
-root, `sh scripts/fv-check.sh` runs the source audits, and `LEANPI_LIVE=0 tests/run.sh`
-runs the offline suite on macOS. The manual and slides have a separate Lake package
-under `docs/`. The independent TLC model and driver live under `tla/` and `scripts/`.
+After building `LeanPiSpec`, regenerate the graph with
+`lake env lean --run ../TOOLS/SpecGraph.lean` and the evidence table with
+`lake run spec-dependencies`. From the checkout root, regenerate the catalog with
+`python3 SRC/TOOLS/export-specs.py`.

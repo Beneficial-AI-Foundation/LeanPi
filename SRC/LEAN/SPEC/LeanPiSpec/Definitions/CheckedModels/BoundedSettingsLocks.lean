@@ -3,7 +3,7 @@ import SPEC.LeanPiSpec.Definitions.Models.ConfigLockTen
 
 namespace Specs.BoundedSettingsLocks
 
-/-- PRIMARY SPEC
+/-- FINITE MODEL CHECK
 This check tests a hand-written finite model of one Pi writer and one LeanPi writer that
 update an existing settings file. LeanPi runs its real lock controller. Each writer attempts
 one update to its own current-format entry, gets up to two lock attempts, and can give up if
@@ -17,7 +17,7 @@ lets a run lose an update.
 -/
 abbrev boundedSettingsUpdates := @ConfigLock.data_kept
 
-/-- PRIMARY SPEC
+/-- FINITE MODEL CHECK
 In a hand-written finite model of the trust file, one Pi writer and one LeanPi writer each
 attempt one update to their own entry. LeanPi runs its real lock controller, and each writer
 gets up to two lock attempts and can give up if those attempts fail. In the checked runs, an
@@ -30,7 +30,7 @@ lose a distrust decision, whether the trust file starts present or absent.
 -/
 abbrev boundedTrustUpdates := @ConfigLock.distrust_kept
 
-/-- PRIMARY SPEC
+/-- FINITE MODEL CHECK
 The checker explored 28,047 states of one hand-written model with an existing settings file,
 one Pi writer, and one LeanPi writer using its real lock controller. Each writer attempts
 one update to its own current-format entry, has up to ten lock attempts, and can give up.

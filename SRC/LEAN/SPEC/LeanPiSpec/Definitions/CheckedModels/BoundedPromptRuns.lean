@@ -2,7 +2,7 @@ import SPEC.LeanPiSpec.Definitions.Models.Lifecycle
 
 namespace Specs.BoundedPromptRuns
 
-/-- PRIMARY SPEC
+/-- FINITE MODEL CHECK
 Two finite checks use a hand-written model of the tasks that handle prompts sent by another
 program. Those tasks call LeanPi’s real run controller. In both setups, once new input
 stops, any positive count of prompts acknowledged as started and still awaiting an end

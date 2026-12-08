@@ -2,6 +2,8 @@ import CODE.LeanPi.Guard
 
 namespace Specs.ToolPermission
 
+/-! Tool admission and the agreement between checks and reported denial. -/
+
 /-- PRIMARY SPEC
 This proof covers only the decision function that evaluates the inputs passed to it before a
 tool runs. That function allows a tool call if and only if those inputs mark the reply as

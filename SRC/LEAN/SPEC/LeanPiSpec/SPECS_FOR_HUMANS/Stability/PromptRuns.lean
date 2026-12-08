@@ -4,6 +4,8 @@ namespace Specs.PromptRuns
 
 open LeanPi LeanPi.Lifecycle
 
+/-! Starting, stopping and settling prompts in the production run controller. -/
+
 /-- PRIMARY SPEC
 LeanPi's real run controller (the step-by-step state machine that coordinates prompts,
 waiting message queues, and conversation summaries) refuses a second worker start while a

@@ -11,9 +11,10 @@ import SPEC.LeanPiSpec.Definitions.Models.Smoke
 import SPEC.LeanPiSpec.Definitions.Runtime.Lifecycle
 import SPEC.LeanPiSpec.Definitions.Runtime.Lock
 import SPEC.LeanPiSpec.Definitions.Runtime.Transcript
+import SPEC.LeanPiSpec.SECONDARY_SPECS.PromptAdmission
 import SPEC.LeanPiSpec.SECONDARY_SPECS.Session
-import SPEC.LeanPiSpec.SPECS_FOR_HUMANS.Correctness.BoundedCredentialsLocks
-import SPEC.LeanPiSpec.SPECS_FOR_HUMANS.Correctness.BoundedSettingsLocks
+import SPEC.LeanPiSpec.Definitions.CheckedModels.BoundedCredentialsLocks
+import SPEC.LeanPiSpec.Definitions.CheckedModels.BoundedSettingsLocks
 import SPEC.LeanPiSpec.SPECS_FOR_HUMANS.Correctness.CredentialEntries
 import SPEC.LeanPiSpec.SPECS_FOR_HUMANS.Correctness.CredentialsLocks
 import SPEC.LeanPiSpec.SPECS_FOR_HUMANS.Correctness.LockClient
@@ -23,5 +24,5 @@ import SPEC.LeanPiSpec.SPECS_FOR_HUMANS.Correctness.ToolHistory
 import SPEC.LeanPiSpec.SPECS_FOR_HUMANS.Security.PackageSources
 import SPEC.LeanPiSpec.SPECS_FOR_HUMANS.Security.ProjectTrust
 import SPEC.LeanPiSpec.SPECS_FOR_HUMANS.Security.ToolPermission
-import SPEC.LeanPiSpec.SPECS_FOR_HUMANS.Stability.BoundedPromptRuns
+import SPEC.LeanPiSpec.Definitions.CheckedModels.BoundedPromptRuns
 import SPEC.LeanPiSpec.SPECS_FOR_HUMANS.Stability.PromptRuns
