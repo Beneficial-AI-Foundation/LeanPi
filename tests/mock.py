@@ -19,8 +19,8 @@ import termios
 import threading
 import time
 
-BIN = Path(".lake/build/bin").resolve()
-SSE = Path("tests/fixtures/codex.sse").read_bytes()
+BIN = Path("SRC/LEAN/.lake/build/bin").resolve()
+SSE = Path("SRC/LEAN/testdata/codex.sse").read_bytes()
 DELTA_END = SSE.index(b'\n\n', SSE.index(b'"delta":"Hi"')) + 2
 CLAIM = {"https://api.openai.com/auth": {"chatgpt_account_id": "leanpi-test"}}
 BEARER = "leanpi-test." + base64.urlsafe_b64encode(json.dumps(CLAIM).encode()).decode().rstrip("=") + ".invalid"
@@ -652,7 +652,7 @@ def run_mock(interactive=False):
                     check_interactive(directory, env)
                     assert auth.read_text(encoding="utf-8") == fixture and auth.stat().st_mtime_ns == initial_mtime
                     return
-                subprocess.run([BIN / "leanpi-tests", port], env=env, check=True, timeout=15)
+                subprocess.run([BIN / "leanpi-tests", port], cwd=Path("SRC/LEAN"), env=env, check=True, timeout=15)
                 with terminal([BIN / "leanpi-tests", "terminal"], env) as (child, master):
                     read_until(master, b"terminal ready")
                     os.write(master, b"\x1b[A\x1b[B\x1b[C\x1b[D" + "é".encode() + b"\x03\x1b")

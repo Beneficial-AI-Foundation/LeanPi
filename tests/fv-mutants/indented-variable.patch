@@ -1,5 +1,5 @@
---- a/src/lean/Code/LeanPi/Session.lean
-+++ b/src/lean/Code/LeanPi/Session.lean
+--- a/SRC/LEAN/CODE/LeanPi/Session.lean
++++ b/SRC/LEAN/CODE/LeanPi/Session.lean
 @@ -582,2 +582,4 @@
  -- ledger: T3 mutant
 +#guard true

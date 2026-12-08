@@ -6,7 +6,7 @@ import subprocess
 
 
 ROOT = Path(__file__).resolve().parents[1]
-FIXTURE = [ROOT / ".lake/build/bin/leanpi-agent-tests", "extension"]
+FIXTURE = [ROOT / "SRC/LEAN/.lake/build/bin/leanpi-agent-tests", "extension"]
 rpc_tests = runpy.run_path(str(ROOT / "tests/rpc.py"))
 mock_tests = runpy.run_path(str(ROOT / "tests/mock.py"))
 

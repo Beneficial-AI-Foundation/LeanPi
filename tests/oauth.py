@@ -21,8 +21,8 @@ import threading
 import time
 from urllib.parse import parse_qs, urlencode, urlsplit
 
-CLI = Path(".lake/build/bin/leanpi").resolve()
-SSE = Path("tests/fixtures/codex.sse").read_bytes()
+CLI = Path("SRC/LEAN/.lake/build/bin/leanpi").resolve()
+SSE = Path("SRC/LEAN/testdata/codex.sse").read_bytes()
 CLIENT_ID = "app_EMoamEEZ73f0CkXaXp7hrann"
 REDIRECT = "http://localhost:1455/auth/callback"
 OTHER = {"type": "api_key", "key": "$FIXTURE_KEY", "env": {"FIXTURE_KEY": "fixture-key"},

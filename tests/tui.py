@@ -15,7 +15,7 @@ import termios
 import time
 import unicodedata
 
-BIN = Path(".lake/build/bin/leanpi").resolve()
+BIN = Path("SRC/LEAN/.lake/build/bin/leanpi").resolve()
 CONTROL = re.compile(r"\x1b(?:\[([0-?]*)([ -/]*)?([@-~])|\][^\x07]*?\x07)")
 SYNC_END = b"\x1b[?2026l"
 

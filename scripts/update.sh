@@ -6,7 +6,7 @@ cd "$(dirname "$0")/.."
 unset $(git rev-parse --local-env-vars)
 before=$(git rev-parse --short HEAD)
 git pull --ff-only
-lake build
+(cd SRC/LEAN && lake build)
 after=$(git rev-parse --short HEAD)
 if [ "$before" = "$after" ]; then
   echo "LeanPi is up to date: $(git rev-parse --abbrev-ref HEAD) $after"

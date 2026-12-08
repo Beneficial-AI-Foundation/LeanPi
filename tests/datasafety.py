@@ -18,7 +18,7 @@ import termios
 import threading
 import time
 
-BIN = Path(".lake/build/bin").resolve()
+BIN = Path("SRC/LEAN/.lake/build/bin").resolve()
 
 
 def wait_for(predicate):

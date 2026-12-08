@@ -7,7 +7,7 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
-SPECS = ROOT / 'src/lean/Specs/SpecsForHumans'
+SPECS = ROOT / 'SRC/LEAN/SPEC/LeanPiSpec/SPECS_FOR_HUMANS'
 CATEGORIES = ('Security', 'Privacy', 'Stability', 'Correctness')
 # Keep the user-facing properties before their lower-level checks.
 TOPICS = {

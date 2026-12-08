@@ -1,12 +1,12 @@
 #!/bin/sh
 set -eu
 cd "$(dirname "$0")/.."
-lake build leanpi leanpi-tests leanpi-tui-tests leanpi-agent-tests leanpi-oauth-tests leanpi-resource-tests
+(cd SRC/LEAN && lake build leanpi LeanPiVerification leanpi-tests leanpi-tui-tests leanpi-agent-tests leanpi-oauth-tests leanpi-resource-tests)
 sh scripts/fv-check.sh
-.lake/build/bin/leanpi-tui-tests
-.lake/build/bin/leanpi-agent-tests
-.lake/build/bin/leanpi-oauth-tests
-.lake/build/bin/leanpi-resource-tests
+SRC/LEAN/.lake/build/bin/leanpi-tui-tests
+(cd SRC/LEAN && .lake/build/bin/leanpi-agent-tests)
+SRC/LEAN/.lake/build/bin/leanpi-oauth-tests
+SRC/LEAN/.lake/build/bin/leanpi-resource-tests
 python3 -I tests/datasafety.py
 python3 -I tests/mock.py
 python3 -I tests/oauth.py

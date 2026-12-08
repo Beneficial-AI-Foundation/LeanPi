@@ -36,7 +36,7 @@ console.log(JSON.stringify({ skills: names(skills), prompts: names(templates) })
 def main():
     source = Path.home() / ".pi" / "agent"
     dist = Path.home() / ".local/lib/node_modules/@earendil-works/pi-coding-agent/dist"
-    binary = Path(".lake/build/bin/leanpi-resource-tests").resolve()
+    binary = Path("SRC/LEAN/.lake/build/bin/leanpi-resource-tests").resolve()
     with tempfile.TemporaryDirectory(prefix="leanpi-resource-comparison-") as tmp:
         directory = Path(tmp).resolve()
         agent = directory / "agent"

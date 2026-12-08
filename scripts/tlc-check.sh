@@ -1,7 +1,7 @@
 #!/bin/sh
 # Cross-check the settings.json and trust.json lock runs with TLC.
 #
-# tla/ConfigLock.tla is src/lean/Specs/SecondarySpecs/Models/ConfigLock.lean written again by hand for TLC. This script
+# tla/ConfigLock.tla is SRC/LEAN/SPEC/LeanPiSpec/Definitions/Models/ConfigLock.lean written again by hand for TLC. This script
 # runs TLC once for every `#model_check` run of the Veil files below, with the same run
 # constants, and compares the result that Lean pins for that run:
 #   - a run with no violation: TLC finds no error and the same number of distinct states;
@@ -11,7 +11,7 @@
 # state Veil does not reach because it stops at its first violating state, is not detected.
 # `lake build LeanPiSpec` checks each pinned message against Veil (`#guard_msgs`); this script
 # checks the same messages against TLC. It reads the runs with Lean's parser
-# (src/lean/Proofs/Audit/ReadModelChecks.lean); every `#model_check` must give exactly one run.
+# (SRC/LEAN/PROOF/LeanPiProofs/Audit/ReadModelChecks.lean); every `#model_check` must give exactly one run.
 #
 # It is not part of scripts/fv-check.sh: it needs Java and TLC (D36), which the build does not.
 # Usage:
@@ -38,15 +38,15 @@ cd "$(dirname "$0")/.."
 # `LockModel.lean`, which gives the Veil runs `configStep`. After an edit to one of them, re-read
 # tla/ConfigLock.tla against it, then update its line.
 PINNED='
-src/lean/Code/LeanPi/Lock.lean 1824629193 8131
-src/lean/Specs/SecondarySpecs/Models/ConfigLock.lean 1483831376 26281
-src/lean/Specs/SecondarySpecs/Models/ConfigLockTen.lean 2457165056 12302
-src/lean/Specs/SecondarySpecs/Models/LockModel.lean 2473036272 968
-tla/ConfigLock.tla 958952439 13312
+SRC/LEAN/CODE/LeanPi/Lock.lean 1626129810 8145
+SRC/LEAN/SPEC/LeanPiSpec/Definitions/Models/ConfigLock.lean 2558725470 26288
+SRC/LEAN/SPEC/LeanPiSpec/Definitions/Models/ConfigLockTen.lean 4093337275 12323
+SRC/LEAN/SPEC/LeanPiSpec/Definitions/Models/LockModel.lean 3797705436 998
+tla/ConfigLock.tla 2899297725 13331
 '
 
 # The Veil files whose runs are paired.
-VEIL_FILES='src/lean/Specs/SecondarySpecs/Models/ConfigLock.lean src/lean/Specs/SecondarySpecs/Models/ConfigLockTen.lean'
+VEIL_FILES='SRC/LEAN/SPEC/LeanPiSpec/Definitions/Models/ConfigLock.lean SRC/LEAN/SPEC/LeanPiSpec/Definitions/Models/ConfigLockTen.lean'
 
 failed=0
 fail() {
@@ -80,7 +80,7 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 cp tla/ConfigLock.tla "$work/"
 
-# 2. Read each run with Lean's parser (`src/lean/Proofs/Audit/ReadModelChecks.lean`, which does not elaborate):
+# 2. Read each run with Lean's parser (`SRC/LEAN/PROOF/LeanPiProofs/Audit/ReadModelChecks.lean`, which does not elaborate):
 #    its pinned message and its constants, one line per live `#model_check`:
 #    file line verdict detail trustFile startExists piLockFirst MaxPause attempts ignoreHeldLock
 #    checkData checkLock canary
@@ -89,8 +89,8 @@ cp tla/ConfigLock.tla "$work/"
 # `#guard_msgs ... in` with its pinned message wraps directly. Comments and string literals are
 # not live commands, so a run inside one is not read and the count below fails. A command the
 # parser cannot read gives a line `ERR file line reason` instead.
-parsed=$(FV_VEIL_FILES="$VEIL_FILES" lake lean src/lean/Proofs/Audit/ReadModelChecks.lean 2>&1) || {
-  fail "src/lean/Proofs/Audit/ReadModelChecks.lean failed"
+parsed=$(cd SRC/LEAN && FV_VEIL_FILES="$VEIL_FILES" lake run read-model-checks 2>&1) || {
+  fail "SRC/LEAN/PROOF/LeanPiProofs/Audit/ReadModelChecks.lean failed"
   printf '%s\n' "$parsed" | tail -n 20
 }
 runs=$(printf '%s\n' "$parsed" | awk -F '\t' '

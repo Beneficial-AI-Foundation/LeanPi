@@ -3,22 +3,22 @@ import SubVerso.Compat
 import SubVerso.Highlighting
 import SubVerso.Module
 import VersoSlides
-import LeanPi.AuditCanary
-import LeanPi.Auth
-import LeanPi.Guard
-import LeanPi.Interactive
-import LeanPi.Lifecycle
-import Proofs.Code.LifecycleTheorems
-import Proofs.Code.LifecycleTraces
-import LeanPi.Lock
-import Proofs.Code.LockTheorems
-import LeanPi.PackageSource
-import LeanPi.Session
-import LeanPi.Settings
-import LeanPi.Tools.Bash
-import LeanPi.Transcript
-import Proofs.Code.TranscriptTheorems
-import LeanPi.Types
+import CODE.LeanPi.AuditCanary
+import CODE.LeanPi.Auth
+import CODE.LeanPi.Guard
+import CODE.LeanPi.Interactive
+import CODE.LeanPi.Lifecycle
+import PROOF.LeanPiProofs.Code.LifecycleTheorems
+import PROOF.LeanPiProofs.Code.LifecycleTraces
+import CODE.LeanPi.Lock
+import PROOF.LeanPiProofs.Code.LockTheorems
+import CODE.LeanPi.PackageSource
+import CODE.LeanPi.Session
+import CODE.LeanPi.Settings
+import CODE.LeanPi.Tools.Bash
+import CODE.LeanPi.Transcript
+import PROOF.LeanPiProofs.Code.TranscriptTheorems
+import CODE.LeanPi.Types
 
 open Lean (Name Json FileMap)
 open SubVerso.Highlighting
@@ -62,14 +62,14 @@ def slideDeclCards : Array SlideDeclCardSpec := #[
     provenance := "Theorems"
     metaLabel := "Axioms: [propext, Quot.sound]"
     sources := #[
-      { moduleName := "Specs.SecondarySpecs.Runtime.Lifecycle"
-        repoPath := "src/lean/Specs/SecondarySpecs/Runtime/Lifecycle.lean"
+      { moduleName := "SPEC.LeanPiSpec.Definitions.Runtime.Lifecycle"
+        repoPath := "SRC/LEAN/SPEC/LeanPiSpec/Definitions/Runtime/Lifecycle.lean"
         declarations := #[
           { declName := ``LeanPi.Lifecycle.ack },
           { declName := ``LeanPi.Lifecycle.Alternates }
         ] },
-      { moduleName := "Proofs.Code.LifecycleTheorems"
-        repoPath := "src/lean/Proofs/Code/LifecycleTheorems.lean"
+      { moduleName := "PROOF.LeanPiProofs.Code.LifecycleTheorems"
+        repoPath := "SRC/LEAN/PROOF/LeanPiProofs/Code/LifecycleTheorems.lean"
         declarations := #[{ declName := ``LeanPi.Lifecycle.real_settled_once, part := "signature" }] }
     ] }
 ]
@@ -240,12 +240,12 @@ private def declarationWindow (name : Name) (part : String) (docstrings : Bool)
 
 private def resolveProjectDirs : IO (System.FilePath × System.FilePath) := do
   if (← ("lakefile.toml" : System.FilePath).pathExists) &&
-      (← (".." / "src" / "lean" / "Code" : System.FilePath).pathExists) then
+      (← (".." / "SRC" / "LEAN" / "CODE" : System.FilePath).pathExists) then
     return (".", "..")
   if (← ("docs" / "lakefile.toml" : System.FilePath).pathExists) &&
-      (← ("src" / "lean" / "Code" : System.FilePath).pathExists) then
+      (← ("SRC" / "LEAN" / "CODE" : System.FilePath).pathExists) then
     return ("docs", ".")
-  throw <| IO.userError "Cannot locate docs/lakefile.toml and src/lean/Code/ from current working directory"
+  throw <| IO.userError "Cannot locate docs/lakefile.toml and SRC/LEAN/CODE/ from current working directory"
 
 private def highlightedJsonPath (docsDir : System.FilePath) (mod : String) : System.FilePath :=
   let base := docsDir / ".lake" / "build" / "highlighted"
@@ -315,7 +315,7 @@ private def formatLineRange (startLine endLine : Nat) : String :=
 /-- Load SubVerso-highlighted Lean declarations for a slide card. Always asks Lake to check
 the `:highlighted` facet, which tracks the module's own source and `.olean` (hover text from an
 imported docstring can stay stale in a warm local build; the Pages workflow rebuilds after any Lean source change),
-checks every highlighted token against the live source file under `src/lean/`, and
+checks every highlighted token against the live source file under `SRC/LEAN/`, and
 derives the displayed line ranges from the verified positions. -/
 def loadVerifiedDeclCard (spec : SlideDeclCardSpec) : IO LoadedDeclCard := do
   let (docsDir, repoDir) ← resolveProjectDirs
@@ -698,7 +698,7 @@ Minute 1. LeanPi is an AI-built, work-in-progress Lean 4.35.0 port of the Pi 1.5
       <rect x="48" y="356" width="688" height="76" rx="6" fill="#ffffff" stroke="#0f172a" stroke-width="1.2"/>
       <rect x="60" y="364" width="92" height="16" rx="2" fill="#f8fafc" stroke="#475569" stroke-width="0.8"/>
       <text x="106" y="375" fill="#0f172a" font-size="9" font-weight="600" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">BUILD GATES</text>
-      <text x="392" y="398" fill="#0f172a" font-size="14" font-weight="600" font-family="Helvetica Neue, Segoe UI, Arial, sans-serif" text-anchor="middle">LeanPi.Audit.run · Proofs.Code.Verified · scripts/fv-check.sh</text>
+      <text x="392" y="398" fill="#0f172a" font-size="14" font-weight="600" font-family="Helvetica Neue, Segoe UI, Arial, sans-serif" text-anchor="middle">LeanPi.Audit.run · PROOF.LeanPiProofs.Code.Verified · scripts/fv-check.sh</text>
       <text x="392" y="418" fill="#334155" font-size="10.2" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">6 private ctors · 0 unsafe/implemented_by · 3 standard axioms · 32 ledger rows · 25 D-pins</text>
 
       <!-- Right Column Top: Veil RPC Concurrency Model -->
@@ -706,7 +706,7 @@ Minute 1. LeanPi is an AI-built, work-in-progress Lean 4.35.0 port of the Pi 1.5
       <rect x="832" y="30" width="148" height="16" rx="2" fill="#ffffff" stroke="#166534" stroke-width="0.8"/>
       <text x="906" y="41" fill="#166534" font-size="9" font-weight="600" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">FINITE-CHECKED · RPC</text>
       <text x="990" y="70" fill="#0f172a" font-size="15" font-weight="600" font-family="Helvetica Neue, Segoe UI, Arial, sans-serif" text-anchor="middle">Veil RPC Lifecycle</text>
-      <text x="990" y="96" fill="#166534" font-size="11" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">Specs.SecondarySpecs.Models.Lifecycle (42 actions)</text>
+      <text x="990" y="96" fill="#166534" font-size="11" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">SPEC.LeanPiSpec.Definitions.Models.Lifecycle (42 actions)</text>
       <text x="990" y="118" fill="#166534" font-size="11" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">#model_check: 10,461,506 states</text>
       <text x="990" y="140" fill="#166534" font-size="11" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">#temporal_check: 60k &amp; 88k (L9)</text>
       <line x1="844" y1="158" x2="1136" y2="158" stroke="#bbf7d0" stroke-width="1"/>
@@ -739,7 +739,7 @@ Minute 1. LeanPi is an AI-built, work-in-progress Lean 4.35.0 port of the Pi 1.5
 ```
 
 :::notes
-Minute 2. Verification attaches to three shapes inside the `IO` binary: pure functions (`Transcript.closePending`, `Session`, `PackageSource.parse`), private-constructor witnesses (`Permit`, `ProjectAccess`, `CheckedSplice`), and two pure step kernels (`lifecycleStep .real` and `lockStep .real`, with six lock-gate theorems in `LockTheorems.lean` for `K8`). Lean has indirect ways around `private mk`, so `LeanPi.Audit.run` inspects elaborated terms across `LeanPi.*` and `Main` at build time. `src/lean/Proofs/Code/Verified.lean` pins `#print axioms`, and `scripts/fv-check.sh` checks all 32 ledger rows, their mutant guards, 35 checksum-pinned source spans, and 25 stage-D pins. Veil (`verse-lab/veil`) handles concurrency inside Lean: `#model_check interpreted` and `#temporal_check` check finite schedules, and `#check_invariants` with `veil.smt.trust false` proves multi-process lock invariants (`ConfigLockAll` and `AuthLockAll`), which `K9` and `K10` carry to `lockStep .real` by refinement; `K11` proves conditional freshness directly in Lean. `tla/ConfigLock.tla` and `scripts/tlc-check.sh` cross-check the 31 settings and trust runs in TLC.
+Minute 2. Verification attaches to three shapes inside the `IO` binary: pure functions (`Transcript.closePending`, `Session`, `PackageSource.parse`), private-constructor witnesses (`Permit`, `ProjectAccess`, `CheckedSplice`), and two pure step kernels (`lifecycleStep .real` and `lockStep .real`, with six lock-gate theorems in `LockTheorems.lean` for `K8`). Lean has indirect ways around `private mk`, so `LeanPi.Audit.run` inspects elaborated terms across `LeanPi.*` and `Main` at build time. `SRC/LEAN/PROOF/LeanPiProofs/Code/Verified.lean` pins `#print axioms`, and `scripts/fv-check.sh` checks all 32 ledger rows, their mutant guards, 35 checksum-pinned source spans, and 25 stage-D pins. Veil (`verse-lab/veil`) handles concurrency inside Lean: `#model_check interpreted` and `#temporal_check` check finite schedules, and `#check_invariants` with `veil.smt.trust false` proves multi-process lock invariants (`ConfigLockAll` and `AuthLockAll`), which `K9` and `K10` carry to `lockStep .real` by refinement; `K11` proves conditional freshness directly in Lean. `tla/ConfigLock.tla` and `scripts/tlc-check.sh` cross-check the 31 settings and trust runs in TLC.
 :::
 
 # Worked example: `real_settled_once` and two RPC races Veil caught
@@ -757,7 +757,7 @@ From any state with `s.owed = 0` on any event sequence without {name Lifecycle.E
   <div class="lp-diagram-scroll">
     <svg viewBox="0 0 1184 164" role="img" aria-labelledby="s3-races-title s3-races-desc" xmlns="http://www.w3.org/2000/svg">
       <title id="s3-races-title">Veil RPC schedule model and discovered races</title>
-      <desc id="s3-races-desc">Specs.SecondarySpecs.Models.Lifecycle wraps lifecycleStep across 42 thread actions over 10.46M safety states and 60,318 and 87,993 product states. It found races R7 and R8, while L6 and R3 stay failing for Pi parity.</desc>
+      <desc id="s3-races-desc">SPEC.LeanPiSpec.Definitions.Models.Lifecycle wraps lifecycleStep across 42 thread actions over 10.46M safety states and 60,318 and 87,993 product states. It found races R7 and R8, while L6 and R3 stay failing for Pi parity.</desc>
       <defs>
         <marker id="s3-arrow" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
           <polygon points="0 0, 8 3, 0 6" fill="#166534"/>
@@ -779,7 +779,7 @@ From any state with `s.owed = 0` on any event sequence without {name Lifecycle.E
       <rect x="20" y="18" width="288" height="128" rx="6" fill="#f0fdf4" stroke="#166534" stroke-width="1.4"/>
       <rect x="32" y="28" width="128" height="16" rx="2" fill="#ffffff" stroke="#166534" stroke-width="0.8"/>
       <text x="96" y="39" fill="#166534" font-size="9" font-weight="600" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">VEIL RPC MODEL</text>
-      <text x="164" y="68" fill="#0f172a" font-size="14" font-weight="600" font-family="Helvetica Neue, Segoe UI, Arial, sans-serif" text-anchor="middle">Specs.SecondarySpecs.Models.Lifecycle</text>
+      <text x="164" y="68" fill="#0f172a" font-size="14" font-weight="600" font-family="Helvetica Neue, Segoe UI, Arial, sans-serif" text-anchor="middle">SPEC.LeanPiSpec.Definitions.Models.Lifecycle</text>
       <text x="164" y="92" fill="#166534" font-size="10.8" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">42 actions around lifecycleStep</text>
       <text x="164" y="112" fill="#334155" font-size="10.5" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">10,461,506 safety states (6 flags)</text>
       <text x="164" y="130" fill="#334155" font-size="10.5" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">60,318 &amp; 87,993 product states (L9)</text>
@@ -816,7 +816,7 @@ From any state with `s.owed = 0` on any event sequence without {name Lifecycle.E
 ```
 
 :::notes
-Minute 3. `src/lean/Proofs/Code/LifecycleTheorems.lean` proves unbounded-trace theorems on `lifecycleStep .real`: single-flight admission (`L1`), prompt and compaction exclusion (`L2`), abort stopping runs (`L3`, `L4`), queue conservation up to handoff (`L5`), start and settlement alternation (`L7`, shown above), and release of held bash records for writing before settlement, except after a failed append (`L8`). Applying `real_settled_once` to RPC assumes `Std.Mutex` exclusion, `started` and `agent_settled` emitted inside `Queues.applyWith`, ordered stdout, and no `.abandon` write failure. Around that kernel, `src/lean/Specs/SecondarySpecs/Models/Lifecycle.lean` models the RPC reader, worker, compaction, bash counter, `lifecycle` mutex, and three lock-free flags across 42 actions. `#model_check interpreted` explores `10,461,506` states (63-bit fingerprint collision bound below `6.0 * 10^-6`, `D13`), and `#temporal_check` checks `settles` (`L9`) on `60,318` and `87,993` product states under `D14` fairness. Races `R1`, `R2`, and `R4` were confirmed and fixed (`7,354`, `42`, and `50` states), `R5` and `R6` were refuted, `R7` and `R8` were found by Veil and fixed, and `L6` and `R3` (`steeringAcrossRuns`) stay failing for Pi 1.5.2 parity.
+Minute 3. `SRC/LEAN/PROOF/LeanPiProofs/Code/LifecycleTheorems.lean` proves unbounded-trace theorems on `lifecycleStep .real`: single-flight admission (`L1`), prompt and compaction exclusion (`L2`), abort stopping runs (`L3`, `L4`), queue conservation up to handoff (`L5`), start and settlement alternation (`L7`, shown above), and release of held bash records for writing before settlement, except after a failed append (`L8`). Applying `real_settled_once` to RPC assumes `Std.Mutex` exclusion, `started` and `agent_settled` emitted inside `Queues.applyWith`, ordered stdout, and no `.abandon` write failure. Around that kernel, `SRC/LEAN/SPEC/LeanPiSpec/Definitions/Models/Lifecycle.lean` models the RPC reader, worker, compaction, bash counter, `lifecycle` mutex, and three lock-free flags across 42 actions. `#model_check interpreted` explores `10,461,506` states (63-bit fingerprint collision bound below `6.0 * 10^-6`, `D13`), and `#temporal_check` checks `settles` (`L9`) on `60,318` and `87,993` product states under `D14` fairness. Races `R1`, `R2`, and `R4` were confirmed and fixed (`7,354`, `42`, and `50` states), `R5` and `R6` were refuted, `R7` and `R8` were found by Veil and fixed, and `L6` and `R3` (`steeringAcrossRuns`) stay failing for Pi 1.5.2 parity.
 :::
 
 # Shared locks hold under stall bounds and fail next to Pi's refresher
@@ -935,7 +935,7 @@ Minute 3. `src/lean/Proofs/Code/LifecycleTheorems.lean` proves unbounded-trace t
 ```
 
 :::notes
-Minute 4. Both programs guard `auth.json`, `settings.json`, and `trust.json` with `<file>.lock` directories (`src/lean/Code/LeanPi/Lock.lean`). One pure kernel, `lockStep .real`, drives both `Settings.withConfigLock` (`10 s` stale, ten attempts, no renew) and `Auth.withLock` (`30 s` stale, `2 s` renew during HTTP polls and before `rename`). Row `K8` proves six gate theorems over every run of `lockStep .real` (`src/lean/Proofs/Code/LockTheorems.lean`). For `settings.json` and `trust.json`, finite runs (`ConfigLock`, `K2`, `K4`, `K5`, `K7`) pass at zero stall (`122` states) and through `10` ticks (`7,287` states; `28,047` at ten attempts in `ConfigLockTen`, `D41`), and TLC agrees across all 31 runs (`tla/ConfigLock.tla`, `D40`). Row `K9` (`ConfigLockAll` and `ConfigLockKernel`) proves those properties for any finite number of writers and any attempt limit under `MaxPause + MaxGap <= 10` (per hold and per stat window, `D30`), while absent `settings.json` still fails at zero stall (`K3`, `K6`, `D23`). For `auth.json`, `K1` finite runs pass without Pi's refresher through `8` ticks (`5,487,352` states), and `K10` (`AuthLockAll` and `AuthLockRefines`) proves safety for any finite number of processes without Pi's refresher under `MaxPause + MaxGap <= 8` (`D38`). Next to Pi's refresher (`K1` Run 3 and `K11`, `D39`), Pi's unchecked release removes LeanPi's lock after a starting Pi steals Pi's refresher lock at `11 s`; with three refreshers and a starting Pi (`K11`), LeanPi's ownership and freshness both fail at zero stall, while `fresh_of_conditions_production` states the three conditions under which freshness holds.
+Minute 4. Both programs guard `auth.json`, `settings.json`, and `trust.json` with `<file>.lock` directories (`SRC/LEAN/CODE/LeanPi/Lock.lean`). One pure kernel, `lockStep .real`, drives both `Settings.withConfigLock` (`10 s` stale, ten attempts, no renew) and `Auth.withLock` (`30 s` stale, `2 s` renew during HTTP polls and before `rename`). Row `K8` proves six gate theorems over every run of `lockStep .real` (`SRC/LEAN/PROOF/LeanPiProofs/Code/LockTheorems.lean`). For `settings.json` and `trust.json`, finite runs (`ConfigLock`, `K2`, `K4`, `K5`, `K7`) pass at zero stall (`122` states) and through `10` ticks (`7,287` states; `28,047` at ten attempts in `ConfigLockTen`, `D41`), and TLC agrees across all 31 runs (`tla/ConfigLock.tla`, `D40`). Row `K9` (`ConfigLockAll` and `ConfigLockKernel`) proves those properties for any finite number of writers and any attempt limit under `MaxPause + MaxGap <= 10` (per hold and per stat window, `D30`), while absent `settings.json` still fails at zero stall (`K3`, `K6`, `D23`). For `auth.json`, `K1` finite runs pass without Pi's refresher through `8` ticks (`5,487,352` states), and `K10` (`AuthLockAll` and `AuthLockRefines`) proves safety for any finite number of processes without Pi's refresher under `MaxPause + MaxGap <= 8` (`D38`). Next to Pi's refresher (`K1` Run 3 and `K11`, `D39`), Pi's unchecked release removes LeanPi's lock after a starting Pi steals Pi's refresher lock at `11 s`; with three refreshers and a starting Pi (`K11`), LeanPi's ownership and freshness both fail at zero stall, while `fresh_of_conditions_production` states the three conditions under which freshness holds.
 :::
 
 # Coverage map and four commands to check every proof and model
@@ -1025,7 +1025,7 @@ Minute 4. Both programs guard `auth.json`, `settings.json`, and `trust.json` wit
       <line x1="856" y1="391" x2="884" y2="391" stroke="#075985" stroke-width="1.2" marker-end="url(#s5-arrow)"/>
 
       <rect x="44" y="356" width="252" height="70" rx="6" fill="#ffffff" stroke="#075985" stroke-width="1.1"/>
-      <text x="170" y="378" fill="#075985" font-size="11.5" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">lake build LeanPi</text>
+      <text x="170" y="378" fill="#075985" font-size="11.5" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">lake build LeanPiVerification</text>
       <text x="170" y="396" fill="#334155" font-size="10.2" font-family="Helvetica Neue, Segoe UI, Arial, sans-serif" text-anchor="middle">Audit.run + Verified.lean</text>
       <text x="170" y="414" fill="#475569" font-size="9.8" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">23 s clean</text>
 
@@ -1035,7 +1035,7 @@ Minute 4. Both programs guard `auth.json`, `settings.json`, and `trust.json` wit
       <text x="450" y="414" fill="#475569" font-size="9.8" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">3 s (after LeanPi)</text>
 
       <rect x="604" y="356" width="252" height="70" rx="6" fill="#ffffff" stroke="#166534" stroke-width="1.1"/>
-      <text x="730" y="378" fill="#166534" font-size="11.5" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">lake build LeanPiSpec</text>
+      <text x="730" y="378" fill="#166534" font-size="11.5" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">lake build LeanPiSpec LeanPiProofs</text>
       <text x="730" y="396" fill="#334155" font-size="10.2" font-family="Helvetica Neue, Segoe UI, Arial, sans-serif" text-anchor="middle">Lifecycle, ConfigLock*, AuthLock*</text>
       <text x="730" y="414" fill="#475569" font-size="9.8" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">923 s clean (AuthLockAll 886 s)</text>
 
