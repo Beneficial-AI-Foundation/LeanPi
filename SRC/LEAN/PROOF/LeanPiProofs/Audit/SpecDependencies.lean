@@ -55,7 +55,7 @@ run_cmd do
     | _ => throwError "invalid spec evidence row: {row}"
   let specByEvidence := entries.foldl (fun (map : NameMap Name) (spec, evidence, _) =>
     map.insert evidence spec) {}
-  let isPrimary (name : Name) := (moduleName env name).startsWith "Specs.SpecsForHumans."
+  let isPrimary (name : Name) := (moduleName env name).startsWith "SPEC.LeanPiSpec.SPECS_FOR_HUMANS."
   let primary := entries.filter (fun entry => isPrimary entry.1)
   let mut output := ["# Specification dependencies", "",
     "Each row links a specification to its existing theorem or model predicate. The dependencies",
