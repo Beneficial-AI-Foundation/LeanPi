@@ -55,7 +55,7 @@ jobs:
           path: |
             SRC/LEAN/.lake/build
             docs/.lake/build
-          key: ${{ runner.os }}-docs-build-${{ hashFiles('SRC/LEAN/lean-toolchain', 'docs/lean-toolchain', 'SRC/LEAN/lake-manifest.json', 'docs/lake-manifest.json') }}-${{ hashFiles('SRC/LEAN/**/*.lean', 'SRC/LEAN/testdata/**', 'SRC/LEAN/c/**', 'docs/**/*.lean', 'docs/lakefile.toml') }}
+          key: ${{ runner.os }}-docs-build-${{ hashFiles('SRC/LEAN/lean-toolchain', 'docs/lean-toolchain', 'SRC/LEAN/lake-manifest.json', 'docs/lake-manifest.json') }}-${{ hashFiles('SRC/LEAN/lakefile.lean', 'SRC/LEAN/CODE/**/*.lean', 'SRC/LEAN/SPEC/**/*.lean', 'SRC/LEAN/PROOF/**/*.lean', 'SRC/LEAN/Tests/**/*.lean', 'SRC/LEAN/testdata/**', 'SRC/LEAN/c/**', 'docs/LeanPiDocs/**/*.lean', 'docs/*.lean', 'docs/lakefile.toml') }}
 
       - name: Pin source links to checked-out commit
         shell: bash
