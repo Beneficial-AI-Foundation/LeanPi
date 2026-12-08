@@ -25,7 +25,7 @@ private def turnLoopDiagramSvg : String := r##"
 
     <!-- Entry modes -->
     <rect x="20" y="56" width="150" height="92" rx="8" fill="#f8fafc" stroke="#64748b" stroke-width="1.6" stroke-dasharray="4 3"/>
-    <text x="95" y="79" text-anchor="middle" font-size="13" font-weight="700" fill="#0f172a">SRC/LEAN/CODE/LeanPi/Main.lean</text>
+    <text x="95" y="79" text-anchor="middle" font-size="13" font-weight="700" fill="#0f172a"><title>SRC/LEAN/CODE/LeanPi/Main.lean</title>LeanPi CLI</text>
     <text x="95" y="99" text-anchor="middle" font-size="11" fill="#475569">interactive (TUI)</text>
     <text x="95" y="115" text-anchor="middle" font-size="11" fill="#475569">text / -p, json, rpc</text>
     <text x="95" y="131" text-anchor="middle" font-size="11" fill="#475569">login, packages</text>
@@ -357,7 +357,7 @@ private def lockProofArchDiagramSvg : String := r##"
 
     <!-- Pure Kernel (left) -->
     <rect x="20" y="102" width="214" height="152" rx="10" fill="#fef3c7" stroke="#b45309" stroke-width="2"/>
-    <text x="127" y="130" text-anchor="middle" font-size="13.5" font-weight="700" fill="#78350f">SRC/LEAN/CODE/LeanPi/Lock.lean</text>
+    <text x="127" y="130" text-anchor="middle" font-size="13.5" font-weight="700" fill="#78350f"><title>SRC/LEAN/CODE/LeanPi/Lock.lean</title>Lock.lean</text>
     <text x="127" y="152" text-anchor="middle" font-size="11.5" fill="#92400e">lockStep .real</text>
     <text x="127" y="176" text-anchor="middle" font-size="10.5" fill="#475569">LockConfig.config (10s, 10x)</text>
     <text x="127" y="194" text-anchor="middle" font-size="10.5" fill="#475569">LockConfig.auth (30s, 2s)</text>
@@ -376,11 +376,11 @@ private def lockProofArchDiagramSvg : String := r##"
     <text x="408" y="156" text-anchor="middle" font-size="12.5" font-weight="700" fill="#4c1d95">LockTheorems (K8)</text>
     <text x="408" y="176" text-anchor="middle" font-size="10.5" fill="#5b21b6">lockStep matches stepView (D33)</text>
     <text x="408" y="194" text-anchor="middle" font-size="10.5" fill="#334155">6 gate theorems over every Lock.Run</text>
-    <text x="408" y="210" text-anchor="middle" font-size="10" fill="#475569">Axioms pinned in SRC/LEAN/PROOF/LeanPiProofs/Code/Verified.lean</text>
+    <text x="408" y="210" text-anchor="middle" font-size="10" fill="#475569"><title>Axioms pinned in SRC/LEAN/PROOF/LeanPiProofs/Code/Verified.lean</title>Axioms pinned in Verified.lean</text>
 
     <!-- Middle bottom: LockModel wrappers -->
     <rect x="284" y="246" width="248" height="92" rx="10" fill="#e0e7ff" stroke="#4338ca" stroke-width="1.8"/>
-    <text x="408" y="270" text-anchor="middle" font-size="12.5" font-weight="700" fill="#312e81">SRC/LEAN/SPEC/LeanPiSpec/Definitions/Models/LockModel.lean</text>
+    <text x="408" y="270" text-anchor="middle" font-size="12.5" font-weight="700" fill="#312e81"><title>SRC/LEAN/SPEC/LeanPiSpec/Definitions/Models/LockModel.lean</title>LockModel.lean</text>
     <text x="408" y="290" text-anchor="middle" font-size="11" fill="#3730a3">configStep · authStep</text>
     <text x="408" y="308" text-anchor="middle" font-size="10" fill="#475569">Steps LeanPi in Veil &amp; kernel systems</text>
     <text x="408" y="324" text-anchor="middle" font-size="10" fill="#475569">Hand-modelled Pi 1.5.2 contenders</text>

@@ -706,7 +706,7 @@ Minute 1. LeanPi is an AI-built, work-in-progress Lean 4.35.0 port of the Pi 1.5
       <rect x="832" y="30" width="148" height="16" rx="2" fill="#ffffff" stroke="#166534" stroke-width="0.8"/>
       <text x="906" y="41" fill="#166534" font-size="9" font-weight="600" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">FINITE-CHECKED · RPC</text>
       <text x="990" y="70" fill="#0f172a" font-size="15" font-weight="600" font-family="Helvetica Neue, Segoe UI, Arial, sans-serif" text-anchor="middle">Veil RPC Lifecycle</text>
-      <text x="990" y="96" fill="#166534" font-size="11" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">SPEC.LeanPiSpec.Definitions.Models.Lifecycle (42 actions)</text>
+      <text x="990" y="96" fill="#166534" font-size="11" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle"><title>SPEC.LeanPiSpec.Definitions.Models.Lifecycle</title>Lifecycle.lean (42 actions)</text>
       <text x="990" y="118" fill="#166534" font-size="11" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">#model_check: 10,461,506 states</text>
       <text x="990" y="140" fill="#166534" font-size="11" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">#temporal_check: 60k &amp; 88k (L9)</text>
       <line x1="844" y1="158" x2="1136" y2="158" stroke="#bbf7d0" stroke-width="1"/>
@@ -779,7 +779,7 @@ From any state with `s.owed = 0` on any event sequence without {name Lifecycle.E
       <rect x="20" y="18" width="288" height="128" rx="6" fill="#f0fdf4" stroke="#166534" stroke-width="1.4"/>
       <rect x="32" y="28" width="128" height="16" rx="2" fill="#ffffff" stroke="#166534" stroke-width="0.8"/>
       <text x="96" y="39" fill="#166534" font-size="9" font-weight="600" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">VEIL RPC MODEL</text>
-      <text x="164" y="68" fill="#0f172a" font-size="14" font-weight="600" font-family="Helvetica Neue, Segoe UI, Arial, sans-serif" text-anchor="middle">SPEC.LeanPiSpec.Definitions.Models.Lifecycle</text>
+      <text x="164" y="68" fill="#0f172a" font-size="14" font-weight="600" font-family="Helvetica Neue, Segoe UI, Arial, sans-serif" text-anchor="middle"><title>SPEC.LeanPiSpec.Definitions.Models.Lifecycle</title>Lifecycle.lean</text>
       <text x="164" y="92" fill="#166534" font-size="10.8" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">42 actions around lifecycleStep</text>
       <text x="164" y="112" fill="#334155" font-size="10.5" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">10,461,506 safety states (6 flags)</text>
       <text x="164" y="130" fill="#334155" font-size="10.5" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">60,318 &amp; 87,993 product states (L9)</text>
@@ -1032,7 +1032,7 @@ Minute 4. Both programs guard `auth.json`, `settings.json`, and `trust.json` wit
       <rect x="324" y="356" width="252" height="70" rx="6" fill="#ffffff" stroke="#075985" stroke-width="1.1"/>
       <text x="450" y="378" fill="#075985" font-size="11.5" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">sh scripts/fv-check.sh</text>
       <text x="450" y="396" fill="#334155" font-size="10.2" font-family="Helvetica Neue, Segoe UI, Arial, sans-serif" text-anchor="middle">32 rows, 35 spans, 25 D-pins</text>
-      <text x="450" y="414" fill="#475569" font-size="9.8" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">3 s (after LeanPi)</text>
+      <text x="450" y="414" fill="#475569" font-size="9.8" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">3 s (after verification build)</text>
 
       <rect x="604" y="356" width="252" height="70" rx="6" fill="#ffffff" stroke="#166534" stroke-width="1.1"/>
       <text x="730" y="378" fill="#166534" font-size="11.5" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">lake build LeanPiSpec LeanPiProofs</text>
