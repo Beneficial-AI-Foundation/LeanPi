@@ -482,6 +482,10 @@ check_root_imports() {
   begin_check root-imports
   require_imports "$code_root" $code_modules
   require_imports "$audit_file" "$code_root" $code_proofs $runtime_specs
+  if [ ! -f "$code_src/App.lean" ] ||
+      [ "$(cat "$code_src/App.lean")" != 'import CODE.LeanPi.Main' ]; then
+    fail "$code_src/App.lean must contain only the import of CODE.LeanPi.Main"
+  fi
   end_check
 }
 
