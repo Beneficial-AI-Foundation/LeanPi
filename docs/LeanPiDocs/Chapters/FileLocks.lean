@@ -138,7 +138,7 @@ At `MaxPause := 0` in `SRC/LEAN/SPEC/LeanPiSpec/Definitions/Models/AuthLock.lean
 
 ## Stall thresholds for `auth.json`
 
-A separate slow module, {LeanPiDocs.sourceLink "SRC/LEAN/SPEC/LeanPiSpec/SECONDARY_SPECS/Slow/AuthLockThreshold.lean" (anchor := "#L664-L704")}[SRC/LEAN/SPEC/LeanPiSpec/SECONDARY_SPECS/Slow/AuthLockThreshold.lean], keeps a verbatim copy of the `AuthLock` model (checked at build time by `#guard`) and explores stall budgets with LeanPi, Pi's startup reader, and Pi's writer (one staller, no Pi refresher):
+A separate slow module, {LeanPiDocs.sourceLink "SRC/LEAN/SPEC/LeanPiSpec/SECONDARY_SPECS/Slow/AuthLockThreshold.lean" (anchor := "#L664-L704")}[AuthLockThreshold.lean], keeps a verbatim copy of the `AuthLock` model (checked at build time by `#guard`) and explores stall budgets with LeanPi, Pi's startup reader, and Pi's writer (one staller, no Pi refresher):
 
 - At `MaxPause := 8` whole ticks, every Pi and LeanPi invariant passes in 5,487,352 states.
 - At `MaxPause := 9`, a LeanPi lock invariant and a LeanPi data invariant fail while `lean_fresh_commit` still passes in 7,181,163 states.
