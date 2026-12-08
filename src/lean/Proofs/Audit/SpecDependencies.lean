@@ -1,9 +1,9 @@
 import Lean
 import Proofs.Claims.Primary
 import Proofs.Claims.Models
-import Specs.SpecsForHumans.BoundedPromptRuns
-import Specs.SpecsForHumans.BoundedSettingsLocks
-import Specs.SpecsForHumans.BoundedCredentialsLocks
+import Specs.SpecsForHumans.Stability.BoundedPromptRuns
+import Specs.SpecsForHumans.Correctness.BoundedSettingsLocks
+import Specs.SpecsForHumans.Correctness.BoundedCredentialsLocks
 
 open Lean
 

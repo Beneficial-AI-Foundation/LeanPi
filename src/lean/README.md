@@ -68,3 +68,8 @@ proofs.
 each primary statement or proof. `Proofs/Audit/SpecDependencies.lean` generates that table from
 the compiled references Lean records for each declaration and the evidence list in
 `Specs/claim-evidence.tsv`.
+
+Security covers tool permissions, project trust, and package source checks. Stability covers
+prompt admission, stopping, settlement, and queue accounting. Correctness covers conversation
+history, tool results, credentials, and file-lock outcomes under their stated assumptions.
+The catalog has no verified privacy specification.

@@ -1,5 +1,5 @@
-import Specs.SpecsForHumans.CredentialsLocks
-import Specs.SpecsForHumans.SettingsAndTrustLocks
+import Specs.SpecsForHumans.Correctness.CredentialsLocks
+import Specs.SpecsForHumans.Correctness.SettingsAndTrustLocks
 import Proofs.Models.AuthLockRefines
 import Proofs.Models.ConfigLockKernel
 
