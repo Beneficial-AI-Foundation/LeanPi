@@ -48,4 +48,12 @@ def Alternates : Bool → List Bool → Prop
 queued messages reports its settlement as aborted. -/
 def reportsQueued : Variant := { Variant.real with splitFail := false, failReportsQueued := true }
 
+def WorkerEntrySingleFlight : Prop :=
+  ∀ {α β : Type} (s : LifecycleState α β) (_h : s.running = true),
+    lifecycleStep .real s .runBegin = (s, .alreadyRunning)
+
+def PromptStartSingleFlight : Prop :=
+  ∀ {α β : Type} (s : LifecycleState α β) (_h : s.busy = true),
+    lifecycleStep .real s .start = (s, .rejectedBusy)
+
 end LeanPi.Lifecycle

@@ -3,40 +3,45 @@ import LeanPi.Session
 namespace Specs.SessionHistory
 
 /-- PRIMARY SPEC
-A session is well-formed when its entry IDs are nonempty and unique, every parent ID that is
-present names an earlier entry, and the ID index contains exactly the listed entries under their
-own IDs.
-Starting from a well-formed session, a successful insertion produces a well-formed session.
+Suppose the latest compaction summary on the active branch has an ID different from every
+earlier entry. A compaction summary condenses older conversation history. Suppose also that
+the first-kept ID it names matches an earlier entry on that branch. Visible history selects
+the compaction summary, then the eligible entries from the first match up to the summary,
+then every entry after it. System messages and older compaction summaries are ineligible
+before the summary. Visible history then drops an entry exactly when the last selected
+history edit targeting its ID omits the replacement or explicitly sets it to null to remove
+the entry.
 -/
-def sessionTreeAfterInsert : Prop :=
-  type_of% (@LeanPi.Session.insert_wellFormed)
+def sessionContextEdits : Prop :=
+  type_of% (@LeanPi.Session.visibleEntries_split)
 
 /-- PRIMARY SPEC
-LeanPi builds the active branch by walking parent links from the current leaf, taking at most
-one more step than the number of entries in the session. In a well-formed session, giving that
-walk extra steps returns the exact same entry list.
--/
-def sessionBranchBound : Prop :=
-  type_of% (@LeanPi.Session.activeEntries_fuel)
-
-/-- PRIMARY SPEC
-A compaction entry summarizes earlier history and names a first-kept anchor entry ID. Suppose
-the last compaction on an active branch has an ID distinct from every earlier entry, and no
-earlier entry has its anchor ID. Then history projection (before context edits) returns only
-that compaction entry followed by the entries after it.
+A compaction summary condenses older conversation history and names the ID of the first
+entry to keep. Suppose the latest compaction summary on the active branch has an ID
+different from every earlier entry. If no earlier entry on that branch has the named ID,
+history selection before edits returns only that compaction summary and the entries after
+it.
 -/
 def sessionCompactionWithoutAnchor : Prop :=
   type_of% (@LeanPi.Session.projectEntries_noAnchor)
 
 /-- PRIMARY SPEC
-Suppose the last compaction on an active branch has an ID distinct from every earlier entry,
-and its anchor ID matches an earlier entry on that branch. Then visible history selects, in
-order, the compaction entry, the eligible entries from the first matching anchor up to the
-compaction (neither system messages nor earlier compactions), and every entry after the
-compaction. Visible history then drops an entry exactly when the last selected context edit
-targeting its ID gives it a null replacement.
+A conversation session is valid when every entry has a unique, nonempty ID and every present
+parent ID points to an earlier entry. Its ID lookup table must also hold exactly the listed
+entries under their own IDs. If a session is already valid, adding an entry successfully
+produces another valid session.
 -/
-def sessionContextEdits : Prop :=
-  type_of% (@LeanPi.Session.visibleEntries_split)
+def sessionTreeAfterInsert : Prop :=
+  type_of% (@LeanPi.Session.insert_wellFormed)
+
+/-- PRIMARY SPEC
+LeanPi builds the active conversation branch by following parent links back from the current
+entry. That walk takes at most one more step than the number of entries in the session.
+Suppose every entry has a unique, nonempty ID, every present parent ID points to an earlier
+entry, and ID lookup matches the listed entries. Then giving that walk extra steps returns
+the exact same list of entries.
+-/
+def sessionBranchBound : Prop :=
+  type_of% (@LeanPi.Session.activeEntries_fuel)
 
 end Specs.SessionHistory
