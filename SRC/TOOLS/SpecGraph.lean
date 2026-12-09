@@ -33,24 +33,25 @@ private def proofTerm? (env : Environment) (name : Name) : Option Expr :=
   | some (.thmInfo info) => some info.value
   | _ => none
 
-/-- Recognize a theorem forwarded directly, including under binders, casts or a conjunction.
-Applications with computed arguments are proof dependencies. -/
-private partial def wrappedTheorems (term : Expr) (bound : Nat := 0) : List Name :=
+/-- Recognize forwarded theorems under binders and casts. The flag distinguishes a direct
+wrapper from a component of a conjunction. Computed arguments are proof dependencies. -/
+private partial def wrappedTheorems (term : Expr) (bound : Nat := 0) (direct := true) :
+    List (Name × Bool) :=
   match term.consumeMData with
-  | .lam _ _ body _ => wrappedTheorems body (bound + 1)
+  | .lam _ _ body _ => wrappedTheorems body (bound + 1) direct
   | term =>
     let args := term.getAppArgs
     if term.isAppOfArity ``And.intro 4 then
-      wrappedTheorems args[2]! bound ++ wrappedTheorems args[3]! bound
+      wrappedTheorems args[2]! bound false ++ wrappedTheorems args[3]! bound false
     else if term.isAppOfArity ``id 2 then
-      wrappedTheorems args[1]! bound
+      wrappedTheorems args[1]! bound direct
     else if term.isAppOfArity ``Eq.mp 4 || term.isAppOfArity ``Eq.mpr 4 then
-      wrappedTheorems args[3]! bound
+      wrappedTheorems args[3]! bound direct
     else
       match term.getAppFn.consumeMData with
       | .const name _ =>
         let forwarded := (List.range bound).reverse.map Expr.bvar
-        if args.toList.map Expr.consumeMData == forwarded then [name] else []
+        if args.toList.map Expr.consumeMData == forwarded then [(name, direct)] else []
       | _ => []
 
 private def sortedNames (names : Array Name) : Array Name :=
@@ -112,19 +113,28 @@ def main : IO UInt32 := do
   for (spec, proof) in proofs do
     owners := owners.insert proof spec
     proofNames := proofNames.insert proof
-  let mut wraps : Std.HashMap Name (Array Name) := {}
+  let mut candidates : Array (Name × Name × Bool) := #[]
   for spec in specs do
     let some proof := proofs[spec]? |
       problems := problems.push s!"{spec} has no proof theorem"
       continue
-    let wrapped := ((proofTerm? env proof).map (wrappedTheorems ·)).getD [] |>.filter fun name =>
-      !proofNames.contains name && projectDeclaration env name && (proofTerm? env name).isSome
-    for name in wrapped do
+    for (name, direct) in ((proofTerm? env proof).map (wrappedTheorems ·)).getD [] do
+      if !proofNames.contains name && projectDeclaration env name && (proofTerm? env name).isSome then
+        candidates := candidates.push (spec, name, direct)
+
+  let mut wraps : Std.HashMap Name (Array Name) := {}
+  let mut directProofs : Std.HashSet Name := {}
+  -- Theorems owned by direct wrappers are dependencies of conjunctions that use them.
+  for direct in [true, false] do
+    for (spec, name, isDirect) in candidates do
+      if direct != isDirect || (!direct && directProofs.contains name) then continue
       if let some owner := owners[name]? then
         if owner != spec then
           problems := problems.push s!"{name} is the proof of both {owner} and {spec}"
+        continue
       owners := owners.insert name spec
-    wraps := wraps.insert spec (sortedNames wrapped.eraseDups.toArray)
+      wraps := wraps.insert spec ((wraps.getD spec #[]).push name)
+      if direct then directProofs := directProofs.insert name
 
   let mut uses : Std.HashMap Name (Array Name) := {}
   for spec in specs do
@@ -157,7 +167,7 @@ def main : IO UInt32 := do
     let classification := if isPrimary then "PRIMARY" else "SECONDARY"
     let outgoing := uses.getD spec #[]
     let incoming := usedBy spec
-    let wrapped := wraps.getD spec #[]
+    let wrapped := sortedNames (wraps.getD spec #[])
     let entry := Json.mkObj [
       ("class", toJson classification), ("promoted", toJson (isPrimary && hasUsers)),
       ("module", toJson mod.toString),

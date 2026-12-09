@@ -16,7 +16,7 @@ prompt-task failure separately.
 
 | Checked workload | Bound | Result |
 | --- | --- | --- |
-| [Aborts and retries](../../Definitions/Models/Lifecycle.lean#L1087-L1095) | Two prompts, one queued message, abort, failures, and one retry per started prompt. | No violation over 60,318 product states. |
+| [Aborts and retries](../../Definitions/Models/Lifecycle.lean#L1087-L1095) | At most two prompts, one queued message, one abort command and one retry cancellation. Prompt tasks can fail. Each started prompt gets at most one retry. | No violation over 60,318 product states. |
 | [Tools and manual summary](../../Definitions/Models/Lifecycle.lean#L1099-L1107) | One prompt, one queued message, one tool-call turn, one shell command, one queue clear, and one manual summary. | No violation over 87,993 product states. |
 
 The [empty-continuation mutation](../../Definitions/Models/Lifecycle.lean#L1109-L1120)

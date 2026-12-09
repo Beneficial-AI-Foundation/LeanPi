@@ -18,7 +18,10 @@ TOPICS = (
     'SessionHistory', 'ToolHistory',
 )
 MARKER = re.compile(r'/-- PRIMARY SPEC[ \t]*$', flags=re.MULTILINE)
-ENTRY = re.compile(r'/-- PRIMARY SPEC[ \t]*\n(.*?)\s*-/\s*def\s+(\w+)\s*:\s*Prop\s*:=', re.DOTALL)
+ENTRY = re.compile(
+    r'/-- PRIMARY SPEC[ \t]*\n(.*?)\s*-/\s*def\s+(\w+(?:\.\w+)*)\s*:\s*Prop\s*:=',
+    re.DOTALL,
+)
 NAMESPACE = re.compile(r'^namespace (Specs(?:\.\w+)*)$', flags=re.MULTILINE)
 WORDS = re.compile(r'[A-Z]+(?=[A-Z][a-z]|\d|$)|[A-Z]?[a-z]+|\d+')
 
@@ -43,12 +46,17 @@ def rows(graph):
             source = path.read_text(encoding='utf-8')
             namespaces = NAMESPACE.findall(source)
             entries = ENTRY.findall(source)
-            if len(namespaces) != 1 or not entries or len(entries) != len(MARKER.findall(source)):
+            if not entries or len(entries) != len(MARKER.findall(source)):
                 raise ValueError(f'Cannot extract the primary specifications in {path}')
             module = '.'.join(path.relative_to(SPEC.parent).with_suffix('').parts)
             yield '', topic_title(path.stem), '', ''
-            for docstring, basename in entries:
-                name = f'{namespaces[0]}.{basename}'.removeprefix('Specs.')
+            for docstring, declaration in entries:
+                if declaration.startswith('_root_.Specs.'):
+                    name = declaration.removeprefix('_root_.Specs.')
+                elif len(namespaces) == 1:
+                    name = f'{namespaces[0]}.{declaration}'.removeprefix('Specs.')
+                else:
+                    raise ValueError(f'Cannot resolve {declaration} in {path}')
                 if name in seen:
                     raise ValueError(f'Duplicate primary specification: {name}')
                 if name not in expected or graph[name]['module'] != module or not graph[name]['proof']:

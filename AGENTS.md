@@ -15,17 +15,18 @@
   `SPEC/LeanPiSpec/SECONDARY_SPECS/`, and shared definitions in
   `SPEC/LeanPiSpec/Definitions/`. A root of the proof graph is primary. A used
   spec can be primary when its category README explains the promotion. Keep
-  primary specs in `SPEC/LeanPiSpec/SPECS_FOR_HUMANS/` under Security, Privacy,
-  Stability or Correctness.
+  primary specs in `SPEC/LeanPiSpec/SPECS_FOR_HUMANS/`. List the categories in
+  the order Security, Privacy, Stability, Correctness.
 - Give each category a README with its guarantees, open obligations and assumptions.
   Keep finite model checks and test-only claims in those notes, with their bounds.
 - When a spec or proof changes, build `LeanPiSpec` and regenerate
   the graph with `lake env lean --run ../TOOLS/SpecGraph.lean` from `SRC/LEAN`.
   Regenerate the root CSV with `python3 SRC/TOOLS/export-specs.py` from the checkout
-  root. Each primary row uses the first docstring paragraph and the full proof name.
+  root. Use columns `Folder`, `Topic`, `Specification description`, and `Lean name`
+  in that order. Each primary row uses the first docstring paragraph and the full proof name.
 - Preserve the theorem statements, proof and model checks, and source bindings in
-  `FV-LEDGER.md`. Use `scripts/fv-check.sh` for the FV audit. Catalog proofs may
-  use only Lean's standard axioms `propext`, `Classical.choice` and `Quot.sound`.
-  Keep solver proof reconstruction enabled.
+  `FV-LEDGER.md`. Use `scripts/fv-check.sh` for the FV audit. Keep proofs free of
+  `sorry` and `admit`. Use only Lean's standard axioms `propext`, `Classical.choice`
+  and `Quot.sound`. Keep solver proof reconstruction enabled.
 - Release recipes must build offline using pinned inputs. Record source revisions
   and native build inputs with the release recipe when it is added.
