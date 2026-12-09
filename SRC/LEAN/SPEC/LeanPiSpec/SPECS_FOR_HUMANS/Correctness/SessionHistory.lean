@@ -2,6 +2,8 @@ import CODE.LeanPi.Session
 
 namespace Specs.SessionHistory
 
+/-! Which session records are selected when LeanPi reads a conversation. -/
+
 /-- PRIMARY SPEC
 Suppose the latest compaction summary on the active branch has an ID different from every
 earlier entry. A compaction summary condenses older conversation history. Suppose also that

@@ -4,6 +4,8 @@ namespace Specs.ToolHistory
 
 open LeanPi LeanPi.Transcript
 
+/-! Matching tool results to calls in the conversation. -/
+
 /-- PRIMARY SPEC
 Suppose each assistant message uses distinct IDs for its tool calls, except for messages
 marked as errored, aborted, or deferred. After repair, every tool result answers an open

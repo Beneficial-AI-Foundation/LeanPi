@@ -4,6 +4,8 @@ namespace Specs.CredentialsLocks
 
 open LeanPi.Lock AuthLockKernel
 
+/-! Ownership and freshness during credential updates in the model. -/
+
 /-- PRIMARY SPEC
 In this hand-written model, any finite, nonempty group of LeanPi refreshers, Pi startup
 readers, and Pi writers can repeat operations. LeanPi uses its real credentials lock

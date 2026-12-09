@@ -1,9 +1,9 @@
 import Lean
 import PROOF.LeanPiProofs.Claims.Primary
 import PROOF.LeanPiProofs.Claims.Models
-import SPEC.LeanPiSpec.SPECS_FOR_HUMANS.Stability.BoundedPromptRuns
-import SPEC.LeanPiSpec.SPECS_FOR_HUMANS.Correctness.BoundedSettingsLocks
-import SPEC.LeanPiSpec.SPECS_FOR_HUMANS.Correctness.BoundedCredentialsLocks
+import SPEC.LeanPiSpec.Definitions.CheckedModels.BoundedPromptRuns
+import SPEC.LeanPiSpec.Definitions.CheckedModels.BoundedSettingsLocks
+import SPEC.LeanPiSpec.Definitions.CheckedModels.BoundedCredentialsLocks
 
 open Lean
 
@@ -42,22 +42,54 @@ private def formatNames (names : List Name) : String :=
   if names.isEmpty then "None" else
     String.intercalate ", " ((names.map Name.toString).mergeSort.map fun name => s!"`{name}`")
 
-/-! Run from the repository root with `(cd SRC/LEAN && lake run spec-dependencies)`.
-The graph uses constants in the compiled statements and in the evidence types and proofs.
+private def specKey (name : Name) : String :=
+  (name.replacePrefix `Specs .anonymous).toString
+
+private def graphUses (graph : Json) (source target : Name) : Except String Bool := do
+  let mut seen : Std.HashSet String := {}
+  let mut pending := [specKey source]
+  while let name :: rest := pending do
+    pending := rest
+    if name == specKey target then return true
+    if seen.contains name then continue
+    seen := seen.insert name
+    let node ← graph.getObjVal? name
+    let dependencies ← node.getObjValAs? (List String) "uses"
+    pending := dependencies ++ pending
+  return false
+
+/-! Run `lake run spec-dependencies` from `SRC/LEAN` after regenerating the proof graph.
+The evidence table uses the graph's classification. It also reads constants from compiled
+statements and from the evidence types and proofs.
 The optional third column of `claim-evidence.tsv` links model predicates to specific check runs. -/
 run_cmd do
   let env ← getEnv
   let rows ← IO.FS.readFile "SRC/LEAN/SPEC/LeanPiSpec/claim-evidence.tsv"
-  let entries ← rows.splitOn "\n" |>.filter (!·.isEmpty) |>.mapM fun row =>
+  let graph ← ofExcept (Json.parse (← IO.FS.readFile "SRC/LEAN/SPEC/dependencies.json"))
+  let graphEntry (name : Name) := graph.getObjVal? (specKey name)
+  let isPrimary (name : Name) := (moduleName env name).startsWith "SPEC.LeanPiSpec.SPECS_FOR_HUMANS."
+  let rawEntries ← rows.splitOn "\n" |>.filter (!·.isEmpty) |>.mapM fun row =>
     match row.splitOn "\t" with
     | [spec, evidence] => pure (spec.toName, evidence.toName, "")
     | [spec, evidence, checks] => pure (spec.toName, evidence.toName, checks)
     | _ => throwError "invalid spec evidence row: {row}"
-  let specByEvidence := entries.foldl (fun (map : NameMap Name) (spec, evidence, _) =>
+  let entries ← rawEntries.mapM fun (spec, evidence, checks) => do
+    let role ← if checks.isEmpty then do
+      let node ← ofExcept (graphEntry spec)
+      let classification ← ofExcept (node.getObjValAs? String "class")
+      let promoted ← ofExcept (node.getObjValAs? Bool "promoted")
+      let mod ← ofExcept (node.getObjValAs? String "module")
+      let expected := if isPrimary spec then "PRIMARY" else "SECONDARY"
+      unless classification == expected && mod == moduleName env spec do
+        throwError "regenerate the proof graph for {spec}"
+      pure <| if classification == "SECONDARY" then "Secondary"
+        else if promoted then "Primary (promoted)" else "Primary"
+    else pure "Checked model"
+    return (spec, evidence, checks, role)
+  let specByEvidence := entries.foldl (fun (map : NameMap Name) (spec, evidence, _, _) =>
     map.insert evidence spec) {}
-  let isPrimary (name : Name) := (moduleName env name).startsWith "SPEC.LeanPiSpec.SPECS_FOR_HUMANS."
   let primary := entries.filter (fun entry => isPrimary entry.1)
-  let mut output := ["# Specification dependencies", "",
+  let mut output := ["# Specification evidence", "",
     "Each row links a specification to its existing theorem or model predicate. The dependencies",
     "include secondary definitions used directly by the claim or its evidence. They also include",
     "secondary predicates and theorems used by proof helpers, and predicates kept beside the code.",
@@ -65,14 +97,18 @@ run_cmd do
     "When the proof uses another listed theorem, the row names that theorem’s specification.",
     "The model modules keep the state definitions, assumptions, and concrete check runs together.", "",
     "| Role | Specification | Evidence | Dependencies |", "| --- | --- | --- | --- |"]
-  for (spec, evidence, checks) in primary ++ entries.filter (fun entry => !isPrimary entry.1) do
+  for (spec, evidence, checks, role) in primary ++ entries.filter (fun entry => !isPrimary entry.1) do
     let some specInfo := env.find? spec | throwError "missing specification: {spec}"
     let some evidenceInfo := env.find? evidence | throwError "missing evidence: {evidence}"
     let direct := references specInfo ++ references evidenceInfo
     let used := throughProofs env direct
-    for (other, otherEvidence, _) in primary do
+    for (other, otherEvidence, _, otherRole) in primary do
       if spec != other && (used.contains other || used.contains otherEvidence) then
-        throwError "specification {spec} uses primary specification {other}"
+        let allowed ← if otherRole == "Primary (promoted)" && (graphEntry spec).isOk then
+          ofExcept (graphUses graph spec other)
+        else pure false
+        unless allowed do
+          throwError "specification {spec} uses primary specification {other}"
     let dependencies := used.toList.filter fun name =>
       let owner := moduleName env name
       let secondary := (owner.startsWith "SPEC.LeanPiSpec.SECONDARY_SPECS." ||
@@ -82,6 +118,5 @@ run_cmd do
         (secondary || (owner.startsWith "CODE.LeanPi." && isPredicate env name) || specByEvidence.contains name)
     let specifications := dependencies.map fun name => (specByEvidence.find? name).getD name
     let evidenceText := if checks.isEmpty then s!"`{evidence}`" else s!"`{evidence}` ({checks})"
-    let role := if isPrimary spec then "Primary" else "Secondary"
     output := output ++ [s!"| {role} | `{spec}` | {evidenceText} | {formatNames specifications.eraseDups} |"]
-  IO.FS.writeFile "SRC/LEAN/SPEC/LeanPiSpec/DEPENDENCIES.md" (String.intercalate "\n" output ++ "\n")
+  IO.FS.writeFile "SRC/LEAN/SPEC/LeanPiSpec/EVIDENCE.md" (String.intercalate "\n" output ++ "\n")

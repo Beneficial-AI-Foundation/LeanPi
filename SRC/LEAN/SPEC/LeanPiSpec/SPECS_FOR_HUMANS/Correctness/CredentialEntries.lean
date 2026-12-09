@@ -2,6 +2,8 @@ import CODE.LeanPi.Auth
 
 namespace Specs.CredentialEntries
 
+/-! Preserving other provider entries during a checked credential update. -/
+
 /-- PRIMARY SPEC
 Take two parsed lists of credential entries, where each entry holds a decoded provider name,
 its raw key text, and its raw value text. Suppose every name in either list, except the

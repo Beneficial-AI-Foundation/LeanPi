@@ -4,6 +4,8 @@ namespace Specs.LockClient
 
 open LeanPi LeanPi.Lock
 
+/-! The conditions the production lock client checks before acting. -/
+
 /-- PRIMARY SPEC
 LeanPi's lock controller acts only on reports from its caller and never touches files or the
 clock directly. Take any run of LeanPi's real lock controller from startup, under any lock

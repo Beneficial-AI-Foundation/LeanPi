@@ -37,7 +37,8 @@ lean_lib LeanPiVerification where
 lean_lib LeanPiSpecifications where
   roots := #[`SPEC.LeanPiSpec]
   globs := #[.one `SPEC.LeanPiSpec, .submodules `SPEC.LeanPiSpec.Definitions.Models,
-    .one `SPEC.LeanPiSpec.SECONDARY_SPECS.Session,
+    .submodules `SPEC.LeanPiSpec.Definitions.CheckedModels,
+    .one `SPEC.LeanPiSpec.SECONDARY_SPECS.Session, .one `SPEC.LeanPiSpec.SECONDARY_SPECS.PromptAdmission,
     .submodules `SPEC.LeanPiSpec.SPECS_FOR_HUMANS]
 
 /-- The proof root, including the model refinement and claim proofs. -/

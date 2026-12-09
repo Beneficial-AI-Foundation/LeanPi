@@ -36,5 +36,5 @@ Specs.BoundedSettingsLocks.boundedSettingsWithTenAttempts	ConfigLockTen.data_kep
 Specs.BoundedCredentialsLocks.boundedCredentialFreshness	AuthLock.lean_fresh_commit	[writer](Definitions/Models/AuthLock.lean#L790-L795), [refresher](Definitions/Models/AuthLock.lean#L816-L821), [nine-tick check](SECONDARY_SPECS/Slow/AuthLockThreshold.lean#L689-L695), [model copy guard](SECONDARY_SPECS/Slow/AuthLockThreshold.lean#L711-L714), [nine-tick counterexamples](Definitions/Models/AuthLock.lean#L98-L102), [ten-tick freshness failure](SECONDARY_SPECS/Slow/AuthLockThreshold.lean#L697-L703)
 Specs.BoundedCredentialsLocks.boundedCredentialSiblingPreservation	AuthLock.lean_sibling	[zero-stall check](Definitions/Models/AuthLock.lean#L790-L795), [eight-tick check](SECONDARY_SPECS/Slow/AuthLockThreshold.lean#L664-L671), [model copy guard](SECONDARY_SPECS/Slow/AuthLockThreshold.lean#L711-L714), [nine-tick data failure](SECONDARY_SPECS/Slow/AuthLockThreshold.lean#L681-L687), [overwrite counterexample](Definitions/Models/AuthLock.lean#L98-L102)
 Specs.PromptRuns.oneRunAtATime	SpecProofs.oneRunAtATime
-LeanPi.Lifecycle.WorkerEntrySingleFlight	LeanPi.Lifecycle.real_runBegin_single
-LeanPi.Lifecycle.PromptStartSingleFlight	LeanPi.Lifecycle.real_start_single
+Specs.Secondary.PromptAdmission.workerEntrySingleFlight	LeanPi.Lifecycle.real_runBegin_single
+Specs.Secondary.PromptAdmission.promptStartSingleFlight	LeanPi.Lifecycle.real_start_single

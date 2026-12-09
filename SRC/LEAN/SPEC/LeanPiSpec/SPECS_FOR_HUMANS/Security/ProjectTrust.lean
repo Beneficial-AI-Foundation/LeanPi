@@ -4,6 +4,8 @@ namespace Specs.ProjectTrust
 
 universe u
 
+/-! Which project inputs can affect resolved settings and resource roots. -/
+
 /-- PRIMARY SPEC
 When the project trust flag is false, the helper that selects project inputs succeeds and
 returns neither a project folder nor project settings. It still succeeds with no project

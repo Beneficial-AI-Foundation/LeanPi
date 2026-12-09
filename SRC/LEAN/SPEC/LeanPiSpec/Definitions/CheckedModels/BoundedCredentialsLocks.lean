@@ -2,7 +2,7 @@ import SPEC.LeanPiSpec.Definitions.Models.AuthLock
 
 namespace Specs.BoundedCredentialsLocks
 
-/-- PRIMARY SPEC
+/-- FINITE MODEL CHECK
 These finite checks use a hand-written credentials model and LeanPi’s real lock controller.
 The file starts with both providers’ entries and no lock. Creating the lock directory is one
 indivisible step. Saving the file is a separate indivisible step. Each process can attempt
@@ -22,7 +22,7 @@ second. Other updates get distinct timestamps.
 -/
 abbrev boundedCredentialFreshness := @AuthLock.lean_fresh_commit
 
-/-- PRIMARY SPEC
+/-- FINITE MODEL CHECK
 The hand-written credentials model has one LeanPi refresher using its real lock controller,
 one Pi startup reader, and one Pi writer. Each can attempt one operation. The file starts
 with both providers’ entries and no lock. Creating the lock directory is one indivisible

@@ -4,6 +4,8 @@ namespace Specs.SettingsAndTrustLocks
 
 open LeanPi.Lock ConfigLockKernel
 
+/-! Concurrent settings and trust updates in the model of Pi and LeanPi. -/
+
 /-- PRIMARY SPEC
 In a hand-written model of Pi writers alongside LeanPi writers, LeanPi uses its real lock
 controller for settings and trust. The model allows any finite, nonempty group of LeanPi and
