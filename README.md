@@ -72,7 +72,7 @@ export OPENAI_API_KEY="..."      # OpenAI
 
 Add the same line to `~/.zshrc` so that new terminals have it too. If you also have an OpenAI Codex sign-in, start LeanPi with `leanpi --provider anthropic` or `leanpi --provider openai`, because LeanPi tries OpenAI Codex first.
 
-LeanPi also reads an API key that Pi saved in `auth.json`, an entry with `"type": "api_key"`. When `auth.json` and the environment variable both have a key for a provider, LeanPi uses the key in `auth.json`. A saved key can name an environment variable as `$NAME` or `${NAME}`, and LeanPi puts in its value. If a saved key starts with `!` (a Pi command key), LeanPi stops with `Command-valued API key is unsupported`, even when the environment variable has a key. Replace that entry with the key itself or with `$NAME`.
+LeanPi also reads an API key that Pi saved in `auth.json`, an entry with `"type": "api_key"`. When `auth.json` and the environment variable both have a key for a provider, LeanPi uses the key in `auth.json`. A saved key can name an environment variable as `$NAME` or `${NAME}`, and LeanPi puts in its value. If a saved key starts with `!` (a Pi command key), LeanPi stops with `Command-valued API key is unsupported`, even when the environment variable has a key. Replace the value of its `key` field with the key itself or with `$NAME`.
 
 ### Choose the provider
 
@@ -83,7 +83,7 @@ LeanPi takes the provider from the first of these that is set:
 3. The model of the session that you continue or resume.
 4. `defaultProvider` in Pi's `settings.json`.
 
-Otherwise LeanPi looks for a model with credentials. A `--model` without a provider, or `defaultModel`, picks a matching model and prefers one with credentials. With no model named, LeanPi tries the default models of OpenAI Codex, Anthropic and OpenAI in that order, then the other models. If no model has credentials, it uses OpenAI Codex.
+Otherwise LeanPi looks for a model with credentials. A `--model` without a provider, or `defaultModel`, picks a matching model and prefers one with credentials. If no model matches, LeanPi tries that model ID with OpenAI Codex. With no model named, LeanPi tries the default models of OpenAI Codex, Anthropic and OpenAI in that order, then the other models. If no model has credentials, it uses OpenAI Codex.
 
 In the TUI, `/model` changes the model and its provider. If LeanPi prints `No API key configured for anthropic` (or `openai`), it chose that provider and found no key for it. `Codex credential missing from auth.json` means that LeanPi chose OpenAI Codex and found no sign-in.
 
