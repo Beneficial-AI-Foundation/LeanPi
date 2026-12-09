@@ -43,47 +43,47 @@ Then type `leanpi` in any directory to start the TUI (with an API key, `leanpi -
 
 ## Sign in and API keys
 
-LeanPi needs credentials for a model provider. It supports three providers:
+LeanPi needs credentials for a model provider. It has three built-in providers:
 
 - **OpenAI Codex**, with your ChatGPT plan. You sign in once in the browser (OAuth).
 - **Anthropic**, with an API key.
 - **OpenAI**, with an API key.
 
-LeanPi keeps sign-ins and saved keys in Pi's `~/.pi/agent/auth.json`, or in `$PI_CODING_AGENT_DIR/auth.json` when that variable is set. A sign-in that Pi already has works in LeanPi, and a sign-in made in LeanPi works in Pi.
+LeanPi and Pi share the OpenAI Codex sign-in and saved API keys. Both keep them in `~/.pi/agent/auth.json`. Set `PI_CODING_AGENT_DIR` to use another directory.
 
 ### Sign in to OpenAI Codex
 
-1. Run `leanpi --login openai-codex`.
-2. Sign in to ChatGPT on the browser page that LeanPi opens. The browser then returns to LeanPi at `http://localhost:1455/auth/callback`.
+1. Run `leanpi --login openai-codex`. LeanPi prints a sign-in URL and tries to open it in the browser. If the browser does not open, open the printed URL yourself.
+2. Sign in to ChatGPT. The browser then returns to LeanPi at `http://localhost:1455/auth/callback`.
 3. If the browser cannot reach that address, for example because it runs on another computer, copy the authorization code or the full redirect URL from the browser. Paste it into the terminal and press Enter.
 
-LeanPi prints `Signed in to OpenAI Codex`, saves the tokens and refreshes them when they expire. Other sign-in commands:
-
-- `leanpi --logout openai-codex` removes the sign-in.
-- In the TUI, `/login` and `/logout` do the same as the two flags.
-- For a second ChatGPT account, use `openai-codex-2` in place of `openai-codex`. A third account is `openai-codex-3`, and so on.
+LeanPi prints `Signed in to OpenAI Codex`, saves the tokens and refreshes them when needed. `leanpi --logout openai-codex` removes the sign-in. In the TUI, `/login` and `/logout` do the same.
 
 OpenAI Codex is the only provider with a browser sign-in in LeanPi. For Anthropic and the OpenAI API, use an API key.
 
 ### Use an API key
 
-Export the key in the shell, and add the same line to `~/.zshrc` so that new terminals have it too:
+Run only the line for your provider, with your key in place of `...`:
 
 ```sh
 export ANTHROPIC_API_KEY="..."   # Anthropic
 export OPENAI_API_KEY="..."      # OpenAI
 ```
 
-LeanPi also reads an API key that Pi saved in `auth.json`, an entry with `"type": "api_key"`. When `auth.json` and the environment variable both have a key for a provider, LeanPi uses the key in `auth.json`. A saved key can name an environment variable as `$NAME` or `${NAME}`, and LeanPi puts in its value. LeanPi does not run Pi's command keys, which start with `!`.
+Add the same line to `~/.zshrc` so that new terminals have it too. If you also have an OpenAI Codex sign-in, start LeanPi with `leanpi --provider anthropic` or `leanpi --provider openai`, because LeanPi tries OpenAI Codex first.
+
+LeanPi also reads an API key that Pi saved in `auth.json`, an entry with `"type": "api_key"`. When `auth.json` and the environment variable both have a key for a provider, LeanPi uses the key in `auth.json`. A saved key can name an environment variable as `$NAME` or `${NAME}`, and LeanPi puts in its value. If a saved key starts with `!` (a Pi command key), LeanPi stops with `Command-valued API key is unsupported`, even when the environment variable has a key. Replace that entry with the key itself or with `$NAME`.
 
 ### Choose the provider
 
 LeanPi takes the provider from the first of these that is set:
 
-1. `--provider <name>`, or `--model <provider>/<model-id>`.
-2. The model of the session that you continue or resume.
-3. `defaultProvider` in Pi's `settings.json`.
-4. The first provider that has credentials, in this order: OpenAI Codex, Anthropic, OpenAI.
+1. `--provider <name>`.
+2. The provider part of `--model <provider>/<model-id>`.
+3. The model of the session that you continue or resume.
+4. `defaultProvider` in Pi's `settings.json`.
+
+Otherwise LeanPi looks for a model with credentials. A `--model` without a provider, or `defaultModel`, picks a matching model and prefers one with credentials. With no model named, LeanPi tries the default models of OpenAI Codex, Anthropic and OpenAI in that order, then the other models. If no model has credentials, it uses OpenAI Codex.
 
 In the TUI, `/model` changes the model and its provider. If LeanPi prints `No API key configured for anthropic` (or `openai`), it chose that provider and found no key for it. `Codex credential missing from auth.json` means that LeanPi chose OpenAI Codex and found no sign-in.
 
