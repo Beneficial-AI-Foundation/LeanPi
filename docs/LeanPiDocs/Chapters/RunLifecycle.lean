@@ -109,7 +109,7 @@ The initial state `LifecycleState.init` starts idle (`running = false`, `busy = 
 :::
 ::::
 
-Together, the `private mk` constructor and the elaborated-term constructor audit in `SRC/LEAN/PROOF/LeanPiProofs/Code/ConstructorAudit.lean` block runtime modules from constructing or updating a `LifecycleState` directly.
+Together, the `private mk` constructor and the elaborated-term constructor audit in `SRC/LEAN/PROOF/LeanPiProofs/Audit/ConstructorAudit.lean` block runtime modules from constructing or updating a `LifecycleState` directly.
 
 ::::definition "lifecycle_events" (parent := "lifecycle_kernel") (lean := "LeanPi.Lifecycle.QueueMode, LeanPi.Lifecycle.Event") (uses := "lifecycle_state")
 :::LeanPiDocs.pair LeanPi.Lifecycle.QueueMode -docstrings -comments

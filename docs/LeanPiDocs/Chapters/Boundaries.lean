@@ -88,7 +88,7 @@ From the repository root (stage D clean-clone wall times recorded in `FV-LEDGER.
 2. Run the source, ledger (32 rows), mutant, SMT-trust, `CITED_SPANS` (35 spans), and `STAGE_D_PINS` (25 stage-D checks) gate:
    `sh scripts/fv-check.sh` (3 s).
 3. Build the Veil specifications and kernel-refinement proofs (`Smoke`, `LockModel`, `Lifecycle`, `ConfigLock`, `ConfigLockTen`, `ConfigLockAll`, `ConfigLockKernel`, `AuthLock`, `AuthLockAll`, `AuthLockKernel`, `AuthLockRefines`):
-   `(cd SRC/LEAN && lake build LeanPiSpec LeanPiProofs)` (923 s; `AuthLockAll` takes 886 s).
+   `(cd SRC/LEAN && lake build LeanPiSpec)` (923 s; `AuthLockAll` takes 886 s).
 4. Build the slow `AuthLockThreshold` 8/9/10-tick finite checks:
    `(cd SRC/LEAN && lake build LeanPiSpecSlow)` (1,983 s; `AuthLockThreshold` takes 1,981 s).
 5. Run the optional TLC cross-check over all 31 settings and trust runs (needs Java and `tla2tools.jar`, D36, D40):

@@ -1035,7 +1035,7 @@ Minute 4. Both programs guard `auth.json`, `settings.json`, and `trust.json` wit
       <text x="450" y="414" fill="#475569" font-size="9.8" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">3 s (after verification build)</text>
 
       <rect x="604" y="356" width="252" height="70" rx="6" fill="#ffffff" stroke="#166534" stroke-width="1.1"/>
-      <text x="730" y="378" fill="#166534" font-size="11.5" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">lake build LeanPiSpec LeanPiProofs</text>
+      <text x="730" y="378" fill="#166534" font-size="11.5" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">lake build LeanPiSpec</text>
       <text x="730" y="396" fill="#334155" font-size="10.2" font-family="Helvetica Neue, Segoe UI, Arial, sans-serif" text-anchor="middle">Lifecycle, ConfigLock*, AuthLock*</text>
       <text x="730" y="414" fill="#475569" font-size="9.8" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle">923 s clean (AuthLockAll 886 s)</text>
 

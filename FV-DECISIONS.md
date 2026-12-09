@@ -244,7 +244,7 @@ package root, and the quoted lines are from those files.
   constructor; code anywhere else may only call the minters (the initial state and the step
   function), and the generated wrappers stay constructor-like, so calling them elsewhere fails
   the audit.
-- **Flip.** Leave `kernel` and `proofs` unset in the witness entry of `SRC/LEAN/PROOF/LeanPiProofs/Code/ConstructorAudit.lean`, and pin the
+- **Flip.** Leave `kernel` and `proofs` unset in the witness entry of `SRC/LEAN/PROOF/LeanPiProofs/Audit/ConstructorAudit.lean`, and pin the
   referrers the build then prints.
 
 ## D17. A `compact` task that ends late
@@ -530,7 +530,7 @@ package root, and the quoted lines are from those files.
   the proof uses the step view so it needs no access to the private helpers. `lockStep_view`
   takes about 3 s.
 - **Flip.** Make `retry` and `resume` public and add them to the `LockClient` minters in
-  `SRC/LEAN/PROOF/LeanPiProofs/Code/ConstructorAudit.lean`.
+  `SRC/LEAN/PROOF/LeanPiProofs/Audit/ConstructorAudit.lean`.
 
 ## D34. What the settings and trust model abstracts
 
@@ -757,7 +757,7 @@ package root, and the quoted lines are from those files.
   elaborating, like `SRC/LEAN/PROOF/LeanPiProofs/Audit/CheckSmtTrust.lean`, which already loads Veil. fv-check does not
   build `LeanPiSpec`: that would run `ConfigLockAll`'s 374 solver checks and build the stage-D
   modules in every `tests/run.sh` run. The system the replays run (`step`) and the theorems are
-  checked by `lake build LeanPiProofs` in the Lake project.
+  checked by `lake build LeanPiSpec` in the Lake project.
 - **Evidence.** Each of these edits fails fv-check: removing `.clock1 2` from `gapTakeover`;
   continuing the K9 mutant's `#guard` after a blank line with `|| true`; the same after a
   `-- ledger: separator` comment below the K8 mutant; `#guard_msgs (drop all) in` before the K9

@@ -19,7 +19,7 @@ cd "$(dirname "$0")/.."
 # Allow-lists. Each rule is one line; to change a rule, edit or add a line.
 # ---------------------------------------------------------------------------
 
-# Words that may not appear (whole word) in SRC/LEAN/PROOF/LeanPiProofs/Code/ConstructorAudit.lean, SRC/LEAN/CODE/LeanPi/Main.lean or LeanPi/.
+# Words that may not appear (whole word) in SRC/LEAN/PROOF/LeanPiProofs/Audit/ConstructorAudit.lean, SRC/LEAN/CODE/LeanPi/Main.lean or LeanPi/.
 FORBIDDEN_WORDS='sorry admit axiom unsafe native_decide implemented_by csimp'
 
 # The only files that may use the `extern` attribute (any form: `@[extern ...]`,
@@ -39,7 +39,7 @@ SRC/LEAN/CODE/LeanPi/Tools/Bash.lean
 
 # Witness structures with a private constructor `mk`. `<Name>.mk` must be
 # written exactly once in LeanPi/ and SRC/LEAN/CODE/LeanPi/Main.lean. This backs up the constructor
-# audit over elaborated terms that runs when SRC/LEAN/PROOF/LeanPiProofs/Code/ConstructorAudit.lean is built.
+# audit over elaborated terms that runs when SRC/LEAN/PROOF/LeanPiProofs/Audit/ConstructorAudit.lean is built.
 WITNESSES='
 AuditCanary
 Permit
@@ -52,7 +52,7 @@ LockClient
 # Files that may write a witness constructor without counting (the audit
 # itself and the build-time tests that try to forge one).
 WITNESS_EXEMPT_FILES='
-SRC/LEAN/PROOF/LeanPiProofs/Code/ConstructorAudit.lean
+SRC/LEAN/PROOF/LeanPiProofs/Audit/ConstructorAudit.lean
 SRC/LEAN/PROOF/LeanPiProofs/Code/Verified.lean
 '
 
@@ -208,10 +208,10 @@ code_src=$lean_src/CODE
 proof_src=$lean_src/PROOF/LeanPiProofs
 spec_src=$lean_src/SPEC
 code_root=$code_src/LeanPi.lean
-audit_file=$proof_src/Code/ConstructorAudit.lean
+audit_file=$proof_src/Audit/ConstructorAudit.lean
 
 code_modules=$(find "$code_src/LeanPi" -type f -name '*.lean' | LC_ALL=C sort)
-code_proofs=$(find "$proof_src/Code" -type f -name '*.lean' ! -path "$audit_file" | LC_ALL=C sort)
+code_proofs=$(find "$proof_src/Code" -type f -name '*.lean' | LC_ALL=C sort)
 runtime_specs=$(find "$spec_src/LeanPiSpec/Definitions/Runtime" -type f -name '*.lean' | LC_ALL=C sort)
 source_files="$code_modules $code_proofs $runtime_specs $code_src/App.lean"
 all_files="$code_root $audit_file $source_files"
@@ -339,7 +339,7 @@ function code(line, out, token, pos) {
 # Checks.
 # ---------------------------------------------------------------------------
 
-# 1. The root module SRC/LEAN/PROOF/LeanPiProofs/Code/ConstructorAudit.lean audits constructor use while it elaborates,
+# 1. The root module SRC/LEAN/PROOF/LeanPiProofs/Audit/ConstructorAudit.lean audits constructor use while it elaborates,
 #    so building it is itself a check.
 check_build() {
   begin_check build

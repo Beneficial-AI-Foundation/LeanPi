@@ -33,9 +33,9 @@ checker commands together so the checks run in the same model context.
 The [verification ledger](../../FV-LEDGER.md) records each property's evidence and
 assumptions. The [dependency table](SPEC/LeanPiSpec/DEPENDENCIES.md) links each claim to its
 proof or checker runs. Regenerate the table with `lake run spec-dependencies` after building
-`LeanPiSpec` and `LeanPiProofs`.
+`LeanPiSpec`.
 
-`lake build LeanPiSpec LeanPiProofs` checks the standard models and refinements.
+`lake build LeanPiSpec` checks the standard models and refinements.
 `lake build LeanPiSpecSlow` runs the slow authentication checks. From the repository
 root, `sh scripts/fv-check.sh` runs the source audits, and `LEANPI_LIVE=0 tests/run.sh`
 runs the offline suite on macOS. The manual and slides have a separate Lake package

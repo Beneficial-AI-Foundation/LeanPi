@@ -22,7 +22,7 @@ The default `LeanPiVerification` target builds this module and runs these checks
   instance.
 
 The constructor audit over elaborated terms needs `Lean` and must see `CODE.LeanPi.Main`, so it
-lives in the audit module `SRC/LEAN/PROOF/LeanPiProofs/Code/ConstructorAudit.lean` instead.
+lives in the audit module `SRC/LEAN/PROOF/LeanPiProofs/Audit/ConstructorAudit.lean` instead.
 -/
 
 namespace LeanPi.Verified

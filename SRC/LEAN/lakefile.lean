@@ -15,11 +15,15 @@ lean_lib LeanPiRuntimeSpecs where
   roots := #[`SPEC.LeanPiSpec.Definitions.Runtime]
   globs := #[.submodules `SPEC.LeanPiSpec.Definitions.Runtime]
 
-/-- Constructor and axiom audits of the executable and its supporting proofs. -/
+/-- The executable's proofs and axiom and forgery checks. -/
+lean_lib LeanPiProofs where
+  roots := #[`PROOF.LeanPiProofs.Code]
+  globs := #[.submodules `PROOF.LeanPiProofs.Code]
+
+/-- Constructor audit of the implementation, code proofs and their predicates. -/
 @[default_target]
 lean_lib LeanPiVerification where
-  roots := #[`PROOF.LeanPiProofs.Code.ConstructorAudit]
-  globs := #[.submodules `PROOF.LeanPiProofs.Code]
+  roots := #[`PROOF.LeanPiProofs.Audit.ConstructorAudit]
 
 /-- The specification root and the model checks. -/
 lean_lib LeanPiSpecifications where
@@ -29,7 +33,7 @@ lean_lib LeanPiSpecifications where
     .submodules `SPEC.LeanPiSpec.SPECS_FOR_HUMANS]
 
 /-- The proof root, including the model refinement and claim proofs. -/
-lean_lib LeanPiProofs where
+lean_lib LeanPiAllProofs where
   roots := #[`PROOF.LeanPiProofs]
   globs := #[.one `PROOF.LeanPiProofs, .submodules `PROOF.LeanPiProofs.Models,
     .submodules `PROOF.LeanPiProofs.Claims]
@@ -38,10 +42,16 @@ lean_lib LeanPiProofs where
 target LeanPi : Unit :=
   LeanPiVerification.fetch
 
+/-- Build the CLI module and its original build-time checks. -/
+target LeanPiMain pkg : Unit := do
+  let main ← (`+CODE.LeanPi.Main:olean : PartialBuildKey).fetchIn pkg
+  let checks ← (`+PROOF.LeanPiProofs.Code.Verified:olean : PartialBuildKey).fetchIn pkg
+  return main.mix checks
+
 /-- Build the model checks and their refinement and claim proofs. -/
 target LeanPiSpec : Unit := do
   let specs ← LeanPiSpecifications.fetch
-  return specs.mix (← LeanPiProofs.fetch)
+  return specs.mix (← LeanPiAllProofs.fetch)
 
 /-- Slow specification checks, built only on request. -/
 lean_lib LeanPiSpecSlow where
