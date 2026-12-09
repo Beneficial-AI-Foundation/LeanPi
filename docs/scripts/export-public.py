@@ -11,8 +11,11 @@ absolute path (`/Users/`, `/home/`, `/tmp/`, `/opt/`, `/var/`, `/mnt/`, `/root/`
 `/etc/`, `/Library/`, `/nix/`, `/private/tmp/`, `/private/var/`), or CI workspace path
 (`GITHUB_WORKSPACE`, `RUNNER_TEMP`, `RUNNER_TOOL_CACHE`) remains in file contents or in file or
 folder names. It also requires a 40-digit expected commit SHA and fails when any repository source
-link names another ref or leaves an unresolved `{revision}` placeholder. The staging directory
-replaces `<destination>` only after all checks pass.
+link names another ref or leaves an unresolved `{revision}` placeholder. With
+`--repin-commit-links`, it first points every source link that names a commit SHA at the expected
+commit: Verso Blueprint writes the build's Git HEAD into a chapter when the chapter compiles, so
+chapters reused from an exact build-cache hit name the older commit that compiled them. The staging
+directory replaces `<destination>` only after all checks pass.
 
 Run it from any directory:
 
@@ -32,6 +35,11 @@ BOOK = Path(__file__).resolve().parents[1]
 REPOSITORY = BOOK.parent
 SOURCE_LINK = re.compile(
     rb'Beneficial-AI-Foundation(?:/|\\/)LeanPi(?:/|\\/)(?:blob|tree|raw)(?:/|\\/)([^/"\'\s<>#?\\]+)'
+)
+# A source link that names a commit SHA, in plain or JSON-escaped (`\/`) form.
+COMMIT_LINK = re.compile(
+    r'((?:/|\\/){2}github\.com(?:/|\\/)Beneficial-AI-Foundation(?:/|\\/)LeanPi(?:/|\\/)(?:blob|tree|raw)(?:/|\\/))[0-9a-f]{40}'
+    r'(?=[/"\'\s<>#?\\]|$)'
 )
 # A local path or file URL in plain, JSON-escaped (`\/`) form or with percent-encoded slashes.
 LOCAL_PATH = re.compile(
@@ -114,6 +122,9 @@ def main() -> int:
                         help='publication folder, replaced if it exists (default: docs/_out/site/public)')
     parser.add_argument('--source-revision',
                         help='commit that the source links must name (default: docs/source-revision)')
+    parser.add_argument('--repin-commit-links', action='store_true',
+                        help='point source links that name a commit at --source-revision; only for '
+                             'chapters reused from an exact build-cache hit, which have the same sources')
     args = parser.parse_args()
 
     if args.source.is_symlink():
@@ -185,6 +196,8 @@ def main() -> int:
             if path.suffix.lower() in TEXT_SUFFIXES:
                 text = data.decode('utf-8')
                 clean = relativise(text, roots)
+                if args.repin_commit_links:
+                    clean = COMMIT_LINK.sub(lambda m: m.group(1) + expected, clean)
                 if clean != text:
                     path.write_text(clean, encoding='utf-8')
                     rewritten += 1
