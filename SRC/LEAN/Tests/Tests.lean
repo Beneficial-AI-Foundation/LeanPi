@@ -83,7 +83,9 @@ private def foldFixture (path : System.FilePath) : IO (OpenAICodex.StreamState �
     (next, events ++ emitted)) (OpenAICodex.initial 42, #[])
 
 private def testProvider : IO Unit := do
-  let (state, events) ← foldFixture "testdata/codex.sse"
+  let some bin := (← IO.appPath).parent | throw (IO.userError "Test executable has no parent directory")
+  let fixtures := bin / ".." / ".." / ".." / "testdata"
+  let (state, events) ← foldFixture (fixtures / "codex.sse")
   let message := state.message
   let textDeltas := events.toList.filterMap fun evt => match evt with
     | .textDelta idx delta _ => some (idx, delta)
@@ -101,7 +103,7 @@ private def testProvider : IO Unit := do
   check "text final content and signature" (text.text == "Hi! 👋" &&
     (Compat.Json.parse (text.textSignature.getD "") >>= (·.getObjValAs? String "id")) == .ok "msg_fixture")
   check "terminal done event" (match events.back? with | some (.done final) => final == message | _ => false)
-  let (tools, toolEvents) ← foldFixture "testdata/codex-tools.sse"
+  let (tools, toolEvents) ← foldFixture (fixtures / "codex-tools.sse")
   let fragments := toolEvents.toList.filterMap fun evt => match evt with
     | .toolCallDelta idx delta _ => some (idx, delta)
     | _ => none

@@ -13,6 +13,8 @@ if [ -f "$legacy" ]; then
   bridge=$(mktemp -d .lake/build/bin/.leanpi-update.XXXXXXXX)
   trap 'rm -rf "$bridge"' EXIT
   ln -s ../../../SRC/LEAN/.lake/build/bin/leanpi "$bridge/leanpi"
+  # A build of the pre-migration revision must recreate its own executable.
+  rm -f "$legacy.trace" "$legacy.hash"
   mv -f "$bridge/leanpi" "$legacy"
 fi
 after=$(git rev-parse --short HEAD)

@@ -20,10 +20,18 @@ lean_lib LeanPiProofs where
   roots := #[`PROOF.LeanPiProofs.Code]
   globs := #[.submodules `PROOF.LeanPiProofs.Code]
 
+-- The audit covers the executable's module. Check the entry file without importing it.
+target checkCliRoot pkg : Unit := do
+  let source ← inputTextFile (pkg.dir / "CODE" / "App.lean")
+  source.mapM fun path => do
+    unless (← IO.FS.readFile path).trimAsciiEnd == "import CODE.LeanPi.Main".toSlice do
+      error "CODE/App.lean must contain only the import of CODE.LeanPi.Main"
+
 /-- Constructor audit of the implementation, code proofs and their predicates. -/
 @[default_target]
 lean_lib LeanPiVerification where
   roots := #[`PROOF.LeanPiProofs.Audit.ConstructorAudit]
+  needs := #[checkCliRoot]
 
 /-- The specification root and the model checks. -/
 lean_lib LeanPiSpecifications where
@@ -33,7 +41,7 @@ lean_lib LeanPiSpecifications where
     .submodules `SPEC.LeanPiSpec.SPECS_FOR_HUMANS]
 
 /-- The proof root, including the model refinement and claim proofs. -/
-lean_lib LeanPiAllProofs where
+lean_lib LeanPiRefinements where
   roots := #[`PROOF.LeanPiProofs]
   globs := #[.one `PROOF.LeanPiProofs, .submodules `PROOF.LeanPiProofs.Models,
     .submodules `PROOF.LeanPiProofs.Claims]
@@ -51,7 +59,13 @@ target LeanPiMain pkg : Unit := do
 /-- Build the model checks and their refinement and claim proofs. -/
 target LeanPiSpec : Unit := do
   let specs ← LeanPiSpecifications.fetch
-  return specs.mix (← LeanPiAllProofs.fetch)
+  return specs.mix (← LeanPiRefinements.fetch)
+
+/-- Build the proofs, refinements and executable audits. -/
+target LeanPiAllProofs : Unit := do
+  let code ← LeanPiProofs.fetch
+  let models ← LeanPiRefinements.fetch
+  return code.mix (models.mix (← LeanPiVerification.fetch))
 
 /-- Slow specification checks, built only on request. -/
 lean_lib LeanPiSpecSlow where
@@ -93,7 +107,7 @@ private def curlLinkArgs : Array String :=
 @[default_target]
 lean_exe leanpi where
   root := `CODE.App
-  needs := #[`+PROOF.LeanPiProofs.Code.Verified:olean]
+  needs := #[`+PROOF.LeanPiProofs.Code.Verified:olean, checkCliRoot]
   moreLinkArgs := curlLinkArgs
 
 lean_exe «leanpi-tests» where

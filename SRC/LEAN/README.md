@@ -14,6 +14,7 @@ The layout does not change declaration namespaces.
 `CODE/App.lean` is the executable root. It imports `CODE.LeanPi.Main`, which defines
 `main`. Build the CLI and its verification target with `lake build`. The latter runs
 the constructor audit and checks the pinned axiom dependencies and forgery examples.
+It also checks that the entry file imports only the audited `main` module.
 The CLI imports the code layer. Its executable target requires the axiom and forgery
 checks before linking.
 

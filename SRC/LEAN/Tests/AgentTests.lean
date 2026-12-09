@@ -220,7 +220,8 @@ private def testGuards (cwd : FilePath) : IO Unit := do
   IO.println "Throwing guard, abort during a guard, and permits for another tool passed"
 
 private def testSession : IO Unit := do
-  let fixture ← Session.load "testdata/session-v3.jsonl"
+  let some bin := (← IO.appPath).parent | throw (IO.userError "Test executable has no parent directory")
+  let fixture ← Session.load (bin / ".." / ".." / ".." / "testdata" / "session-v3.jsonl")
   let roundTrip ← IO.ofExcept (Session.parse (Session.serialize fixture))
   check "v3 round trip preserves raw entries" (roundTrip.header == fixture.header && roundTrip.entries == fixture.entries)
   check "v3 model selection" (Session.selectedModel fixture == some ("openai-codex", "gpt-6.1-sol"))
