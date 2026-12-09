@@ -17,9 +17,7 @@ def oneRunAtATime : Prop :=
 
 /-- PRIMARY SPEC
 In every state LeanPi's real run controller can reach from startup, a prompt cannot be
-active while a manual conversation summary holds its slot. A new prompt can start after the
-controller releases that slot, even if the summary task still has to send its end notice.
-This limit applies to manual summaries only.
+active while a manual conversation summary holds its slot.
 -/
 def promptExcludesManualCompaction : Prop :=
   ∀ {α β : Type} {s : LifecycleState α β} (_h : Reachable .real s),

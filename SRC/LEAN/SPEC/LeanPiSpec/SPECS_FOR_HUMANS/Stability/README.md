@@ -4,6 +4,11 @@ The production run controller has proofs for prompt and worker admission, stoppi
 queue accounting, notice order, shell records, and manual summaries. These proofs
 describe the controller's steps under their stated conditions.
 
+The RPC summary task releases the slot before it sends its end notice. The controller
+can admit a new prompt after release when no prompt is active.
+[RPC summary implementation](../../../../CODE/LeanPi/RpcSession.lean#L245-L254),
+[prompt admission step](../../../../CODE/LeanPi/Lifecycle.lean#L220-L223).
+
 ## Open obligations
 
 Eventual settlement for arbitrary workloads remains open. The hand-written RPC model

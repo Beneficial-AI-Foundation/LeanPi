@@ -18,7 +18,6 @@ TOPICS = (
     'SettingsAndTrustLocks', 'CredentialsLocks', 'CredentialEntries', 'LockClient',
     'SessionHistory', 'ToolHistory',
 )
-MARKER = re.compile(r'/-- PRIMARY SPEC[ \t]*$', flags=re.MULTILINE)
 WORDS = re.compile(r'[A-Z]+(?=[A-Z][a-z]|\d|$)|[A-Z]?[a-z]+|\d+')
 
 
@@ -26,6 +25,13 @@ def topic_title(stem):
     words = WORDS.findall(stem)
     return ' '.join(word if index == 0 or word.isupper() else word.lower()
                     for index, word in enumerate(words))
+
+
+def source_hash(path):
+    checksum = 0xcbf29ce484222325
+    for byte in path.read_bytes():
+        checksum = ((checksum ^ byte) * 0x100000001b3) & 0xffffffffffffffff
+    return str(checksum)
 
 
 def rows(graph):
@@ -41,10 +47,10 @@ def rows(graph):
             key=lambda path: (order.get(path.stem, len(order)), path.name),
         )
         for path in files:
-            source = path.read_text(encoding='utf-8')
             module = '.'.join(path.relative_to(SPEC.parent).with_suffix('').parts)
             entries = by_module.pop(module, [])
-            if not entries or len(entries) != len(MARKER.findall(source)):
+            checksum = source_hash(path)
+            if not entries or any(entry['source_hash'] != checksum for entry in entries):
                 raise ValueError(f'Regenerate SpecGraph for {module}')
             yield '', topic_title(path.stem), '', ''
             for entry in sorted(entries, key=lambda spec: (spec['line'], spec['column'])):

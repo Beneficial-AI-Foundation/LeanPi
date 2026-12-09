@@ -40,6 +40,9 @@ the check in that tick. A response counts as successful only before 15 ticks of
 waiting. The model uses millisecond timestamp precision. Pi's precision probe can
 repeat a timestamp within one second. Other updates get distinct timestamps.
 
+A stall tick advances the clock only while the designated staller is the sole
+overdue process. The stall budget counts all such ticks over the run.
+
 - **Freshness.** With one LeanPi refresher, one Pi startup reader and one Pi writer,
   no LeanPi save follows an earlier-tick loss of its lock at
   [zero stall](../../Definitions/Models/AuthLock.lean#L790-L795) or

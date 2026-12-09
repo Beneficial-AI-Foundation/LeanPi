@@ -34,6 +34,14 @@ private def proofTerm? (env : Environment) (name : Name) : Option Expr :=
   | some (.thmInfo info) => some info.value
   | _ => none
 
+private def sameProofType (env : Environment) (proof original : Name) : IO Bool := do
+  let check : MetaM Bool := do
+    let wrapper ← Meta.mkConstWithFreshMVarLevels proof
+    let forwarded ← Meta.mkConstWithFreshMVarLevels original
+    Meta.isDefEq (← Meta.inferType wrapper) (← Meta.inferType forwarded)
+  let (same, _, _) ← check.toIO { fileName := "SpecGraph.lean", fileMap := default } { env }
+  return same
+
 /-- Recognize a theorem forwarded directly under binders and casts. Conjunction components
 and applications with computed arguments are proof dependencies. -/
 private partial def wrappedTheorem (term : Expr) (bound : Nat := 0) : Option Name :=
@@ -91,6 +99,14 @@ private def hasPromotionReason (readme : String) (spec : Name) : Bool :=
   (readme.splitOn "\n").any fun line =>
     (line.trimAscii.dropPrefix? bulletStart).any fun reason => !reason.trimAscii.isEmpty
 
+/-- The CSV exporter checks the same FNV-1a hash against the current source bytes. -/
+private def sourceHash (mod : Name) : IO String := do
+  let file := mod.toString.replace "." "/" ++ ".lean"
+  let mut checksum : UInt64 := 0xcbf29ce484222325
+  for byte in (← IO.FS.readBinFile file) do
+    checksum := (checksum ^^^ byte.toUInt64) * 0x100000001b3
+  return toString checksum
+
 def main : IO UInt32 := do
   initSearchPath (← findSysroot)
   let env ← importModules #[{ module := `SPEC.LeanPiSpec }, { module := `PROOF.LeanPiProofs }] {} 0
@@ -127,7 +143,8 @@ def main : IO UInt32 := do
       problems := problems.push s!"{spec} has no proof theorem"
       continue
     let some name := (proofTerm? env proof).bind (wrappedTheorem ·) | continue
-    if proofNames.contains name || !projectDeclaration env name || (proofTerm? env name).isNone then
+    if proofNames.contains name || !projectDeclaration env name || (proofTerm? env name).isNone ||
+        !(← sameProofType env proof name) then
       continue
     if let some owner := owners[name]? then
       problems := problems.push s!"{name} is the proof of both {owner} and {spec}"
@@ -143,6 +160,7 @@ def main : IO UInt32 := do
   let mut rows : Array String := #[]
   let mut primary := 0
   let mut promoted : Array Name := #[]
+  let mut sourceHashes : Std.HashMap Name String := {}
   for spec in specs do
     let mod := (moduleOf env spec).getD .anonymous
     let doc := ((← findSimpleDocString? env spec).getD "").trimAscii.toString.splitOn "\n"
@@ -156,6 +174,10 @@ def main : IO UInt32 := do
       problems := problems.push s!"{spec} has no compiled declaration position"
       continue
     let position := range.selectionRange.pos
+    let checksum ← match sourceHashes[mod]? with
+      | some checksum => pure checksum
+      | none => sourceHash mod
+    sourceHashes := sourceHashes.insert mod checksum
     let isPrimary := marker == "PRIMARY SPEC"
     let hasUsers := !(usedBy spec).isEmpty
     if isPrimary then
@@ -186,6 +208,7 @@ def main : IO UInt32 := do
       ("class", toJson classification), ("promoted", toJson (isPrimary && hasUsers)),
       ("module", toJson mod.toString), ("description", toJson description),
       ("line", toJson position.line), ("column", toJson position.column),
+      ("source_hash", toJson checksum),
       ("proof", toJson ((proofs[spec]?).map Name.toString |>.getD "")),
       ("wraps", namesJson wrapped Name.toString),
       ("uses", namesJson outgoing shortName), ("used_by", namesJson incoming shortName)]
