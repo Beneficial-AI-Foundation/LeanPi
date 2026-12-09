@@ -7,6 +7,14 @@ unset $(git rev-parse --local-env-vars)
 before=$(git rev-parse --short HEAD)
 git pull --ff-only
 (cd SRC/LEAN && lake build)
+# Keep an installed symlink to the former build path working after migration.
+legacy=.lake/build/bin/leanpi
+if [ -f "$legacy" ]; then
+  bridge=$(mktemp -d .lake/build/bin/.leanpi-update.XXXXXXXX)
+  trap 'rm -rf "$bridge"' EXIT
+  ln -s ../../../SRC/LEAN/.lake/build/bin/leanpi "$bridge/leanpi"
+  mv -f "$bridge/leanpi" "$legacy"
+fi
 after=$(git rev-parse --short HEAD)
 if [ "$before" = "$after" ]; then
   echo "LeanPi is up to date: $(git rev-parse --abbrev-ref HEAD) $after"

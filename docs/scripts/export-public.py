@@ -24,7 +24,6 @@ import argparse
 import os
 import re
 import shutil
-import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -114,7 +113,7 @@ def main() -> int:
     parser.add_argument('--destination', type=Path, default=BOOK / '_out/site/public',
                         help='publication folder, replaced if it exists (default: docs/_out/site/public)')
     parser.add_argument('--source-revision',
-                        help='commit that the source links must name (default: docs/source-revision or Git HEAD)')
+                        help='commit that the source links must name (default: docs/source-revision)')
     args = parser.parse_args()
 
     if args.source.is_symlink():
@@ -149,15 +148,9 @@ def main() -> int:
     expected = args.source_revision
     if expected is None:
         pin = BOOK / 'source-revision'
-        if pin.is_file():
-            expected = pin.read_text().strip()
-        else:
-            result = subprocess.run(
-                ['git', 'rev-parse', 'HEAD'], cwd=BOOK, capture_output=True, text=True,
-            )
-            if result.returncode:
-                sys.exit(f'missing {pin}: pass --source-revision or create docs/source-revision')
-            expected = result.stdout.strip()
+        if not pin.is_file():
+            sys.exit(f'missing {pin}: pass --source-revision or create docs/source-revision')
+        expected = pin.read_text().strip()
     if not re.fullmatch(r'[0-9a-f]{40}', expected):
         sys.exit(f'not a 40-digit lowercase hexadecimal commit hash: {expected!r}')
 

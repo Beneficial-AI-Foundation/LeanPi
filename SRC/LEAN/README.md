@@ -14,7 +14,8 @@ The layout does not change declaration namespaces.
 `CODE/App.lean` is the executable root. It imports `CODE.LeanPi.Main`, which defines
 `main`. Build the CLI and its verification target with `lake build`. The latter runs
 the constructor audit and checks the pinned axiom dependencies and forgery examples.
-`lake build leanpi` builds the CLI alone from the code layer.
+The CLI imports the code layer. Its executable target requires the axiom and forgery
+checks before linking.
 
 Implementation proofs stay beside their code when they need private declarations or
 the implementation depends on them. Veil files keep the generated state, properties, and

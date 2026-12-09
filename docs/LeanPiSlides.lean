@@ -1017,7 +1017,7 @@ Minute 4. Both programs guard `auth.json`, `settings.json`, and `trust.json` wit
       <!-- Bottom Reproduction Pipeline (4 commands on main) -->
       <rect x="24" y="336" width="1136" height="116" rx="8" fill="#f8fafc" stroke="#0f172a" stroke-width="1.2"/>
       <rect x="44" y="328" width="464" height="16" rx="2" fill="#ffffff"/>
-      <text x="276" y="340" fill="#0f172a" font-size="10" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle" letter-spacing="0.06em">CHECK IT YOURSELF FROM REPO ROOT (STAGE-D LINUX TIMINGS)</text>
+      <text x="276" y="340" fill="#0f172a" font-size="10" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" text-anchor="middle" letter-spacing="0.06em">LAKE FROM SRC/LEAN · FV AUDIT FROM THE REPOSITORY ROOT</text>
 
       <!-- Pipeline Arrows (drawn before command boxes) -->
       <line x1="296" y1="391" x2="324" y2="391" stroke="#075985" stroke-width="1.2" marker-end="url(#s5-arrow)"/>

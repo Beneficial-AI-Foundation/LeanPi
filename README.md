@@ -89,7 +89,7 @@ In the TUI, `/model` changes the model and its provider. If LeanPi prints `No AP
 
 ## Update and uninstall
 
-- Update: `leanpi --update` (or `leanpi update`). It runs `scripts/update.sh` in the checkout the binary was built from: `git pull --ff-only`, then `(cd SRC/LEAN && lake build)`. The link in `~/.local/bin` then runs the new build. For an installation that still points to the old root build directory, pull the changes in the checkout, build with `(cd SRC/LEAN && lake build)`, and repeat step 6.
+- Update: `leanpi --update` (or `leanpi update`). It runs `scripts/update.sh` in the checkout the binary was built from: `git pull --ff-only`, then `(cd SRC/LEAN && lake build)`. The link in `~/.local/bin` then runs the new build. For an installation that still points to the old root build directory, pull the changes and run `sh scripts/update.sh` from the checkout once. It builds the new executable and forwards the old build path to it.
 - Update Pi packages: `leanpi update-packages` updates every installed package, `leanpi update-packages <source>` one. Pi's `leanpi update --extensions` still works.
 - Try an unmerged branch: `git switch <branch> && (cd SRC/LEAN && lake build)`. Switch back to `main` and rebuild to return.
 - Uninstall: `rm ~/.local/bin/leanpi`, then delete the checkout if you like.

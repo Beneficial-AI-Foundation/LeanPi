@@ -23,7 +23,11 @@ def sourceRevision : IO String := do
   let revision ← if ← path.pathExists then
     IO.FS.readFile path
   else do
-    let result ← IO.Process.output { cmd := "git", args := #["rev-parse", "HEAD"] }
+    let localEnv ← IO.Process.output { cmd := "git", args := #["rev-parse", "--local-env-vars"] }
+    unless localEnv.exitCode == 0 do
+      throw <| IO.userError s!"Cannot resolve the source checkout: {localEnv.stderr}"
+    let env := (localEnv.stdout.splitOn "\n").filter (!·.isEmpty) |>.toArray.map (·, none)
+    let result ← IO.Process.output { cmd := "git", args := #["rev-parse", "HEAD"], cwd := "..", env }
     unless result.exitCode == 0 do
       throw <| IO.userError s!"Set docs/source-revision to the source commit: {result.stderr}"
     pure result.stdout

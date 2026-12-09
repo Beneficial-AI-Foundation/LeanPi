@@ -7,7 +7,7 @@ package LeanPi where
 -- Only the model checks and proofs import Veil.
 require veil from git "https://github.com/verse-lab/veil.git" @ "v4.35.0"
 
-lean_lib LeanPi where
+lean_lib LeanPiCode where
   roots := #[`CODE.LeanPi]
 
 /-- Predicates used to state the theorems about the executable. -/
@@ -22,7 +22,7 @@ lean_lib LeanPiVerification where
   globs := #[.submodules `PROOF.LeanPiProofs.Code]
 
 /-- The specification root and the model checks. -/
-lean_lib LeanPiSpec where
+lean_lib LeanPiSpecifications where
   roots := #[`SPEC.LeanPiSpec]
   globs := #[.one `SPEC.LeanPiSpec, .submodules `SPEC.LeanPiSpec.Definitions.Models,
     .one `SPEC.LeanPiSpec.SECONDARY_SPECS.Session,
@@ -33,6 +33,15 @@ lean_lib LeanPiProofs where
   roots := #[`PROOF.LeanPiProofs]
   globs := #[.one `PROOF.LeanPiProofs, .submodules `PROOF.LeanPiProofs.Models,
     .submodules `PROOF.LeanPiProofs.Claims]
+
+/-- Build the implementation and run the constructor audit. -/
+target LeanPi : Unit :=
+  LeanPiVerification.fetch
+
+/-- Build the model checks and their refinement and claim proofs. -/
+target LeanPiSpec : Unit := do
+  let specs ← LeanPiSpecifications.fetch
+  return specs.mix (← LeanPiProofs.fetch)
 
 /-- Slow specification checks, built only on request. -/
 lean_lib LeanPiSpecSlow where
@@ -74,6 +83,7 @@ private def curlLinkArgs : Array String :=
 @[default_target]
 lean_exe leanpi where
   root := `CODE.App
+  needs := #[`+PROOF.LeanPiProofs.Code.Verified:olean]
   moreLinkArgs := curlLinkArgs
 
 lean_exe «leanpi-tests» where
@@ -100,11 +110,8 @@ lean_exe «leanpi-resource-tests» where
 private def runAudit (file : String) : ScriptM ExitCode := do
   let project ← IO.FS.realPath (← getRootPackage).dir
   let audit := project / "PROOF" / "LeanPiProofs" / "Audit" / file
-  let child ← IO.Process.spawn {
-    cmd := (← getLean).toString
-    args := #[audit.toString]
-    cwd := project / ".." / ".."
-    env := ← getAugmentedEnv }
+  let args ← runBuild <| prepareLeanCommand audit
+  let child ← IO.Process.spawn { args with cwd := project / ".." / ".." }
   child.wait
 
 script «check-smt-trust» do
