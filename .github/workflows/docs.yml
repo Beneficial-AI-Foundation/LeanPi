@@ -43,9 +43,9 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
-            .lake/packages
+            SRC/LEAN/.lake/packages
             docs/.lake/packages
-          key: ${{ runner.os }}-docs-deps-${{ hashFiles('lean-toolchain', 'docs/lean-toolchain', 'lake-manifest.json', 'docs/lake-manifest.json') }}
+          key: ${{ runner.os }}-docs-deps-${{ hashFiles('SRC/LEAN/lean-toolchain', 'docs/lean-toolchain', 'SRC/LEAN/lake-manifest.json', 'docs/lake-manifest.json') }}
 
       # Chapters and slides read Lean files that Lake does not track as their inputs (excerpts,
       # imported docstrings in hovers), so build outputs are reused only for the exact same sources.
@@ -53,9 +53,9 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
-            .lake/build
+            SRC/LEAN/.lake/build
             docs/.lake/build
-          key: ${{ runner.os }}-docs-build-${{ hashFiles('lean-toolchain', 'docs/lean-toolchain', 'lake-manifest.json', 'docs/lake-manifest.json') }}-${{ hashFiles('lakefile.lean', 'src/lean/**/*.lean') }}
+          key: ${{ runner.os }}-docs-build-${{ hashFiles('SRC/LEAN/lean-toolchain', 'docs/lean-toolchain', 'SRC/LEAN/lake-manifest.json', 'docs/lake-manifest.json') }}-${{ hashFiles('SRC/LEAN/lakefile.lean', 'SRC/LEAN/CODE/**/*.lean', 'SRC/LEAN/SPEC/**/*.lean', 'SRC/LEAN/PROOF/**/*.lean', 'SRC/LEAN/Tests/**/*.lean', 'SRC/LEAN/testdata/**', 'SRC/LEAN/c/**', 'docs/LeanPiDocs/**/*.lean', 'docs/*.lean', 'docs/lakefile.toml') }}
 
       - name: Pin source links to checked-out commit
         shell: bash

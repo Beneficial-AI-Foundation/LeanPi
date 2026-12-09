@@ -9,9 +9,6 @@ open Verso.Output.Html
 
 namespace LeanPiDocs
 
-/-- The commit of LeanPi that source links name when `source-revision` does not exist. -/
-def defaultSourceRevision : String := "2d5d549f5a374d50991681def90b1e8d3166f4b2"
-
 /-- Placeholder replaced at render time by `sourceRevision`, so a compiled book never
 hardcodes a stale commit. -/
 def revisionPlaceholder : String := "{revision}"
@@ -20,13 +17,21 @@ def revisionPlaceholder : String := "{revision}"
 def repositorySourceUrl : String :=
   "https://github.com/Beneficial-AI-Foundation/LeanPi/blob/" ++ revisionPlaceholder ++ "/"
 
-/-- The commit that source links to this repository name: the content of `source-revision` in
-the directory where the site is rendered (`docs/`), or `defaultSourceRevision` when absent. -/
+/-- Use the Pages revision pin when present and the checkout's HEAD for local renders. -/
 def sourceRevision : IO String := do
   let path : System.FilePath := "source-revision"
-  unless (← path.pathExists) do
-    return defaultSourceRevision
-  let revision := (← IO.FS.readFile path).trimAscii.toString
+  let revision ← if ← path.pathExists then
+    IO.FS.readFile path
+  else do
+    let localEnv ← IO.Process.output { cmd := "git", args := #["rev-parse", "--local-env-vars"] }
+    unless localEnv.exitCode == 0 do
+      throw <| IO.userError s!"Cannot resolve the source checkout: {localEnv.stderr}"
+    let env := (localEnv.stdout.splitOn "\n").filter (!·.isEmpty) |>.toArray.map (·, none)
+    let result ← IO.Process.output { cmd := "git", args := #["rev-parse", "HEAD"], cwd := "..", env }
+    unless result.exitCode == 0 do
+      throw <| IO.userError s!"Set docs/source-revision to the source commit: {result.stderr}"
+    pure result.stdout
+  let revision := revision.trimAscii.toString
   unless revision.length == 40 && revision.toList.all (fun c => c.isDigit || ('a' ≤ c && c ≤ 'f')) do
     throw <| IO.userError
       s!"source-revision must hold one 40-digit lowercase hexadecimal commit hash, found {repr revision}"
@@ -63,10 +68,8 @@ the elaborator in `docs/`, whose parent is the repository root) and the public U
 def moduleSource (modName : String) : Option (String × String) := do
   let modulePath := modName.replace "." "/" ++ ".lean"
   let repoPath ←
-    if modName.startsWith "LeanPi." || modName == "LeanPi" || modName == "Main" then
-      some ("src/lean/Code/" ++ modulePath)
-    else if modName.startsWith "Specs." || modName.startsWith "Proofs." then
-      some ("src/lean/" ++ modulePath)
+    if modName.startsWith "CODE." || modName.startsWith "SPEC." || modName.startsWith "PROOF." then
+      some ("SRC/LEAN/" ++ modulePath)
     else if modName.startsWith "LeanPiDocs." || modName == "LeanPiDocs" then
       some ("docs/" ++ modulePath)
     else none
@@ -418,16 +421,16 @@ private def declarationCardCss : String := r#"
 "#
 
 private def provenanceForSource (sourcePath : String) : String :=
-  if (sourcePath.splitOn "/src/lean/Specs/SecondarySpecs/Models/LockModel.lean").length > 1 ||
-      (sourcePath.splitOn "/src/lean/Proofs/Models/ConfigLockKernel.lean").length > 1 ||
-      (sourcePath.splitOn "/src/lean/Proofs/Models/AuthLockKernel.lean").length > 1 ||
-      (sourcePath.splitOn "/src/lean/Proofs/Models/AuthLockRefines.lean").length > 1 then "Lean spec"
-  else if (sourcePath.splitOn "/src/lean/Specs/SecondarySpecs/Runtime/").length > 1 then "Lean spec"
-  else if (sourcePath.splitOn "/src/lean/Specs/").length > 1 then "Veil model"
+  if (sourcePath.splitOn "/SRC/LEAN/SPEC/LeanPiSpec/Definitions/Models/LockModel.lean").length > 1 ||
+      (sourcePath.splitOn "/SRC/LEAN/PROOF/LeanPiProofs/Models/ConfigLockKernel.lean").length > 1 ||
+      (sourcePath.splitOn "/SRC/LEAN/PROOF/LeanPiProofs/Models/AuthLockKernel.lean").length > 1 ||
+      (sourcePath.splitOn "/SRC/LEAN/PROOF/LeanPiProofs/Models/AuthLockRefines.lean").length > 1 then "Lean spec"
+  else if (sourcePath.splitOn "/SRC/LEAN/SPEC/LeanPiSpec/Definitions/Runtime/").length > 1 then "Lean spec"
+  else if (sourcePath.splitOn "/SRC/LEAN/SPEC/LeanPiSpec/").length > 1 then "Veil model"
   else if (sourcePath.splitOn "Theorems.lean").length > 1 then "Theorems"
   else if (sourcePath.splitOn "Traces.lean").length > 1 then "Traces"
-  else if (sourcePath.splitOn "/src/lean/Code/LeanPi/Lifecycle.lean").length > 1 ||
-      (sourcePath.splitOn "/src/lean/Code/LeanPi/Lock.lean").length > 1 then "Kernel"
+  else if (sourcePath.splitOn "/SRC/LEAN/CODE/LeanPi/Lifecycle.lean").length > 1 ||
+      (sourcePath.splitOn "/SRC/LEAN/CODE/LeanPi/Lock.lean").length > 1 then "Kernel"
   else "LeanPi"
 
 block_extension Block.declarationCard (name part sourcePath : String) where
@@ -560,7 +563,7 @@ def pair : DirectiveExpanderOf DeclarationConfig
 
 Every Lean snippet in the book (including private declarations, `#guard` and `#guard_msgs`
 pins, and Veil models in `LeanPiSpec`) uses SubVerso's `Highlighted` AST, with live token
-hovers except where noted below. Standard `LeanPi.*` and `Specs.SecondarySpecs.Models.LockModel` modules load through Lake's
+hovers except where noted below. Standard `CODE.LeanPi.*` and `SPEC.LeanPiSpec.Definitions.Models.LockModel` modules load through Lake's
 `:highlighted` facet. Veil specification and refinement modules (`Smoke`, `Lifecycle`,
 `ConfigLock`, `AuthLock`, `ConfigLockAll`, `ConfigLockKernel`) extract once with `cvc5`'s
 shared library loaded and cache the resulting SubVerso JSON under
@@ -614,50 +617,46 @@ private def readVerifiedSlice (repoPath : String) (startLine endLine : Nat) (exp
 private def repoPathToModule (repoPath : String) : Except String String := do
   unless repoPath.endsWith ".lean" do
     throw s!"Expected a .lean source file, got {repoPath}"
-  let path ←
-    if repoPath.startsWith "src/lean/Code/" then
-      pure (repoPath.drop "src/lean/Code/".length).toString
-    else if repoPath.startsWith "src/lean/" then
-      pure (repoPath.drop "src/lean/".length).toString
-    else
-      throw s!"Expected a source file under src/lean/, got {repoPath}"
+  unless repoPath.startsWith "SRC/LEAN/" do
+    throw s!"Expected a source file under SRC/LEAN/, got {repoPath}"
+  let path := (repoPath.drop "SRC/LEAN/".length).toString
   let stem := SubVerso.Compat.String.take path (path.length - 5)
   pure (stem.replace "/" ".")
 
 private def isVeilSpecModule (modName : String) : Bool :=
-  modName == "Specs.SecondarySpecs.Models.Smoke" ||
-  modName == "Specs.SecondarySpecs.Models.Lifecycle" ||
-  modName == "Specs.SecondarySpecs.Models.ConfigLock" ||
-  modName == "Specs.SecondarySpecs.Models.AuthLock" ||
-  modName == "Specs.SecondarySpecs.Models.ConfigLockAll" ||
-  modName == "Proofs.Models.ConfigLockKernel"
+  modName == "SPEC.LeanPiSpec.Definitions.Models.Smoke" ||
+  modName == "SPEC.LeanPiSpec.Definitions.Models.Lifecycle" ||
+  modName == "SPEC.LeanPiSpec.Definitions.Models.ConfigLock" ||
+  modName == "SPEC.LeanPiSpec.Definitions.Models.AuthLock" ||
+  modName == "SPEC.LeanPiSpec.Definitions.Models.ConfigLockAll" ||
+  modName == "PROOF.LeanPiProofs.Models.ConfigLockKernel"
 
 private def veilSpecDepSources : String → List String
-  | "Specs.SecondarySpecs.Models.Smoke" | "Specs.SecondarySpecs.Models.ConfigLockAll" => []
-  | "Specs.SecondarySpecs.Models.Lifecycle" => ["../src/lean/Code/LeanPi/Lifecycle.lean"]
-  | "Specs.SecondarySpecs.Models.ConfigLock" =>
-      ["../src/lean/Code/LeanPi/Lock.lean", "../src/lean/Specs/SecondarySpecs/Models/LockModel.lean"]
-  | "Specs.SecondarySpecs.Models.AuthLock" =>
-      ["../src/lean/Code/LeanPi/Lock.lean", "../src/lean/Specs/SecondarySpecs/Models/LockModel.lean", "../src/lean/Specs/SecondarySpecs/Slow/AuthLockThreshold.lean"]
-  | "Proofs.Models.ConfigLockKernel" =>
-      ["../src/lean/Code/LeanPi/Lock.lean", "../src/lean/Proofs/Code/LockTheorems.lean", "../src/lean/Specs/SecondarySpecs/Runtime/Lock.lean",
-       "../src/lean/Specs/SecondarySpecs/Models/ConfigLockSystem.lean", "../src/lean/Specs/SecondarySpecs/Models/LockModel.lean",
-       "../src/lean/Specs/SecondarySpecs/Models/ConfigLockAll.lean"]
+  | "SPEC.LeanPiSpec.Definitions.Models.Smoke" | "SPEC.LeanPiSpec.Definitions.Models.ConfigLockAll" => []
+  | "SPEC.LeanPiSpec.Definitions.Models.Lifecycle" => ["../SRC/LEAN/CODE/LeanPi/Lifecycle.lean"]
+  | "SPEC.LeanPiSpec.Definitions.Models.ConfigLock" =>
+      ["../SRC/LEAN/CODE/LeanPi/Lock.lean", "../SRC/LEAN/SPEC/LeanPiSpec/Definitions/Models/LockModel.lean"]
+  | "SPEC.LeanPiSpec.Definitions.Models.AuthLock" =>
+      ["../SRC/LEAN/CODE/LeanPi/Lock.lean", "../SRC/LEAN/SPEC/LeanPiSpec/Definitions/Models/LockModel.lean", "../SRC/LEAN/SPEC/LeanPiSpec/SECONDARY_SPECS/Slow/AuthLockThreshold.lean"]
+  | "PROOF.LeanPiProofs.Models.ConfigLockKernel" =>
+      ["../SRC/LEAN/CODE/LeanPi/Lock.lean", "../SRC/LEAN/PROOF/LeanPiProofs/Code/LockTheorems.lean", "../SRC/LEAN/SPEC/LeanPiSpec/Definitions/Runtime/Lock.lean",
+       "../SRC/LEAN/SPEC/LeanPiSpec/Definitions/Models/ConfigLockSystem.lean", "../SRC/LEAN/SPEC/LeanPiSpec/Definitions/Models/LockModel.lean",
+       "../SRC/LEAN/SPEC/LeanPiSpec/Definitions/Models/ConfigLockAll.lean"]
   | _ => []
 
 private def veilSpecDepTargets : String → Array String
-  | "Specs.SecondarySpecs.Models.Smoke" | "Specs.SecondarySpecs.Models.ConfigLockAll" => #["cvc5", "Veil"]
-  | "Specs.SecondarySpecs.Models.Lifecycle" => #["cvc5", "Veil", "LeanPi.Lifecycle"]
-  | "Specs.SecondarySpecs.Models.ConfigLock" | "Specs.SecondarySpecs.Models.AuthLock" => #["cvc5", "Veil", "Specs.SecondarySpecs.Models.LockModel"]
-  | "Proofs.Models.ConfigLockKernel" =>
-      #["cvc5", "Veil", "Proofs.Code.LockTheorems", "Specs.SecondarySpecs.Models.LockModel",
-        "Specs.SecondarySpecs.Models.ConfigLockAll", "Specs.SecondarySpecs.Models.ConfigLockSystem"]
+  | "SPEC.LeanPiSpec.Definitions.Models.Smoke" | "SPEC.LeanPiSpec.Definitions.Models.ConfigLockAll" => #["cvc5", "Veil"]
+  | "SPEC.LeanPiSpec.Definitions.Models.Lifecycle" => #["cvc5", "Veil", "CODE.LeanPi.Lifecycle"]
+  | "SPEC.LeanPiSpec.Definitions.Models.ConfigLock" | "SPEC.LeanPiSpec.Definitions.Models.AuthLock" => #["cvc5", "Veil", "SPEC.LeanPiSpec.Definitions.Models.LockModel"]
+  | "PROOF.LeanPiProofs.Models.ConfigLockKernel" =>
+      #["cvc5", "Veil", "PROOF.LeanPiProofs.Code.LockTheorems", "SPEC.LeanPiSpec.Definitions.Models.LockModel",
+        "SPEC.LeanPiSpec.Definitions.Models.ConfigLockAll", "SPEC.LeanPiSpec.Definitions.Models.ConfigLockSystem"]
   | _ => #["cvc5", "Veil"]
 
 private def veilSpecCacheKey (modName repoPath : String) : IO String := do
   let mut parts : Array String := #["v1", modName, repoPath]
   let files :=
-    ["lean-toolchain", "lake-manifest.json", "../lake-manifest.json",
+    ["lean-toolchain", "lake-manifest.json", "../SRC/LEAN/lake-manifest.json",
      ".lake/packages/subverso/ExtractModule.lean", "../" ++ repoPath] ++
     veilSpecDepSources modName
   for f in files do
@@ -785,7 +784,7 @@ private def definedUserName (n : Name) : String :=
   else s
 
 #guard definedUserName (`LeanPi.Interactive.refusedWhileRunning) == "LeanPi.Interactive.refusedWhileRunning"
-#guard definedUserName ("_private.0.LeanPi.Settings.mintAccess".toName) == "LeanPi.Settings.mintAccess"
+#guard definedUserName ("_private.CODE.LeanPi.Settings.0.LeanPi.Settings.mintAccess".toName) == "LeanPi.Settings.mintAccess"
 
 private def lineStartCharOffset (content : String) (startLine : Nat) : Nat := Id.run do
   let lines := (content.splitOn "\n").toArray
@@ -940,10 +939,10 @@ instance {m : Type → Type} [Monad m] [MonadError m] [MonadLiftT CoreM m] :
      <*> .named `hash .string false
 
 /-- Modules whose cards show the checked source text without hovers. Hovers for them need
-`Specs.SecondarySpecs.Models.AuthLockAll` built, and that build peaks near 27 GB of memory, above the 16 GB
+`SPEC.LeanPiSpec.Definitions.Models.AuthLockAll` built, and that build peaks near 27 GB of memory, above the 16 GB
 GitHub runner that publishes the book. -/
 private def isPlainSourceModule (modName : String) : Bool :=
-  modName == "Proofs.Models.AuthLockKernel" || modName == "Proofs.Models.AuthLockRefines"
+  modName == "PROOF.LeanPiProofs.Models.AuthLockKernel" || modName == "PROOF.LeanPiProofs.Models.AuthLockRefines"
 
 private def loadHighlightedSliceCard (cfg : RangePairConfig) : DocElabM (TSyntax `term) := do
   let (content, expected) ← match ← liftM (m := IO) (readVerifiedSlice cfg.path cfg.startLine cfg.endLine cfg.hash).toBaseIO with

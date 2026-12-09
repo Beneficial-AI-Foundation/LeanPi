@@ -19,27 +19,27 @@ cd "$(dirname "$0")/.."
 # Allow-lists. Each rule is one line; to change a rule, edit or add a line.
 # ---------------------------------------------------------------------------
 
-# Words that may not appear (whole word) in src/lean/Code/LeanPi.lean, src/lean/Code/Main.lean or LeanPi/.
+# Words that may not appear (whole word) in SRC/LEAN/PROOF/LeanPiProofs/Audit/ConstructorAudit.lean, SRC/LEAN/CODE/LeanPi/Main.lean or LeanPi/.
 FORBIDDEN_WORDS='sorry admit axiom unsafe native_decide implemented_by csimp'
 
 # The only files that may use the `extern` attribute (any form: `@[extern ...]`,
 # `@[inline, extern ...]`, `attribute [extern ...]`); matched as a whole word.
 EXTERN_FILES='
-src/lean/Code/LeanPi/Curl.lean
-src/lean/Code/LeanPi/Rpc.lean
-src/lean/Code/LeanPi/Resources.lean
-src/lean/Code/LeanPi/Terminal.lean
-src/lean/Code/LeanPi/Frontmatter.lean
-src/lean/Code/LeanPi/FileIO.lean
-src/lean/Code/LeanPi/Tui/Input.lean
-src/lean/Code/LeanPi/Tools/Edit.lean
-src/lean/Code/LeanPi/Tui/Renderer.lean
-src/lean/Code/LeanPi/Tools/Bash.lean
+SRC/LEAN/CODE/LeanPi/Curl.lean
+SRC/LEAN/CODE/LeanPi/Rpc.lean
+SRC/LEAN/CODE/LeanPi/Resources.lean
+SRC/LEAN/CODE/LeanPi/Terminal.lean
+SRC/LEAN/CODE/LeanPi/Frontmatter.lean
+SRC/LEAN/CODE/LeanPi/FileIO.lean
+SRC/LEAN/CODE/LeanPi/Tui/Input.lean
+SRC/LEAN/CODE/LeanPi/Tools/Edit.lean
+SRC/LEAN/CODE/LeanPi/Tui/Renderer.lean
+SRC/LEAN/CODE/LeanPi/Tools/Bash.lean
 '
 
 # Witness structures with a private constructor `mk`. `<Name>.mk` must be
-# written exactly once in LeanPi/ and src/lean/Code/Main.lean. This backs up the constructor
-# audit over elaborated terms that runs when src/lean/Code/LeanPi.lean is built.
+# written exactly once in LeanPi/ and SRC/LEAN/CODE/LeanPi/Main.lean. This backs up the constructor
+# audit over elaborated terms that runs when SRC/LEAN/PROOF/LeanPiProofs/Audit/ConstructorAudit.lean is built.
 WITNESSES='
 AuditCanary
 Permit
@@ -52,41 +52,41 @@ LockClient
 # Files that may write a witness constructor without counting (the audit
 # itself and the build-time tests that try to forge one).
 WITNESS_EXEMPT_FILES='
-src/lean/Code/LeanPi.lean
-src/lean/Proofs/Code/Verified.lean
+SRC/LEAN/PROOF/LeanPiProofs/Audit/ConstructorAudit.lean
+SRC/LEAN/PROOF/LeanPiProofs/Code/Verified.lean
 '
 
 # Call-site limits, one row per identifier: "identifier: allowed files".
 # The identifier may appear (whole word) only in the allowed files under
-# LeanPi/ and src/lean/Code/Main.lean. Files under tests/ are not scanned.
+# LeanPi/ and SRC/LEAN/CODE/LeanPi/Main.lean. Files under tests/ are not scanned.
 CALL_SITE_LIMITS='
-executeBash: src/lean/Code/LeanPi/Tools/Bash.lean src/lean/Code/LeanPi/Rpc.lean
-authorizeCall: src/lean/Code/LeanPi/Guard.lean src/lean/Code/LeanPi/Agent.lean
-projectInputs: src/lean/Code/LeanPi/Settings.lean
-lifecycleStep: src/lean/Code/LeanPi/Lifecycle.lean src/lean/Specs/SecondarySpecs/Runtime/Lifecycle.lean src/lean/Proofs/Code/LifecycleTheorems.lean src/lean/Proofs/Code/LifecycleTraces.lean src/lean/Code/LeanPi/Agent.lean
-closePending: src/lean/Code/LeanPi/Transcript.lean src/lean/Proofs/Code/TranscriptTheorems.lean src/lean/Code/LeanPi/Agent.lean
-lockStep: src/lean/Code/LeanPi/Lock.lean src/lean/Specs/SecondarySpecs/Runtime/Lock.lean src/lean/Proofs/Code/LockTheorems.lean src/lean/Proofs/Code/LockTraces.lean src/lean/Code/LeanPi/Auth.lean src/lean/Code/LeanPi/Settings.lean
-closeTrailing: src/lean/Code/LeanPi/Transcript.lean src/lean/Proofs/Code/TranscriptTheorems.lean
-keepUnmatched: src/lean/Code/LeanPi/Transcript.lean src/lean/Proofs/Code/TranscriptTheorems.lean
-checkParent: src/lean/Code/LeanPi/Session.lean
-keepIneligible: src/lean/Code/LeanPi/Session.lean
-fromCompactionOnly: src/lean/Code/LeanPi/Session.lean
+executeBash: SRC/LEAN/CODE/LeanPi/Tools/Bash.lean SRC/LEAN/CODE/LeanPi/Rpc.lean
+authorizeCall: SRC/LEAN/CODE/LeanPi/Guard.lean SRC/LEAN/CODE/LeanPi/Agent.lean
+projectInputs: SRC/LEAN/CODE/LeanPi/Settings.lean
+lifecycleStep: SRC/LEAN/CODE/LeanPi/Lifecycle.lean SRC/LEAN/SPEC/LeanPiSpec/Definitions/Runtime/Lifecycle.lean SRC/LEAN/PROOF/LeanPiProofs/Code/LifecycleTheorems.lean SRC/LEAN/PROOF/LeanPiProofs/Code/LifecycleTraces.lean SRC/LEAN/CODE/LeanPi/Agent.lean
+closePending: SRC/LEAN/CODE/LeanPi/Transcript.lean SRC/LEAN/PROOF/LeanPiProofs/Code/TranscriptTheorems.lean SRC/LEAN/CODE/LeanPi/Agent.lean
+lockStep: SRC/LEAN/CODE/LeanPi/Lock.lean SRC/LEAN/SPEC/LeanPiSpec/Definitions/Runtime/Lock.lean SRC/LEAN/PROOF/LeanPiProofs/Code/LockTheorems.lean SRC/LEAN/PROOF/LeanPiProofs/Code/LockTraces.lean SRC/LEAN/CODE/LeanPi/Auth.lean SRC/LEAN/CODE/LeanPi/Settings.lean
+closeTrailing: SRC/LEAN/CODE/LeanPi/Transcript.lean SRC/LEAN/PROOF/LeanPiProofs/Code/TranscriptTheorems.lean
+keepUnmatched: SRC/LEAN/CODE/LeanPi/Transcript.lean SRC/LEAN/PROOF/LeanPiProofs/Code/TranscriptTheorems.lean
+checkParent: SRC/LEAN/CODE/LeanPi/Session.lean
+keepIneligible: SRC/LEAN/CODE/LeanPi/Session.lean
+fromCompactionOnly: SRC/LEAN/CODE/LeanPi/Session.lean
 '
 
 # Kernel modules, which own their state, and the files where production applies each
 # kernel's step function. In those files every call passes `.real`, the production variant.
 KERNEL_FILES='
-src/lean/Code/LeanPi/Lock.lean
-src/lean/Code/LeanPi/Lifecycle.lean
-src/lean/Proofs/Code/LifecycleTheorems.lean
-src/lean/Proofs/Code/LifecycleTraces.lean
+SRC/LEAN/CODE/LeanPi/Lock.lean
+SRC/LEAN/CODE/LeanPi/Lifecycle.lean
+SRC/LEAN/PROOF/LeanPiProofs/Code/LifecycleTheorems.lean
+SRC/LEAN/PROOF/LeanPiProofs/Code/LifecycleTraces.lean
 '
 KERNEL_CALLS='
-lifecycleStep: src/lean/Code/LeanPi/Agent.lean
-lockStep: src/lean/Code/LeanPi/Auth.lean src/lean/Code/LeanPi/Settings.lean
+lifecycleStep: SRC/LEAN/CODE/LeanPi/Agent.lean
+lockStep: SRC/LEAN/CODE/LeanPi/Auth.lean SRC/LEAN/CODE/LeanPi/Settings.lean
 '
 
-# Words that may not appear (whole word) in a specification under Specs/ or Proofs/Models/: proof holes,
+# Words that may not appear (whole word) in a specification under SPEC/ or the model proofs: proof holes,
 # depth-bounded searches and assumed invariants. An SMT invariant check (#check_invariants) is
 # allowed only in a file that sets `veil.smt.trust false`, so that Veil rebuilds each answer as
 # a kernel-checked proof.
@@ -107,91 +107,91 @@ LEDGER_ROWS="$STAGE_A_ROWS $STAGE_B_ROWS $STAGE_C_ROWS $STAGE_D_ROWS"
 # Stage D's tagged checks, pinned by checksum as K7's boundary runs are, so that a weakened
 # replay, an edited schedule or a pin replaced by another command fails here and not only in the
 # build: one line per tag, "row part file checksum size", where the last two fields are `cksum`
-# of the source that `src/lean/Proofs/Audit/CheckStageD.lean` delimits with Lean's parser: from the end of the
+# of the source that `SRC/LEAN/PROOF/LeanPiProofs/Audit/CheckStageD.lean` delimits with Lean's parser: from the end of the
 # previous registered stage-D command in the file through the end of the tagged command. Only
 # registered tags are boundaries, and a tagged check must be a standalone command. Every stage-D
 # tag must match a line and every line a tag. After an edit to one of these checks or to the
 # definitions above it, re-read it, then update its line. The system the replays run (`step`)
-# and the theorems are checked by `lake build LeanPiSpec`, not here: fv-check builds only
+# and the theorems are checked by `project_lake build LeanPiVerificationSpec`, not here: fv-check builds only
 # `LeanPi` and parses, as `tests/run.sh` runs it (D42).
 STAGE_D_PINS='
-K10 canary src/lean/Proofs/Models/AuthLockRefines.lean 2026033940 1293
-K10 canary src/lean/Proofs/Models/AuthLockRefines.lean 3230072645 494
-K10 canary src/lean/Proofs/Models/AuthLockRefines.lean 89871487 1107
-K10 mutant src/lean/Proofs/Models/AuthLockRefines.lean 443048303 1202
-K10 verdict src/lean/Proofs/Models/AuthLockRefines.lean 1727273888 187
-K11 canary src/lean/Proofs/Models/AuthLockKernel.lean 815658693 771
-K11 failing src/lean/Proofs/Models/AuthLockKernel.lean 3203984880 129
-K11 failing src/lean/Proofs/Models/AuthLockKernel.lean 467502658 3465
-K11 failing src/lean/Proofs/Models/AuthLockKernel.lean 56901436 136
-K11 mutant src/lean/Proofs/Models/AuthLockKernel.lean 1181470178 920
-K11 passing src/lean/Proofs/Models/AuthLockKernel.lean 2338495624 199
-K8 canary src/lean/Proofs/Code/LockTraces.lean 1393701917 708
-K8 mutant src/lean/Proofs/Code/LockTraces.lean 1926910415 382
-K8 verdict src/lean/Proofs/Code/Verified.lean 2300620621 175
-K8 verdict src/lean/Proofs/Code/Verified.lean 2822682844 183
-K8 verdict src/lean/Proofs/Code/Verified.lean 371068035 177
-K8 verdict src/lean/Proofs/Code/Verified.lean 3962057065 163
-K8 verdict src/lean/Proofs/Code/Verified.lean 3968913674 175
-K8 verdict src/lean/Proofs/Code/Verified.lean 959957321 167
-K9 canary src/lean/Proofs/Models/ConfigLockKernel.lean 1033063749 1400
-K9 canary src/lean/Proofs/Models/ConfigLockKernel.lean 3707126179 966
-K9 canary src/lean/Proofs/Models/ConfigLockKernel.lean 3711943013 1810
-K9 canary src/lean/Proofs/Models/ConfigLockKernel.lean 3745074811 621
-K9 mutant src/lean/Proofs/Models/ConfigLockKernel.lean 1604145277 697
-K9 verdict src/lean/Proofs/Models/ConfigLockKernel.lean 2666033861 190
+K10 canary SRC/LEAN/PROOF/LeanPiProofs/Models/AuthLockRefines.lean 2026033940 1293
+K10 canary SRC/LEAN/PROOF/LeanPiProofs/Models/AuthLockRefines.lean 3230072645 494
+K10 canary SRC/LEAN/PROOF/LeanPiProofs/Models/AuthLockRefines.lean 89871487 1107
+K10 mutant SRC/LEAN/PROOF/LeanPiProofs/Models/AuthLockRefines.lean 443048303 1202
+K10 verdict SRC/LEAN/PROOF/LeanPiProofs/Models/AuthLockRefines.lean 1727273888 187
+K11 canary SRC/LEAN/PROOF/LeanPiProofs/Models/AuthLockKernel.lean 815658693 771
+K11 failing SRC/LEAN/PROOF/LeanPiProofs/Models/AuthLockKernel.lean 3203984880 129
+K11 failing SRC/LEAN/PROOF/LeanPiProofs/Models/AuthLockKernel.lean 467502658 3465
+K11 failing SRC/LEAN/PROOF/LeanPiProofs/Models/AuthLockKernel.lean 56901436 136
+K11 mutant SRC/LEAN/PROOF/LeanPiProofs/Models/AuthLockKernel.lean 1181470178 920
+K11 passing SRC/LEAN/PROOF/LeanPiProofs/Models/AuthLockKernel.lean 2338495624 199
+K8 canary SRC/LEAN/PROOF/LeanPiProofs/Code/LockTraces.lean 1393701917 708
+K8 mutant SRC/LEAN/PROOF/LeanPiProofs/Code/LockTraces.lean 1926910415 382
+K8 verdict SRC/LEAN/PROOF/LeanPiProofs/Code/Verified.lean 2300620621 175
+K8 verdict SRC/LEAN/PROOF/LeanPiProofs/Code/Verified.lean 2822682844 183
+K8 verdict SRC/LEAN/PROOF/LeanPiProofs/Code/Verified.lean 371068035 177
+K8 verdict SRC/LEAN/PROOF/LeanPiProofs/Code/Verified.lean 3962057065 163
+K8 verdict SRC/LEAN/PROOF/LeanPiProofs/Code/Verified.lean 3968913674 175
+K8 verdict SRC/LEAN/PROOF/LeanPiProofs/Code/Verified.lean 959957321 167
+K9 canary SRC/LEAN/PROOF/LeanPiProofs/Models/ConfigLockKernel.lean 1033063749 1400
+K9 canary SRC/LEAN/PROOF/LeanPiProofs/Models/ConfigLockKernel.lean 3707126179 966
+K9 canary SRC/LEAN/PROOF/LeanPiProofs/Models/ConfigLockKernel.lean 3711943013 1810
+K9 canary SRC/LEAN/PROOF/LeanPiProofs/Models/ConfigLockKernel.lean 3745074811 621
+K9 mutant SRC/LEAN/PROOF/LeanPiProofs/Models/ConfigLockKernel.lean 1604145277 697
+K9 verdict SRC/LEAN/PROOF/LeanPiProofs/Models/ConfigLockKernel.lean 2666033861 190
 '
 
 # Spans of this repository that a model follows by hand: "file first last checksum size", where
 # the last two fields are the output of: sed -n 'FIRST,LASTp' FILE | cksum
 # After an edit to a span, re-read the model that cites it, then update the line.
 CITED_SPANS='
-src/lean/Code/LeanPi/Agent.lean 171 234 1010245137 3108
-src/lean/Code/LeanPi/Rpc.lean 35 39 533986317 182
-src/lean/Code/LeanPi/Rpc.lean 52 72 2017113107 733
-src/lean/Code/LeanPi/Rpc.lean 106 135 664428216 1551
-src/lean/Code/LeanPi/Rpc.lean 200 202 52708475 94
-src/lean/Code/LeanPi/Rpc.lean 272 304 3522143190 1612
-src/lean/Code/LeanPi/RpcSession.lean 59 64 1503454651 216
-src/lean/Code/LeanPi/RpcSession.lean 71 81 1387862223 525
-src/lean/Code/LeanPi/RpcSession.lean 87 104 4086900709 844
-src/lean/Code/LeanPi/RpcSession.lean 134 138 3313793070 155
-src/lean/Code/LeanPi/RpcSession.lean 178 190 4161302763 451
-src/lean/Code/LeanPi/RpcSession.lean 216 257 1398650540 2520
-src/lean/Code/LeanPi/RpcSession.lean 269 377 1057622713 6114
-src/lean/Code/LeanPi/InteractiveProvider.lean 68 70 2961065805 229
-src/lean/Code/LeanPi/InteractiveProvider.lean 243 253 2088931259 686
-src/lean/Code/LeanPi/InteractiveCompaction.lean 163 163 3562035476 75
-src/lean/Code/LeanPi/Auth.lean 426 472 3113138943 2165
-src/lean/Code/LeanPi/Auth.lean 477 521 2875775311 1985
-src/lean/Code/LeanPi/Auth.lean 635 645 2249391993 584
-src/lean/Code/LeanPi/Auth.lean 658 659 1236839976 111
-src/lean/Code/LeanPi/Auth.lean 670 671 4106996838 117
-src/lean/Code/LeanPi/Auth.lean 685 691 4134799122 417
-src/lean/Code/LeanPi/OAuth.lean 125 158 773484173 1814
-src/lean/Code/LeanPi/OAuth.lean 172 178 34370288 481
-src/c/shim.c 244 279 1064587327 1498
-src/lean/Code/LeanPi/Settings.lean 42 90 3551122886 2171
-src/lean/Code/LeanPi/Settings.lean 92 94 4103929448 197
-src/lean/Code/LeanPi/Settings.lean 123 129 3446560812 353
-src/lean/Code/LeanPi/Settings.lean 134 143 805639721 529
-src/lean/Code/LeanPi/Interactive.lean 295 301 3259942911 393
-src/lean/Code/LeanPi/Interactive.lean 303 307 521786498 410
-src/lean/Code/LeanPi/Interactive.lean 471 480 1531324133 621
-src/lean/Code/LeanPi/Interactive.lean 490 495 1640833879 218
-src/lean/Code/LeanPi/Interactive.lean 512 517 834928993 360
-src/lean/Code/LeanPi/Interactive.lean 518 528 292325160 694
+SRC/LEAN/CODE/LeanPi/Agent.lean 171 234 1010245137 3108
+SRC/LEAN/CODE/LeanPi/Rpc.lean 35 39 533986317 182
+SRC/LEAN/CODE/LeanPi/Rpc.lean 52 72 2017113107 733
+SRC/LEAN/CODE/LeanPi/Rpc.lean 106 135 664428216 1551
+SRC/LEAN/CODE/LeanPi/Rpc.lean 200 202 52708475 94
+SRC/LEAN/CODE/LeanPi/Rpc.lean 272 304 3522143190 1612
+SRC/LEAN/CODE/LeanPi/RpcSession.lean 59 64 1503454651 216
+SRC/LEAN/CODE/LeanPi/RpcSession.lean 71 81 1387862223 525
+SRC/LEAN/CODE/LeanPi/RpcSession.lean 87 104 4086900709 844
+SRC/LEAN/CODE/LeanPi/RpcSession.lean 134 138 3313793070 155
+SRC/LEAN/CODE/LeanPi/RpcSession.lean 178 190 4161302763 451
+SRC/LEAN/CODE/LeanPi/RpcSession.lean 216 257 1398650540 2520
+SRC/LEAN/CODE/LeanPi/RpcSession.lean 269 377 1057622713 6114
+SRC/LEAN/CODE/LeanPi/InteractiveProvider.lean 68 70 2961065805 229
+SRC/LEAN/CODE/LeanPi/InteractiveProvider.lean 243 253 2088931259 686
+SRC/LEAN/CODE/LeanPi/InteractiveCompaction.lean 163 163 3562035476 75
+SRC/LEAN/CODE/LeanPi/Auth.lean 426 472 3113138943 2165
+SRC/LEAN/CODE/LeanPi/Auth.lean 477 521 2875775311 1985
+SRC/LEAN/CODE/LeanPi/Auth.lean 635 645 2249391993 584
+SRC/LEAN/CODE/LeanPi/Auth.lean 658 659 1236839976 111
+SRC/LEAN/CODE/LeanPi/Auth.lean 670 671 4106996838 117
+SRC/LEAN/CODE/LeanPi/Auth.lean 685 691 4134799122 417
+SRC/LEAN/CODE/LeanPi/OAuth.lean 125 158 773484173 1814
+SRC/LEAN/CODE/LeanPi/OAuth.lean 172 178 34370288 481
+SRC/LEAN/c/shim.c 244 279 1064587327 1498
+SRC/LEAN/CODE/LeanPi/Settings.lean 42 90 3551122886 2171
+SRC/LEAN/CODE/LeanPi/Settings.lean 92 94 4103929448 197
+SRC/LEAN/CODE/LeanPi/Settings.lean 123 129 3446560812 353
+SRC/LEAN/CODE/LeanPi/Settings.lean 134 143 805639721 529
+SRC/LEAN/CODE/LeanPi/Interactive.lean 295 301 3259942911 393
+SRC/LEAN/CODE/LeanPi/Interactive.lean 303 307 521786498 410
+SRC/LEAN/CODE/LeanPi/Interactive.lean 471 480 1531324133 621
+SRC/LEAN/CODE/LeanPi/Interactive.lean 490 495 1640833879 218
+SRC/LEAN/CODE/LeanPi/Interactive.lean 512 517 834928993 360
+SRC/LEAN/CODE/LeanPi/Interactive.lean 518 528 292325160 694
 '
 
 # Number of lines per file that contain the string literal ".pi" or
 # ".agents" (project and user configuration directories): "file count".
 PROJECT_DIR_LITERALS='
-src/lean/Code/LeanPi/Auth.lean 1
-src/lean/Code/LeanPi/Packages.lean 4
-src/lean/Code/LeanPi/Prompt.lean 1
-src/lean/Code/LeanPi/Settings.lean 4
-src/lean/Code/LeanPi/Powerline.lean 1
-src/lean/Code/LeanPi/Resources.lean 4
+SRC/LEAN/CODE/LeanPi/Auth.lean 1
+SRC/LEAN/CODE/LeanPi/Packages.lean 4
+SRC/LEAN/CODE/LeanPi/Prompt.lean 1
+SRC/LEAN/CODE/LeanPi/Settings.lean 4
+SRC/LEAN/CODE/LeanPi/Powerline.lean 1
+SRC/LEAN/CODE/LeanPi/Resources.lean 4
 '
 PROJECT_DIR_PATTERN='"\.pi"|"\.agents"'
 
@@ -199,19 +199,24 @@ PROJECT_DIR_PATTERN='"\.pi"|"\.agents"'
 # Files to scan.
 # ---------------------------------------------------------------------------
 
-lean_src=src/lean
-code_src=$lean_src/Code
-main_file=$code_src/Main.lean
-root_file=$code_src/LeanPi.lean
+lean_src=SRC/LEAN
+project_lake() (
+  cd "$lean_src"
+  lake "$@"
+)
+code_src=$lean_src/CODE
+proof_src=$lean_src/PROOF/LeanPiProofs
+spec_src=$lean_src/SPEC
+code_root=$code_src/LeanPi.lean
+audit_file=$proof_src/Audit/ConstructorAudit.lean
 
-# The original audit covers implementation modules and their build-time checks.
-tree_files=$(find "$code_src/LeanPi" "$lean_src/Proofs/Code" "$lean_src/Specs/SecondarySpecs/Runtime" -type f -name '*.lean' | LC_ALL=C sort)
-spec_files=$(find "$lean_src/Specs" "$lean_src/Proofs/Models" "$lean_src/Proofs/Claims" -type f -name '*.lean' | LC_ALL=C sort)
-source_files="$tree_files $main_file"
-all_files=$source_files
-if [ -f "$root_file" ]; then
-  all_files="$root_file $all_files"
-fi
+code_modules=$(find "$code_src/LeanPi" -type f -name '*.lean' | LC_ALL=C sort)
+code_proofs=$(find "$proof_src/Code" -type f -name '*.lean' | LC_ALL=C sort)
+runtime_specs=$(find "$spec_src/LeanPiSpec/Definitions/Runtime" -type f -name '*.lean' | LC_ALL=C sort)
+source_files="$code_modules $code_proofs $runtime_specs $code_src/App.lean"
+all_files="$code_root $audit_file $source_files"
+spec_files=$(find "$spec_src" "$proof_src/Models" "$proof_src/Claims" -type f -name '*.lean' | LC_ALL=C sort)
+ledger_files=$(printf '%s\n' $code_modules $code_proofs $spec_files | LC_ALL=C sort -u)
 
 # ---------------------------------------------------------------------------
 # Helpers. POSIX sh has no `local`, so helper variables use their own names.
@@ -334,12 +339,12 @@ function code(line, out, token, pos) {
 # Checks.
 # ---------------------------------------------------------------------------
 
-# 1. The root module src/lean/Code/LeanPi.lean audits constructor use while it elaborates,
+# 1. The root module SRC/LEAN/PROOF/LeanPiProofs/Audit/ConstructorAudit.lean audits constructor use while it elaborates,
 #    so building it is itself a check.
 check_build() {
   begin_check build
-  if ! lake build LeanPi; then
-    fail 'lake build LeanPi failed (see the output above)'
+  if ! project_lake build LeanPiVerification; then
+    fail 'building LeanPiVerification failed (see the output above)'
   fi
   end_check
 }
@@ -454,27 +459,33 @@ EOF
   end_check
 }
 
-# 7. The root module imports every module and Main, so the audit sees all of them.
-check_root_imports() {
-  begin_check root-imports
-  if [ ! -f "$root_file" ]; then
-    fail "$root_file is missing; it must import all implementation and code proof modules"
-    end_check
+# 7. The constructor audit imports the code root and every code proof and predicate.
+#    The code root in turn imports every implementation module.
+require_imports() {
+  ri_importer=$1
+  shift
+  if [ ! -f "$ri_importer" ]; then
+    fail "$ri_importer is missing"
     return 0
   fi
-  # Module names from lines such as `import LeanPi.Tools` or
-  # `public import LeanPi.Tools`.
-  ri_imports=$(sed -n -E 's/^[[:space:]]*(public[[:space:]]+)?(meta[[:space:]]+)?import[[:space:]]+(all[[:space:]]+)?([^[:space:]]+).*/\4/p' "$root_file")
-  for ri_file in $tree_files "$main_file"; do
-    case $ri_file in
-      "$code_src/"*) ri_stem=${ri_file#"$code_src/"} ;;
-      *) ri_stem=${ri_file#"$lean_src/"} ;;
-    esac
+  ri_imports=$(sed -n -E 's/^[[:space:]]*(public[[:space:]]+)?(meta[[:space:]]+)?import[[:space:]]+(all[[:space:]]+)?([^[:space:]]+).*/\4/p' "$ri_importer")
+  for ri_file do
+    ri_stem=${ri_file#"$lean_src/"}
     ri_module=$(printf '%s\n' "${ri_stem%.lean}" | tr / .)
     if ! printf '%s\n' "$ri_imports" | grep -qxF -e "$ri_module"; then
-      fail "src/lean/Code/LeanPi.lean does not import $ri_module ($ri_file)"
+      fail "$ri_importer does not import $ri_module ($ri_file)"
     fi
   done
+}
+
+check_root_imports() {
+  begin_check root-imports
+  require_imports "$code_root" $code_modules
+  require_imports "$audit_file" "$code_root" $code_proofs $runtime_specs
+  if [ ! -f "$code_src/App.lean" ] ||
+      [ "$(cat "$code_src/App.lean")" != 'import CODE.LeanPi.Main' ]; then
+    fail "$code_src/App.lean must contain only the import of CODE.LeanPi.Main"
+  fi
   end_check
 }
 
@@ -488,7 +499,7 @@ check_spec_words() {
   done
   sw_hits=$(search -nHF -e 'Trusting SMT solver' $spec_files)
   fail_hits '' 'a specification may not trust the SMT solver' "$sw_hits"
-  if ! FV_SPEC_FILES="$spec_files" lake lean src/lean/Proofs/Audit/CheckSmtTrust.lean; then
+  if ! FV_SPEC_FILES="$spec_files" project_lake run check-smt-trust; then
     fail 'SMT trust option check failed'
   fi
   end_check
@@ -502,22 +513,15 @@ check_no_veil() {
   end_check
 }
 
-# The executable entry keeps its proof pins and the audit root still sees all code proofs.
-# No other implementation module imports a proof, and no implementation module imports a model.
+# The executable and implementation load only the code layer.
 check_source_layers() {
   begin_check source-layers
   sl_import='^[[:space:]]*(public[[:space:]]+)?(meta[[:space:]]+)?import[[:space:]]+(all[[:space:]]+)?'
   sl_code=$(find "$code_src" -type f -name '*.lean' | LC_ALL=C sort)
-  sl_specs=$(find "$lean_src/Specs" -type f -name '*.lean' | LC_ALL=C sort)
-  sl_hits=$(search -nH -E -e "${sl_import}(Specs|Proofs[.](Models|Claims))([.]|[[:space:]]|\$)" $sl_code)
-  sl_runtime_import="^[^:]+:[0-9]+:${sl_import#^}Specs[.]SecondarySpecs[.]Runtime[.]"
-  sl_other=$(printf '%s\n' "$sl_hits" | search -v -E -e "$sl_runtime_import")
-  fail_hits '' 'code may not import a model or its proof' "$sl_other"
-  sl_runtime=$(printf '%s\n' "$sl_hits" | search -E -e "$sl_runtime_import")
-  fail_hits "$root_file" 'only the audit root may import specification predicates directly' "$sl_runtime"
-  sl_hits=$(search -nH -E -e "${sl_import}Proofs([.]|[[:space:]]|\$)" $sl_code)
-  fail_hits "$main_file $root_file" 'only Main and the audit root may import code proofs' "$sl_hits"
-  sl_hits=$(search -nH -E -e "${sl_import}Proofs([.]|[[:space:]]|\$)" $sl_specs)
+  sl_specs=$(find "$spec_src" -type f -name '*.lean' | LC_ALL=C sort)
+  sl_hits=$(search -nH -E -e "${sl_import}(SPEC|PROOF)([.]|[[:space:]]|$)" $sl_code)
+  fail_hits '' 'code may not import a specification or proof' "$sl_hits"
+  sl_hits=$(search -nH -E -e "${sl_import}PROOF([.]|[[:space:]]|$)" $sl_specs)
   fail_hits '' 'a specification may not import a proof' "$sl_hits"
   end_check
 }
@@ -566,7 +570,7 @@ ROWS
 
 # ledger_tag ID PART : the `-- ledger: ID PART` tags, as `grep -nH` hits.
 ledger_tag() {
-  search -nH -E -e "^-- ledger: $1 $2\$" $tree_files $spec_files
+  search -nH -E -e "^-- ledger: $1 $2\$" $ledger_files
 }
 
 # Read one tagged command. A message pin has an expected diagnostic followed by
@@ -661,7 +665,7 @@ $ct_hits
 HITS
 }
 
-# Stage D's tagged checks match STAGE_D_PINS one for one. `src/lean/Proofs/Audit/CheckStageD.lean` parses each
+# Stage D's tagged checks match STAGE_D_PINS one for one. `SRC/LEAN/PROOF/LeanPiProofs/Audit/CheckStageD.lean` parses each
 # file with Lean's parser and writes, per registered tag, the source from the end of the previous
 # registered tag's command through the end of the tagged command; the checksum is taken of that.
 check_stage_d_pins() {
@@ -684,7 +688,7 @@ HITS
   done
   sd_tags=$(printf '%s\n' "$sd_tags" | grep -v '^$' | LC_ALL=C sort -k1,1 -k2,2n)
   sd_dir=$(mktemp -d)
-  if ! FV_STAGE_D_TAGS="$sd_tags" FV_STAGE_D_OUT="$sd_dir" lake lean src/lean/Proofs/Audit/CheckStageD.lean; then
+  if ! FV_STAGE_D_TAGS="$sd_tags" FV_STAGE_D_OUT="$sd_dir" project_lake run check-stage-d; then
     fail 'stage-D pin check failed (see the output above)'
   fi
   sd_found=
@@ -838,7 +842,7 @@ check_ledger() {
   done <<ROWS
 $lg_rows
 ROWS
-  if ! FV_MUTANT_TAGS="$lg_mutant_tags" lake lean src/lean/Proofs/Audit/CheckMutants.lean; then
+  if ! FV_MUTANT_TAGS="$lg_mutant_tags" project_lake run check-mutants; then
     fail "mutant guard check failed"
   fi
   check_stage_d_pins

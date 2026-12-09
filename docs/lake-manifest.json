@@ -6,7 +6,7 @@
    "name": "LeanPi",
    "manifestFile": "lake-manifest.json",
    "inherited": false,
-   "dir": "..",
+   "dir": "../SRC/LEAN",
    "copy": false,
    "configFile": "lakefile.lean"},
   {"url": "https://github.com/leanprover/verso-slides",

@@ -1,9 +1,9 @@
 import VersoManual
 import VersoBlueprint
-import LeanPi.Guard
-import LeanPi.Settings
-import LeanPi.PackageSource
-import LeanPi.Auth
+import CODE.LeanPi.Guard
+import CODE.LeanPi.Settings
+import CODE.LeanPi.PackageSource
+import CODE.LeanPi.Auth
 import LeanPiDocs.Code
 
 open Verso.Genre
@@ -19,8 +19,8 @@ Before multiple threads or competing processes enter, LeanPi enforces four singl
 
 When a language model reply asks to run a tool, LeanPi checks five conditions before calling the tool body: the reply did not hit the output token limit (which could cut off JSON arguments), the run was not aborted before guards ran, the tool matches an active registered name with no namespace, every extension guard returned `none` without throwing, and the run was not aborted while the guards ran.
 
-`src/lean/Code/LeanPi/Guard.lean` puts that gate behind a private-constructor witness `Permit` indexed by the specific `ToolCall`.
-Every built-in tool runner in `src/lean/Code/LeanPi/Tools.lean` and every extension tool `invoke` function requires a `Permit call` argument, and `LeanPi.Audit.run` checks that only `Guard.authorizeCall` constructs one.
+`SRC/LEAN/CODE/LeanPi/Guard.lean` puts that gate behind a private-constructor witness `Permit` indexed by the specific `ToolCall`.
+Every built-in tool runner in `SRC/LEAN/CODE/LeanPi/Tools.lean` and every extension tool `invoke` function requires a `Permit call` argument, and `LeanPi.Audit.run` checks that only `Guard.authorizeCall` constructs one.
 
 ::::definition "guard_permit" (lean := "LeanPi.Guard.Permit")
 :::LeanPiDocs.pair LeanPi.Guard.Permit -docstrings -comments
@@ -79,17 +79,17 @@ If no guard denies the call, it reads the abort flag again after the guards and 
 :::
 ::::
 
-`src/lean/Proofs/Code/Verified.lean` pins `firstDenial_none` to `[propext, Quot.sound]`, `checkGate_ok` to `[propext]`, and `checkGate` itself to `[]`.
+`SRC/LEAN/PROOF/LeanPiProofs/Code/Verified.lean` pins `firstDenial_none` to `[propext, Quot.sound]`, `checkGate_ok` to `[propext]`, and `checkGate` itself to `[]`.
 In `Agent.execute`, a rejected call returns an error tool result, and a `.blocked` rejection skips `afterToolCall` hooks.
-Three boundaries sit outside these theorems: `firstDenial_none` covers only the pure `Id` instantiation (not `IO` short-circuiting), `authorizeCall` feeding real abort reads and guard results is checked by review and `src/lean/Tests/AgentTests.lean`, and RPC's direct user `bash` command (`src/lean/Code/LeanPi/Rpc.lean:287-304`) calls `Tools.executeBash` without a `Permit` because the user runs it directly.
+Three boundaries sit outside these theorems: `firstDenial_none` covers only the pure `Id` instantiation (not `IO` short-circuiting), `authorizeCall` feeding real abort reads and guard results is checked by review and `SRC/LEAN/Tests/AgentTests.lean`, and RPC's direct user `bash` command (`SRC/LEAN/CODE/LeanPi/Rpc.lean:287-304`) calls `Tools.executeBash` without a `Permit` because the user runs it directly.
 
 # Untrusted project isolation
 
 A cloned repository can contain a `.pi/settings.json` file that sets `shellPath`, `shellCommandPrefix`, `packages`, or `defaultTools`, along with project skills, prompts, and themes.
 Running LeanPi inside an untrusted checkout must not apply those project overrides.
 
-`src/lean/Code/LeanPi/Settings.lean` places a repository root and its parsed `.pi/settings.json` object behind a private-constructor witness `ProjectAccess`.
-`Settings.load` passes `project.map (·.settings)` to `resolve`, and `src/lean/Code/LeanPi/Resources.lean` reads project resource roots only through `Option ProjectAccess`.
+`SRC/LEAN/CODE/LeanPi/Settings.lean` places a repository root and its parsed `.pi/settings.json` object behind a private-constructor witness `ProjectAccess`.
+`Settings.load` passes `project.map (·.settings)` to `resolve`, and `SRC/LEAN/CODE/LeanPi/Resources.lean` reads project resource roots only through `Option ProjectAccess`.
 
 ::::definition "settings_project_access" (lean := "LeanPi.Settings.ProjectAccess")
 :::LeanPiDocs.pair LeanPi.Settings.ProjectAccess -docstrings -comments
@@ -112,7 +112,7 @@ This follows directly by definitional equality (`rfl`) on the `false` branch.
 ::::
 
 ::::definition "settings_mint_access" (uses := "settings_project_access, settings_project_inputs")
-:::LeanPiDocs.rangePair "LeanPi.Settings.mintAccess" (path := "src/lean/Code/LeanPi/Settings.lean") (startLine := 213) (endLine := 216) (hash := "ae5d7bfbc2a7c754")
+:::LeanPiDocs.rangePair "LeanPi.Settings.mintAccess" (path := "SRC/LEAN/CODE/LeanPi/Settings.lean") (startLine := 213) (endLine := 216) (hash := "ae5d7bfbc2a7c754")
 Private `mintAccess` maps the `Option (FilePath × Json)` produced by `projectInputs` through `ProjectAccess.mk`.
 Because `mintAccess` is private and pinned in `LeanPi.Audit.witnesses`, no other module can construct a `ProjectAccess`.
 :::
@@ -125,8 +125,8 @@ This also follows directly by `rfl`, unfolding `mintAccess` and `projectInputs`.
 :::
 ::::
 
-Both theorems are pinned to `[propext, Classical.choice, Quot.sound]` in `src/lean/Proofs/Code/Verified.lean`, alongside negative checks that `ProjectAccess` cannot be constructed outside `src/lean/Code/LeanPi/Settings.lean`.
-Four paths sit outside `ProjectAccess`: `Settings.load` still reads `sessionDir` from `.pi/settings.json` regardless of trust to match Pi (`src/lean/Code/LeanPi/Settings.lean:294-296`), `readConfig` still acquires the config lock when reading an existing `.pi/settings.json`, `Prompt.context` reads `AGENTS.md` and `CLAUDE.md`, and Powerline runs `git` status.
+Both theorems are pinned to `[propext, Classical.choice, Quot.sound]` in `SRC/LEAN/PROOF/LeanPiProofs/Code/Verified.lean`, alongside negative checks that `ProjectAccess` cannot be constructed outside `SRC/LEAN/CODE/LeanPi/Settings.lean`.
+Four paths sit outside `ProjectAccess`: `Settings.load` still reads `sessionDir` from `.pi/settings.json` regardless of trust to match Pi (`SRC/LEAN/CODE/LeanPi/Settings.lean:294-296`), `readConfig` still acquires the config lock when reading an existing `.pi/settings.json`, `Prompt.context` reads `AGENTS.md` and `CLAUDE.md`, and Powerline runs `git` status.
 Computing the `trusted` boolean from `trust.json` (`storedTrust`) is `IO` outside these theorems.
 
 # Package source parsing
@@ -160,7 +160,7 @@ Unfolds `parse` and splits on each branch.
 The `.npm` branch follows directly from the guard rejecting empty or `-`-prefixed specs; the `.git` branch delegates to `gitSource_safe`, `gitTail_safe`, and `checkGit_eq_some`, which unpack the conjunction checked by `checkGit` and `validRevision`.
 ::::
 
-`parse_safe` is pinned to `[propext, Classical.choice, Quot.sound]`, and `src/lean/Code/LeanPi/PackageSource.lean:179-186` pins `#guard` rejections for traversal and option-injection strings (including `ssh://-oProxyCommand=x@host/a/b` and `git:github.com/o/r@-main`).
+`parse_safe` is pinned to `[propext, Classical.choice, Quot.sound]`, and `SRC/LEAN/CODE/LeanPi/PackageSource.lean:179-186` pins `#guard` rejections for traversal and option-injection strings (including `ssh://-oProxyCommand=x@host/a/b` and `git:github.com/o/r@-main`).
 The theorem covers parsed text for `.git` and `.npm` results only.
 Outside `parse_safe`, `Packages.localPath` resolves `.local` installs, while `Packages.managedPath` and `Packages.gitTarget` handle managed git checkouts and on-disk symlinks.
 
@@ -169,7 +169,7 @@ Outside `parse_safe`, `Packages.localPath` resolves `.local` installs, while `Pa
 `~/.pi/agent/auth.json` stores credentials for multiple providers shared with Node.js Pi.
 Re-parsing the whole file into `Lean.Json` and re-serializing it on an OAuth refresh would rewrite sibling entries, and Lean's JSON parser equates values that JavaScript distinguishes (for example `-0` versus `0`, or a lone UTF-16 surrogate versus `U+FFFD`).
 
-`src/lean/Code/LeanPi/Auth.lean` edits `auth.json` by splicing only the target provider's entry and checking the resulting text with a proof-carrying runtime checker `checkSplice`.
+`SRC/LEAN/CODE/LeanPi/Auth.lean` edits `auth.json` by splicing only the target provider's entry and checking the resulting text with a proof-carrying runtime checker `checkSplice`.
 `Auth.writeEntries` installs a replacement file only when it holds a `CheckedSplice` witness, so the edit generator itself needs no correctness theorem.
 
 ::::definition "auth_outside_target" (lean := "LeanPi.Auth.outsideTarget")
@@ -196,7 +196,7 @@ If it does, the boolean `List.all` check gives `rawLookup b q = rawLookup a q`; 
 
 ::::definition "auth_checked_splice" (lean := "LeanPi.Auth.CheckedSplice") (uses := "auth_outside_target")
 :::LeanPiDocs.pair LeanPi.Auth.CheckedSplice -docstrings -comments
-`CheckedSplice locked provider value` is a private-constructor witness carrying the candidate `text` together with five proofs: `provider` is ASCII (preventing surrogate decoding collisions), `(parseDoc text).isOk = true` and `(parseDoc locked).isOk = true` (where `parseDoc` in `src/lean/Code/LeanPi/Auth.lean` parses one JSON object and rejects duplicate keys and trailing tokens, tested by `#guard`), every key `q ≠ provider` keeps its exact `(rawKey, rawValue)` pair while `provider`'s raw value equals `value.map Json.compress`, and `outsideTarget locked provider text = true`.
+`CheckedSplice locked provider value` is a private-constructor witness carrying the candidate `text` together with five proofs: `provider` is ASCII (preventing surrogate decoding collisions), `(parseDoc text).isOk = true` and `(parseDoc locked).isOk = true` (where `parseDoc` in `SRC/LEAN/CODE/LeanPi/Auth.lean` parses one JSON object and rejects duplicate keys and trailing tokens, tested by `#guard`), every key `q ≠ provider` keeps its exact `(rawKey, rawValue)` pair while `provider`'s raw value equals `value.map Json.compress`, and `outsideTarget locked provider text = true`.
 :::
 ::::
 
@@ -207,5 +207,5 @@ When `checkSplice` returns `none`, `Auth.writeEntries` refuses to replace `auth.
 :::
 ::::
 
-`src/lean/Proofs/Code/Verified.lean` pins `checkSplice` to `[propext, Classical.choice, Quot.sound]` and `siblings_of_check` to `[propext, Quot.sound]`, and `src/lean/Code/LeanPi/Auth.lean:340-375` pins build-time `#guard` checks rejecting changes to `-0`, lone surrogates, key order, sibling whitespace, duplicate keys, and byte order marks.
+`SRC/LEAN/PROOF/LeanPiProofs/Code/Verified.lean` pins `checkSplice` to `[propext, Classical.choice, Quot.sound]` and `siblings_of_check` to `[propext, Quot.sound]`, and `SRC/LEAN/CODE/LeanPi/Auth.lean:340-375` pins build-time `#guard` checks rejecting changes to `-0`, lone surrogates, key order, sibling whitespace, duplicate keys, and byte order marks.
 `CheckedSplice` governs edits to an existing locked `auth.json`; initial creation of an absent `auth.json` (`ensureAuthFile` before locking in `storeOAuth`) is a separate path outside `CheckedSplice`, and lock ownership during the rename is checked separately in Chapter 7.

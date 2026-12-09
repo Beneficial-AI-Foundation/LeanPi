@@ -17,7 +17,7 @@ import threading
 
 ROOT = Path(__file__).resolve().parents[1]
 MOCK = runpy.run_path(str(ROOT / "tests/mock.py"))["Mock"]
-LEAN = [str(ROOT / ".lake/build/bin/leanpi")]
+LEAN = [str(ROOT / "SRC/LEAN/.lake/build/bin/leanpi")]
 PI = Path.home() / ".local/bin/pi"
 MODEL = ["--model", "local-compat/wire-fixture"]
 PROMPT = "check compatibility"

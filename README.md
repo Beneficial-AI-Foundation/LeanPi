@@ -23,17 +23,17 @@ These steps are for an Apple Silicon Mac. The build expects Homebrew in `/opt/ho
    curl -sSf https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain none
    source "$HOME/.elan/env"
    ```
-   The repository pins Lean 4.35.0 in `lean-toolchain`, and the first build downloads it.
+   The repository pins Lean 4.35.0 in `SRC/LEAN/lean-toolchain`, and the first build downloads it.
 4. **Get the code.** Clone the repository, or use an existing checkout:
    ```sh
    git clone https://github.com/Beneficial-AI-Foundation/LeanPi.git ~/LeanPi
    cd ~/LeanPi && git switch main && git pull
    ```
-5. **Build.** In the checkout, run `lake build`. The first build takes several minutes. The binary is `.lake/build/bin/leanpi`.
+5. **Build.** In the checkout, run `(cd SRC/LEAN && lake build)`. The first build takes several minutes. The binary is `SRC/LEAN/.lake/build/bin/leanpi`.
 6. **Put it on your PATH.**
    ```sh
    mkdir -p ~/.local/bin
-   ln -sf "$PWD/.lake/build/bin/leanpi" ~/.local/bin/leanpi
+   ln -sf "$PWD/SRC/LEAN/.lake/build/bin/leanpi" ~/.local/bin/leanpi
    ```
    Open a new terminal and run `command -v leanpi`. If it prints nothing, add `export PATH="$HOME/.local/bin:$PATH"` to `~/.zshrc`, open another new terminal and check again.
 7. **Sign in.** If Pi is already signed in to OpenAI Codex (ChatGPT), skip this step: LeanPi uses the same login. Otherwise run `leanpi --login openai-codex`, and the user completes the sign-in in the browser. To use an API key instead, export `ANTHROPIC_API_KEY` or `OPENAI_API_KEY` in the shell, and in `~/.zshrc` for new terminals, then pass the matching `--provider anthropic` or `--provider openai` to `leanpi`. [Sign in and API keys](#sign-in-and-api-keys) has the details.
@@ -89,9 +89,9 @@ In the TUI, `/model` changes the model and its provider. If LeanPi prints `No AP
 
 ## Update and uninstall
 
-- Update: `leanpi --update` (or `leanpi update`). It runs `scripts/update.sh` in the checkout the binary was built from: `git pull --ff-only`, then `lake build`. The link in `~/.local/bin` then runs the new build. A build from before this command existed needs `cd ~/LeanPi && git pull && lake build` once.
+- Update: `leanpi --update` (or `leanpi update`). It runs `scripts/update.sh` in the checkout the binary was built from: `git pull --ff-only`, then `(cd SRC/LEAN && lake build)`. The link in `~/.local/bin` then runs the new build. For an installation that still points to the old root build directory, pull the changes and run `sh scripts/update.sh` from the checkout once. It builds the new executable and forwards the old build path to it.
 - Update Pi packages: `leanpi update-packages` updates every installed package, `leanpi update-packages <source>` one. Pi's `leanpi update --extensions` still works.
-- Try an unmerged branch: `git switch <branch> && lake build`. Switch back to `main` and rebuild to return.
+- Try an unmerged branch: `git switch <branch> && (cd SRC/LEAN && lake build)`. Switch back to `main` and rebuild to return.
 - Uninstall: `rm ~/.local/bin/leanpi`, then delete the checkout if you like.
 
 ## What LeanPi shares with Pi
@@ -107,6 +107,6 @@ PI_CODING_AGENT_DIR=~/.leanpi-sandbox leanpi
 
 ## Development
 
-[Lean source layout](src/lean/README.md) explains where to find the implementation, models and proofs.
+[Lean source layout](SRC/LEAN/README.md) explains where to find the implementation, models and proofs.
 
 `LEANPI_LIVE=0 tests/run.sh` runs the offline test suite. `python3 -I tests/rpc.py --oracle` compares LeanPi with an installed Pi.

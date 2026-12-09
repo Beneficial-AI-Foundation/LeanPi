@@ -24,7 +24,7 @@ prompt = "powerline fixture"
 response = "Powerline fixture passed"
 editor_marker = "powerline editor marker"
 notification = "[Powerline fixture notice]"
-fixture = [ROOT / ".lake/build/bin/leanpi-agent-tests", "extension"]
+fixture = [ROOT / "SRC/LEAN/.lake/build/bin/leanpi-agent-tests", "extension"]
 
 # Both fullscreen renderers repaint entire rows with CUP followed by EL.
 paint = re.compile(r"\x1b\[(\d+);1H\x1b\[2K(.*?)(?=\x1b\[\d+;\d+H|\x1b\[\?25[hl]|\Z)", re.S)

@@ -22,7 +22,7 @@ rev = "v4.35.0"
 
 [[require]]
 name = "LeanPi"
-path = ".."
+path = "../SRC/LEAN"
 
 [[lean_lib]]
 name = "LeanPiDocs"

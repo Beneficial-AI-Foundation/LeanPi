@@ -19,8 +19,8 @@ import termios
 import threading
 import time
 
-BIN = Path(".lake/build/bin").resolve()
-SSE = Path("tests/fixtures/codex.sse").read_bytes()
+BIN = Path("SRC/LEAN/.lake/build/bin").resolve()
+SSE = Path("SRC/LEAN/testdata/codex.sse").read_bytes()
 DELTA_END = SSE.index(b'\n\n', SSE.index(b'"delta":"Hi"')) + 2
 CLAIM = {"https://api.openai.com/auth": {"chatgpt_account_id": "leanpi-test"}}
 BEARER = "leanpi-test." + base64.urlsafe_b64encode(json.dumps(CLAIM).encode()).decode().rstrip("=") + ".invalid"

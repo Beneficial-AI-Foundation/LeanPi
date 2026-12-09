@@ -10,7 +10,7 @@ import sys
 import tempfile
 
 
-BIN = Path(".lake/build/bin/leanpi").resolve()
+BIN = Path("SRC/LEAN/.lake/build/bin/leanpi").resolve()
 
 
 def run_tests():
