@@ -19,8 +19,10 @@ local fixture.
 The two writers perform one operation each on disjoint current-format entries. LeanPi
 uses its real lock controller. The model starts with no lock, treats directory creation
 and file publication as separate indivisible steps, and counts retries as taking zero
-ticks. At most one process pauses and each tick is one second. A writer can give up
-when its attempts run out.
+ticks. Each tick is one second. At most one writer can stall in a run. A stall tick
+can advance the clock only while that writer is the sole process mid-operation.
+The stall budget counts all such ticks over the run. A writer can give up when its
+attempts run out.
 
 | Check | Passing runs | Failing runs |
 | --- | --- | --- |

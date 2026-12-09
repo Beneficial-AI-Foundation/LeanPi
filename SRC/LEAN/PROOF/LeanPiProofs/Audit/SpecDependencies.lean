@@ -45,6 +45,19 @@ private def formatNames (names : List Name) : String :=
 private def specKey (name : Name) : String :=
   (name.replacePrefix `Specs .anonymous).toString
 
+private def graphUses (graph : Json) (source target : Name) : Except String Bool := do
+  let mut seen : Std.HashSet String := {}
+  let mut pending := [specKey source]
+  while let name :: rest := pending do
+    pending := rest
+    if name == specKey target then return true
+    if seen.contains name then continue
+    seen := seen.insert name
+    let node ← graph.getObjVal? name
+    let dependencies ← node.getObjValAs? (List String) "uses"
+    pending := dependencies ++ pending
+  return false
+
 /-! Run `lake run spec-dependencies` from `SRC/LEAN` after regenerating the proof graph.
 The evidence table uses the graph's classification. It also reads constants from compiled
 statements and from the evidence types and proofs.
@@ -91,11 +104,10 @@ run_cmd do
     let used := throughProofs env direct
     for (other, otherEvidence, _, otherRole) in primary do
       if spec != other && (used.contains other || used.contains otherEvidence) then
-        unless otherRole == "Primary (promoted)" do
-          throwError "specification {spec} uses primary specification {other}"
-        let node ← ofExcept (graphEntry other)
-        let users ← ofExcept (node.getObjValAs? (Array String) "used_by")
-        unless users.contains (specKey spec) do
+        let allowed ← if otherRole == "Primary (promoted)" && (graphEntry spec).isOk then
+          ofExcept (graphUses graph spec other)
+        else pure false
+        unless allowed do
           throwError "specification {spec} uses primary specification {other}"
     let dependencies := used.toList.filter fun name =>
       let owner := moduleName env name

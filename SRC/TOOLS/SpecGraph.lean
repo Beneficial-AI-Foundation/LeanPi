@@ -12,7 +12,8 @@ bodies through implementation and proof helpers. Statements, definitions and ext
 proofs do not extend the walk. An original theorem counts as the proof of its wrapper's spec.
 
 A spec with no incoming edge must be primary. A used spec can also be primary if its category
-README explains the promotion. Both kinds must match the docstring marker and module folder.
+README has a bullet with its full Lean name and the reason. Both kinds must match the
+docstring marker and module folder.
 -/
 
 private def specNamespace : Name := `Specs
@@ -33,26 +34,23 @@ private def proofTerm? (env : Environment) (name : Name) : Option Expr :=
   | some (.thmInfo info) => some info.value
   | _ => none
 
-/-- Recognize forwarded theorems under binders and casts. The flag distinguishes a direct
-wrapper from a component of a conjunction. Computed arguments are proof dependencies. -/
-private partial def wrappedTheorems (term : Expr) (bound : Nat := 0) (direct := true) :
-    List (Name × Bool) :=
+/-- Recognize a theorem forwarded directly under binders and casts. Conjunction components
+and applications with computed arguments are proof dependencies. -/
+private partial def wrappedTheorem (term : Expr) (bound : Nat := 0) : Option Name :=
   match term.consumeMData with
-  | .lam _ _ body _ => wrappedTheorems body (bound + 1) direct
+  | .lam _ _ body _ => wrappedTheorem body (bound + 1)
   | term =>
     let args := term.getAppArgs
-    if term.isAppOfArity ``And.intro 4 then
-      wrappedTheorems args[2]! bound false ++ wrappedTheorems args[3]! bound false
-    else if term.isAppOfArity ``id 2 then
-      wrappedTheorems args[1]! bound direct
+    if term.isAppOfArity ``id 2 then
+      wrappedTheorem args[1]! bound
     else if term.isAppOfArity ``Eq.mp 4 || term.isAppOfArity ``Eq.mpr 4 then
-      wrappedTheorems args[3]! bound direct
+      wrappedTheorem args[3]! bound
     else
       match term.getAppFn.consumeMData with
       | .const name _ =>
         let forwarded := (List.range bound).reverse.map Expr.bvar
-        if args.toList.map Expr.consumeMData == forwarded then [(name, direct)] else []
-      | _ => []
+        if args.toList.map Expr.consumeMData == forwarded then some name else none
+      | _ => none
 
 private def sortedNames (names : Array Name) : Array Name :=
   names.qsort (·.toString < ·.toString)
@@ -82,6 +80,16 @@ private def namesJson (names : Array Name) (format : Name → String) : Json :=
 
 private def namesCell (names : Array Name) (format : Name → String) : String :=
   if names.isEmpty then "—" else ", ".intercalate (names.toList.map fun name => s!"`{format name}`")
+
+private def firstParagraph (lines : List String) : String :=
+  let blank (line : String) := line.trimAscii.isEmpty
+  let paragraph := "\n".intercalate ((lines.dropWhile blank).takeWhile (!blank ·))
+  " ".toSlice.intercalate ((paragraph.split Char.isWhitespace).filter (!·.isEmpty) |>.toList)
+
+private def hasPromotionReason (readme : String) (spec : Name) : Bool :=
+  let bulletStart := s!"- `{spec}` "
+  (readme.splitOn "\n").any fun line =>
+    (line.trimAscii.dropPrefix? bulletStart).any fun reason => !reason.trimAscii.isEmpty
 
 def main : IO UInt32 := do
   initSearchPath (← findSysroot)
@@ -113,28 +121,18 @@ def main : IO UInt32 := do
   for (spec, proof) in proofs do
     owners := owners.insert proof spec
     proofNames := proofNames.insert proof
-  let mut candidates : Array (Name × Name × Bool) := #[]
+  let mut wraps : Std.HashMap Name Name := {}
   for spec in specs do
     let some proof := proofs[spec]? |
       problems := problems.push s!"{spec} has no proof theorem"
       continue
-    for (name, direct) in ((proofTerm? env proof).map (wrappedTheorems ·)).getD [] do
-      if !proofNames.contains name && projectDeclaration env name && (proofTerm? env name).isSome then
-        candidates := candidates.push (spec, name, direct)
-
-  let mut wraps : Std.HashMap Name (Array Name) := {}
-  let mut directProofs : Std.HashSet Name := {}
-  -- Theorems owned by direct wrappers are dependencies of conjunctions that use them.
-  for direct in [true, false] do
-    for (spec, name, isDirect) in candidates do
-      if direct != isDirect || (!direct && directProofs.contains name) then continue
-      if let some owner := owners[name]? then
-        if owner != spec then
-          problems := problems.push s!"{name} is the proof of both {owner} and {spec}"
-        continue
-      owners := owners.insert name spec
-      wraps := wraps.insert spec ((wraps.getD spec #[]).push name)
-      if direct then directProofs := directProofs.insert name
+    let some name := (proofTerm? env proof).bind (wrappedTheorem ·) | continue
+    if proofNames.contains name || !projectDeclaration env name || (proofTerm? env name).isNone then
+      continue
+    if let some owner := owners[name]? then
+      problems := problems.push s!"{name} is the proof of both {owner} and {spec}"
+    owners := owners.insert name spec
+    wraps := wraps.insert spec name
 
   let mut uses : Std.HashMap Name (Array Name) := {}
   for spec in specs do
@@ -147,16 +145,32 @@ def main : IO UInt32 := do
   let mut promoted : Array Name := #[]
   for spec in specs do
     let mod := (moduleOf env spec).getD .anonymous
-    let doc := (← findSimpleDocString? env spec).getD ""
-    let marker := ((doc.trimAscii.toString.splitOn "\n").head!).trimAscii.toString
+    let doc := ((← findSimpleDocString? env spec).getD "").trimAscii.toString.splitOn "\n"
+    let marker := doc.head!.trimAscii.toString
+    let description := firstParagraph doc.tail!
+    if description.isEmpty then
+      problems := problems.push s!"{spec} needs a description below its marker"
+    let range := declRangeExt.find? (level := .server) env spec <|>
+      declRangeExt.find? (level := .exported) env spec
+    let some range := range |
+      problems := problems.push s!"{spec} has no compiled declaration position"
+      continue
+    let position := range.selectionRange.pos
     let isPrimary := marker == "PRIMARY SPEC"
     let hasUsers := !(usedBy spec).isEmpty
-    let inCategory := categories.any fun category => (primaryModule ++ category).isPrefixOf mod
     if isPrimary then
       primary := primary + 1
-      unless inCategory do
+      match categories.find? (fun category => (primaryModule ++ category).isPrefixOf mod) with
+      | none =>
         problems := problems.push s!"{spec} is primary but is outside the category folders ({mod})"
-      if hasUsers then promoted := promoted.push spec
+      | some category =>
+        if hasUsers then
+          let readme : System.FilePath :=
+            "SPEC/LeanPiSpec/SPECS_FOR_HUMANS" / category.toString / "README.md"
+          let notes ← if ← readme.pathExists then IO.FS.readFile readme else pure ""
+          unless hasPromotionReason notes spec do
+            problems := problems.push s!"{spec} needs a promotion reason in {readme}"
+          promoted := promoted.push spec
     else if marker == "SECONDARY SPEC" then
       unless secondaryModule.isPrefixOf mod do
         problems := problems.push s!"{spec} is secondary but is outside {secondaryModule} ({mod})"
@@ -167,10 +181,11 @@ def main : IO UInt32 := do
     let classification := if isPrimary then "PRIMARY" else "SECONDARY"
     let outgoing := uses.getD spec #[]
     let incoming := usedBy spec
-    let wrapped := sortedNames (wraps.getD spec #[])
+    let wrapped := (wraps[spec]?).toList.toArray
     let entry := Json.mkObj [
       ("class", toJson classification), ("promoted", toJson (isPrimary && hasUsers)),
-      ("module", toJson mod.toString),
+      ("module", toJson mod.toString), ("description", toJson description),
+      ("line", toJson position.line), ("column", toJson position.column),
       ("proof", toJson ((proofs[spec]?).map Name.toString |>.getD "")),
       ("wraps", namesJson wrapped Name.toString),
       ("uses", namesJson outgoing shortName), ("used_by", namesJson incoming shortName)]

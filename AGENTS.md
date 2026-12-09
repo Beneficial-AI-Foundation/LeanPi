@@ -14,7 +14,8 @@
 - Put statements used only as proof dependencies in
   `SPEC/LeanPiSpec/SECONDARY_SPECS/`, and shared definitions in
   `SPEC/LeanPiSpec/Definitions/`. A root of the proof graph is primary. A used
-  spec can be primary when its category README explains the promotion. Keep
+  spec can be primary when its category README explains the promotion. Start the
+  bullet with the full Lean spec name in backticks, then give the reason. Keep
   primary specs in `SPEC/LeanPiSpec/SPECS_FOR_HUMANS/`. List the categories in
   the order Security, Privacy, Stability, Correctness.
 - Give each category a README with its guarantees, open obligations and assumptions.

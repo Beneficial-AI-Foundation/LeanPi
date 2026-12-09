@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Export the primary Lean spec docstrings and proof names from SpecGraph."""
+"""Export the primary spec descriptions and proof names recorded by SpecGraph."""
 
 import csv
 import json
 import re
+from collections import defaultdict
 from pathlib import Path
 
 
@@ -18,11 +19,6 @@ TOPICS = (
     'SessionHistory', 'ToolHistory',
 )
 MARKER = re.compile(r'/-- PRIMARY SPEC[ \t]*$', flags=re.MULTILINE)
-ENTRY = re.compile(
-    r'/-- PRIMARY SPEC[ \t]*\n(.*?)\s*-/\s*def\s+(\w+(?:\.\w+)*)\s*:\s*Prop\s*:=',
-    re.DOTALL,
-)
-NAMESPACE = re.compile(r'^namespace (Specs(?:\.\w+)*)$', flags=re.MULTILINE)
 WORDS = re.compile(r'[A-Z]+(?=[A-Z][a-z]|\d|$)|[A-Z]?[a-z]+|\d+')
 
 
@@ -33,8 +29,10 @@ def topic_title(stem):
 
 
 def rows(graph):
-    expected = {name for name, spec in graph.items() if spec['class'] == 'PRIMARY'}
-    seen = set()
+    by_module = defaultdict(list)
+    for spec in graph.values():
+        if spec['class'] == 'PRIMARY':
+            by_module[spec['module']].append(spec)
     order = {stem: index for index, stem in enumerate(TOPICS)}
     for category in CATEGORIES:
         yield category, '', '', ''
@@ -44,28 +42,15 @@ def rows(graph):
         )
         for path in files:
             source = path.read_text(encoding='utf-8')
-            namespaces = NAMESPACE.findall(source)
-            entries = ENTRY.findall(source)
-            if not entries or len(entries) != len(MARKER.findall(source)):
-                raise ValueError(f'Cannot extract the primary specifications in {path}')
             module = '.'.join(path.relative_to(SPEC.parent).with_suffix('').parts)
+            entries = by_module.pop(module, [])
+            if not entries or len(entries) != len(MARKER.findall(source)):
+                raise ValueError(f'Regenerate SpecGraph for {module}')
             yield '', topic_title(path.stem), '', ''
-            for docstring, declaration in entries:
-                if declaration.startswith('_root_.Specs.'):
-                    name = declaration.removeprefix('_root_.Specs.')
-                elif len(namespaces) == 1:
-                    name = f'{namespaces[0]}.{declaration}'.removeprefix('Specs.')
-                else:
-                    raise ValueError(f'Cannot resolve {declaration} in {path}')
-                if name in seen:
-                    raise ValueError(f'Duplicate primary specification: {name}')
-                if name not in expected or graph[name]['module'] != module or not graph[name]['proof']:
-                    raise ValueError(f'Regenerate SpecGraph for {module} ({name})')
-                seen.add(name)
-                description = re.split(r'\n[ \t]*\n', docstring.strip(), maxsplit=1)[0]
-                yield '', '', ' '.join(description.split()), graph[name]['proof']
-    if missing := expected - seen:
-        raise ValueError(f'Primary specifications missing from source: {", ".join(sorted(missing))}')
+            for entry in sorted(entries, key=lambda spec: (spec['line'], spec['column'])):
+                yield '', '', entry['description'], entry['proof']
+    if by_module:
+        raise ValueError(f'Primary modules missing from source: {", ".join(sorted(by_module))}')
 
 
 def main():
