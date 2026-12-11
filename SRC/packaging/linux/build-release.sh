@@ -42,7 +42,7 @@ release_build_and_check
 STAGE="$WORK/dist/LeanPi"
 mkdir -p "$STAGE/bin"
 cp "$ROOT/SRC/LEAN/.lake/build/bin/leanpi" "$STAGE/bin/"
-cp "$ROOT/LICENSE" "$STAGE/"
+release_stage_notices "$STAGE" "$toolchain"
 strip "$STAGE/bin/leanpi"
 
 (cd "$WORK/dist" && tar --sort=name --mtime="@$SOURCE_DATE_EPOCH" --owner=0 --group=0 --numeric-owner \
