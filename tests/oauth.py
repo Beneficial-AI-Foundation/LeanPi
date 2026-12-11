@@ -137,6 +137,45 @@ def read_until(fd, needle):
     return result
 
 
+def browser_cancel_check():
+    with tempfile.TemporaryDirectory(prefix="leanpi-browser-", dir="/tmp") as temporary:
+        root = Path(temporary)
+        browser = root / "browser"
+        started, stop, finished = (root / f"browser-{phase}" for phase in ("started", "stop", "finished"))
+        browser.write_text(
+            ': > "$HOME/browser-started"\n'
+            'for interval in $(seq 200); do\n'
+            '    [ -e "$HOME/browser-stop" ] && break\n'
+            '    sleep 0.1\n'
+            'done\n'
+            ': > "$HOME/browser-finished"\n'
+        )
+        env = {
+            "HOME": temporary, "PI_CODING_AGENT_DIR": temporary, "PATH": os.defpath,
+            "DE": "generic", "BROWSER": f"/bin/sh {browser}", "TERM": "xterm",
+        }
+
+        def wait_for(marker):
+            deadline = time.monotonic() + 5
+            while not marker.exists():
+                assert time.monotonic() < deadline, f"Timed out waiting for {marker.name}"
+                time.sleep(0.02)
+
+        try:
+            with tty(["--login", "openai-codex"], env) as (proc, fd):
+                read_until(fd, b"press Enter.")
+                wait_for(started)
+                os.write(fd, b"\x1b")
+                read_until(fd, b"Login cancelled")
+                assert proc.wait(5) == 1 and not finished.exists()
+                assert not (root / "auth.json").exists()
+        finally:
+            stop.touch()
+            if started.exists():
+                wait_for(finished)
+    print("Linux login cancels while xdg-open is waiting for its browser.", flush=True)
+
+
 def authorization(fd, server, code):
     output = read_until(fd, b"press Enter.")
     authorize = re.search(rb"http://127\.0\.0\.1:\d+/oauth/authorize\?[^\r\n]+", output)
@@ -478,6 +517,8 @@ def extra_account_checks(auth, env, server):
 
 
 def main():
+    if sys.platform == "linux" and os.access("/usr/bin/xdg-open", os.X_OK):
+        browser_cancel_check()
     with tempfile.TemporaryDirectory(prefix="leanpi-oauth-", dir="/tmp") as temporary:
         with http.server.ThreadingHTTPServer(("127.0.0.1", 0), Mock) as server:
             server.directory = Path(temporary)

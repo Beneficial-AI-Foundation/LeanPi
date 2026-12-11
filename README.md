@@ -108,9 +108,12 @@ PI_CODING_AGENT_DIR=~/.leanpi-sandbox leanpi
 ## Linux release
 
 The Linux recipe builds for Debian 12 on x86_64. The binary uses Debian's
-`libcurl4`, `libyaml-0-2` and `libutf8proc2`. Sign-in uses OpenSSL and the Debian `acl` package.
-`/usr/bin/stty` handles terminal settings. For browser sign-in, LeanPi starts
-`/usr/bin/xdg-open` in the background. You can open the printed URL when it is unavailable.
+`libcurl4`, `libyaml-0-2` and `libutf8proc2`. Install `ca-certificates` for
+HTTPS access to providers. Sign-in uses `openssl`. Credential storage,
+refresh and logout use `acl`.
+
+`/usr/bin/stty` handles terminal settings. The optional `xdg-utils` package
+provides `xdg-open` for browser sign-in. You can open the printed URL yourself.
 
 Linux has no bundled clipboard backend. The copy command uses a compatible
 `pbcopy` command if you supply one on your PATH. Git and npm are needed only

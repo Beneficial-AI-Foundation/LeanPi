@@ -8,7 +8,7 @@ output = "LeanPi-linux-x86_64.tar.gz"
 reproducible = true
 
 [build]
-system_packages = ["gcc", "binutils", "make", "python3", "clang", "libc++-dev", "libc++abi-dev", "libcurl4-openssl-dev", "libyaml-dev", "libutf8proc-dev", "libgmp-dev", "git", "openssl", "unzip", "nodejs", "npm", "acl", "ca-certificates"]
+system_packages = ["gcc", "binutils", "make", "python3", "clang", "libc++-dev", "libc++abi-dev", "libcurl4-openssl-dev", "libyaml-dev", "libutf8proc-dev", "libgmp-dev", "git", "openssl", "unzip", "nodejs", "npm", "acl", "ca-certificates", "xdg-utils"]
 steps = ["nice -n 19 env LEAN_NUM_THREADS=1 sh SRC/packaging/linux/build-release.sh /opt/lean /deps /out/LeanPi-linux-x86_64.tar.gz"]
 
 [lean]
