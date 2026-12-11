@@ -6,7 +6,6 @@ Usage: check_axioms.py SPECS_CSV PROOF_NAMESPACE IMPORT_MODULE ...
 """
 
 import csv
-import fnmatch
 import re
 import subprocess
 import sys
@@ -43,19 +42,6 @@ def proof_names(path, namespace):
     return names
 
 
-def allowed_axioms():
-    path = Path(__file__).with_name('allowed-axioms.txt')
-    allowed = {}
-    if path.exists():
-        for number, line in enumerate(path.read_text(encoding='utf-8').splitlines(), start=1):
-            parts = line.split('#', 1)[0].split()
-            if parts:
-                if len(parts) != 2:
-                    sys.exit(f'{path}:{number}: expected a proof name and axiom pattern')
-                allowed.setdefault(parts[0], []).append(parts[1])
-    return allowed
-
-
 def main():
     if len(sys.argv) < 4:
         sys.exit(__doc__)
@@ -76,16 +62,11 @@ def main():
     if [name for name, _ in observed] != names:
         sys.exit(f'Expected the axiom results for the catalog proofs in order:\n{output}')
 
-    allowed = allowed_axioms()
     failures = []
     for name, axioms in observed:
         used = {axiom.strip() for axiom in axioms.split(',') if axiom.strip()} - STANDARD
-        exceptions = {axiom for axiom in used
-                      if any(fnmatch.fnmatchcase(axiom, pattern) for pattern in allowed.get(name, []))}
-        if exceptions:
-            print(f'Listed exceptions for {name}: {", ".join(sorted(exceptions))}')
-        if used - exceptions:
-            failures.append(f'{name}: {", ".join(sorted(used - exceptions))}')
+        if used:
+            failures.append(f'{name}: {", ".join(sorted(used))}')
     if failures:
         sys.exit('Non-standard axioms:\n' + '\n'.join(failures))
     print(f'Axioms checked for {len(names)} catalog proofs.')

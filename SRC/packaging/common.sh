@@ -20,3 +20,14 @@ release_build_and_check() {
   # The suite uses local fixtures and never sends requests to a real provider.
   LEANPI_LIVE=0 sh "$ROOT/tests/run.sh"
 }
+
+release_stage_notices() {
+  local_stage=$1
+  local_toolchain=$2
+  mkdir -p "$local_stage/licenses"
+  cp "$ROOT/LICENSE" "$local_stage/LICENSE"
+  cp "$local_toolchain/LICENSE" "$local_stage/licenses/Lean-LICENSE"
+  cp "$local_toolchain/LICENSES" "$local_stage/licenses/Lean-LICENSES"
+  cp "$ROOT/SRC/LEAN/CODE/LeanPi/Compat/LICENSE-Lean" "$local_stage/licenses/Lean-UTF8"
+  cp "$ROOT/SRC/packaging/licenses/Powerline.txt" "$local_stage/licenses/Powerline.txt"
+}
