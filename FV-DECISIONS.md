@@ -609,7 +609,7 @@ package root, and the quoted lines are from those files.
   - `auth.json` exists at the start and holds both modelled providers' entries. Pi writes `{}`
     without the lock when the file is missing
     (`ensureFileExists`, `dist/core/auth-storage.js:40-43`, called at 63-65 and 126-127), as
-    LeanPi's `storeOAuth` creates it first (`ensureAuthFile`, `SRC/LEAN/CODE/LeanPi/Auth.lean:657`).
+    LeanPi's `storeOAuth` creates it first (`ensureAuthFile`, `SRC/LEAN/CODE/LeanPi/Auth.lean:663`).
   - Providers are disjoint: LeanPi refreshers refresh provider A, Pi writers write provider B
     only. Pi's `modify` and `delete` reach any provider (`auth-storage.js:386-413`).
   - Token versions: a refresh reads version `v` and stores `v + 1`, and the server spends `v`'s

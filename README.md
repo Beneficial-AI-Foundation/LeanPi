@@ -108,7 +108,7 @@ PI_CODING_AGENT_DIR=~/.leanpi-sandbox leanpi
 ## Linux release
 
 The Linux recipe builds for Debian 12 on x86_64. The binary uses Debian's
-`libcurl4`, `libyaml-0-2` and `libutf8proc2`. OpenSSL is used to sign in and
+`libcurl4`, `libyaml-0-2` and `libutf8proc2`. Sign-in uses OpenSSL and the Debian `acl` package.
 `/usr/bin/stty` handles terminal settings. For browser sign-in, LeanPi tries
 `/usr/bin/xdg-open`. You can open the printed URL when it is unavailable.
 

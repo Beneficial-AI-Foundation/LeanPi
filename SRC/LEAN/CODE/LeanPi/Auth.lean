@@ -543,7 +543,10 @@ private def withStagingFile (parent : System.FilePath)
   let stage := dir / "auth.json"
   let retain ← IO.mkRef false
   try
-    runQuiet "/bin/chmod" #["-N", dir.toString]
+    if System.Platform.isOSX then
+      runQuiet "/bin/chmod" #["-N", dir.toString]
+    else
+      runQuiet "/usr/bin/setfacl" #["-b", "-k", "--", dir.toString]
     action stage (retain.set true)
   finally
     unless ← retain.get do
@@ -588,7 +591,10 @@ private def retainRecovery (stage : System.FilePath) (retain : BaseIO Unit)
   retain
   try
     IO.setAccessRights stage { user := { read := true, write := true } }
-    runQuiet "/bin/chmod" #["-N", stage.toString]
+    if System.Platform.isOSX then
+      runQuiet "/bin/chmod" #["-N", stage.toString]
+    else
+      runQuiet "/usr/bin/setfacl" #["-b", "--", stage.toString]
   catch _ => throw (IO.userError privateMessage)
   throw (IO.userError message)
 
