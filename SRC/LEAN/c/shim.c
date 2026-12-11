@@ -1,3 +1,7 @@
+#ifdef __linux__
+#define _GNU_SOURCE
+#endif
+
 #include <lean/lean.h>
 #include <curl/curl.h>
 #ifdef __APPLE__
@@ -199,7 +203,11 @@ lean_obj_res leanpi_create_session(b_lean_obj_arg name, b_lean_obj_arg records) 
     offset += length;
   }
   if (!err && sync_file(fd) != 0) err = errno;
+#ifdef __APPLE__
   if (!err && renamex_np(staged, path, RENAME_EXCL) != 0) err = errno;
+#else
+  if (!err && renameat2(AT_FDCWD, staged, AT_FDCWD, path, RENAME_NOREPLACE) != 0) err = errno;
+#endif
   if (!err) return ok(file_identity(fd));
   unlink(staged);
   close(fd);
