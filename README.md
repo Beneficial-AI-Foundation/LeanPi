@@ -105,6 +105,17 @@ PI_CODING_AGENT_DIR=~/.leanpi-sandbox leanpi --login openai-codex
 PI_CODING_AGENT_DIR=~/.leanpi-sandbox leanpi
 ```
 
+## Linux release
+
+The Linux recipe builds for Debian 12 on x86_64. The binary uses Debian's
+`libcurl4`, `libyaml-0-2` and `libutf8proc2`. OpenSSL is used to sign in and
+`/usr/bin/stty` handles terminal settings. For browser sign-in, LeanPi tries
+`/usr/bin/xdg-open`. You can open the printed URL when it is unavailable.
+
+Linux has no bundled clipboard backend. The copy command uses a compatible
+`pbcopy` command if you supply one on your PATH. Git and npm are needed only
+for their respective package sources.
+
 ## Development
 
 [Lean source layout](SRC/LEAN/README.md) explains where to find the implementation, models and proofs.

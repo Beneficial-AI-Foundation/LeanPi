@@ -3,6 +3,13 @@
 slug = "leanpi"
 version = "0.1.0"
 lean_toolchain = "leanprover/lean4:v4.35.0"
+platform = "linux/amd64"
+output = "LeanPi-linux-x86_64.tar.gz"
+reproducible = true
+
+[build]
+system_packages = ["gcc", "binutils", "make", "python3", "clang", "libc++-dev", "libc++abi-dev", "libcurl4-openssl-dev", "libyaml-dev", "libutf8proc-dev", "libgmp-dev", "git", "openssl", "unzip", "nodejs", "npm", "ca-certificates"]
+steps = ["nice -n 19 env LEAN_NUM_THREADS=1 sh SRC/packaging/linux/build-release.sh /opt/lean /deps /out/LeanPi-linux-x86_64.tar.gz"]
 
 [lean]
 src_dir = "SRC/LEAN"
@@ -108,6 +115,20 @@ version = "22.24.0"
 file = "node-v22.24.0-darwin-arm64.tar.gz"
 sha256 = "3c50870c74752340f1413be9b5005f1b1d71dbbe8e1a890a9425568614a75b5b"
 platforms = ["macos-arm64"]
+
+[[source]]
+name = "cvc5-linux"
+version = "1.3.2"
+file = "cvc5-Linux-x86_64-static.zip"
+sha256 = "c58214b797c1f276920e09d873977ecd6e7ec929b08a0c1efe5db0bd1e68fdb2"
+platforms = ["linux-x86_64"]
+
+[[source]]
+name = "zipperposition-linux"
+version = "2.1"
+file = "zipperposition-bin-ubuntu-latest-4.12.x.exe.zip"
+sha256 = "e42d4047bc2d1ae07743e2871dfcebebf8e7cf7cf9b2fbf8bd3675a856312ea3"
+platforms = ["linux-x86_64"]
 
 [platform.macos-arm64]
 platform = "darwin/arm64"

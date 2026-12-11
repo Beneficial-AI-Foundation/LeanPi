@@ -16,7 +16,7 @@ private def releaseCArgs : Array String :=
 private def yamlLinkArgs : Array String :=
   match releaseYaml with
   | some yamlPrefix => #[yamlPrefix ++ "/lib/libyaml.a"]
-  | none => #["-L/opt/homebrew/lib", "-lyaml"]
+  | none => if System.Platform.isOSX then #["-L/opt/homebrew/lib", "-lyaml"] else #["-lyaml"]
 
 package LeanPi where
   moreLeancArgs := releaseCArgs
@@ -98,7 +98,7 @@ target shim.o pkg : System.FilePath := do
   let inc := (← getLeanIncludeDir).toString
   let sdkArgs := match releaseSdk with
     | some path => #["-isysroot", path]
-    | none => #["-I", sdk ++ "/usr/include"]
+    | none => if System.Platform.isOSX then #["-I", sdk ++ "/usr/include"] else #[]
   buildO o src (#["-I", inc, "-fPIC"] ++ sdkArgs ++ releaseCArgs) #[] "clang"
 
 target tui.o pkg : System.FilePath := do
@@ -113,7 +113,7 @@ target frontmatter.o pkg : System.FilePath := do
   let inc := (← getLeanIncludeDir).toString
   let yamlIncludes := match releaseYaml with
     | some yamlPrefix => #["-I", yamlPrefix ++ "/include"]
-    | none => #["-I/opt/homebrew/include", "-I/usr/local/include"]
+    | none => if System.Platform.isOSX then #["-I/opt/homebrew/include", "-I/usr/local/include"] else #[]
   buildO o src (#["-I", inc, "-fPIC"] ++ yamlIncludes ++ releaseCArgs) #[] "clang"
 
 extern_lib libleanpishim pkg := do
@@ -126,12 +126,16 @@ extern_lib libleanpishim pkg := do
 private def sdk26 : String := "/Library/Developer/CommandLineTools/SDKs/MacOSX26.sdk"
 
 private def curlLinkArgs : Array String :=
-  let sdk := releaseSdk.getD sdk26
-  let platformArgs := match releaseSdk with
-    | some path => #["-isysroot", path, "-mmacosx-version-min=14.0"]
-    | none => #[]
-  #["-L" ++ sdk ++ "/usr/lib", "-lcurl",
-    "-F" ++ sdk ++ "/System/Library/Frameworks", "-framework", "CoreFoundation"] ++ platformArgs
+  if !System.Platform.isOSX then
+    let arch := if System.Platform.target.startsWith "aarch64" then "aarch64" else "x86_64"
+    #["-L/usr/lib/" ++ arch ++ "-linux-gnu", "-lcurl", "-lutf8proc"]
+  else
+    let sdk := releaseSdk.getD sdk26
+    let platformArgs := match releaseSdk with
+      | some path => #["-isysroot", path, "-mmacosx-version-min=14.0"]
+      | none => #[]
+    #["-L" ++ sdk ++ "/usr/lib", "-lcurl",
+      "-F" ++ sdk ++ "/System/Library/Frameworks", "-framework", "CoreFoundation"] ++ platformArgs
 
 @[default_target]
 lean_exe leanpi where

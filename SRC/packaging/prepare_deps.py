@@ -61,7 +61,8 @@ def prepare(project, deps, work, platform):
     # Keep enum generation and FFI compilation. Supply the verified local bundle
     # to the pinned cvc5 target at the point where it would download the same file.
     cvc5 = local / 'cvc5'
-    shutil.copyfile(files['cvc5-macos'], cvc5 / 'release-cvc5.zip')
+    cvc5_source = next(pin['name'] for pin in pins[platform] if pin['name'].startswith('cvc5-'))
+    shutil.copyfile(files[cvc5_source], cvc5 / 'release-cvc5.zip')
     config = cvc5 / 'lakefile.lean'
     source = config.read_text(encoding='utf-8')
     download = '    download url zipPath\n'
@@ -75,13 +76,16 @@ def prepare(project, deps, work, platform):
     # The pinned Auto target uses this path before considering a download.
     build = local / 'auto' / '.lake' / 'build'
     build.mkdir(parents=True)
-    name = 'zipperposition-bin-macos-big-sur.exe'
-    with zipfile.ZipFile(files['zipperposition-macos']) as archive:
+    macos = platform == 'macos-arm64'
+    zipper_source = 'zipperposition-macos' if macos else 'zipperposition-linux'
+    name = 'zipperposition-bin-macos-big-sur.exe' if macos else 'zipperposition.exe'
+    with zipfile.ZipFile(files[zipper_source]) as archive:
         with archive.open(name) as src, (build / name).open('wb') as dest:
             shutil.copyfileobj(src, dest)
     (build / name).chmod(0o755)
-    unpack_tar(files['libyaml'], work / 'libyaml-src')
-    unpack_tar(files['node'], work / 'node')
+    if macos:
+        unpack_tar(files['libyaml'], work / 'libyaml-src')
+        unpack_tar(files['node'], work / 'node')
 
     lake_dir = project / '.lake'
     lake_dir.mkdir(exist_ok=True)

@@ -42,7 +42,7 @@ def withScreen (action : IO.FS.Stream → (Bool → IO Unit) → IO α) : IO α 
     saveTerminal ()
     try
       let code ← IO.Process.spawn {
-        cmd := "/bin/stty", args := #["raw", "-echo", "opost"],
+        cmd := (if System.Platform.isOSX then "/bin/stty" else "/usr/bin/stty"), args := #["raw", "-echo", "opost"],
         stdin := .inherit, stdout := .null, stderr := .null, inheritEnv := false
       } >>= (·.wait)
       unless code == 0 do throw (IO.userError "Could not enter raw terminal mode")

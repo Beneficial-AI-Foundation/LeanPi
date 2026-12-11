@@ -275,7 +275,7 @@ def login (provider : String) : IO Unit := do
       if mockPort.isNone then
         try
           let child ← IO.Process.spawn {
-            cmd := "/usr/bin/open", args := #[url], stdin := .null, stdout := .null, stderr := .null }
+            cmd := (if System.Platform.isOSX then "/usr/bin/open" else "/usr/bin/xdg-open"), args := #[url], stdin := .null, stdout := .null, stderr := .null }
           discard child.wait
         catch _ => pure ()
       let cancelled := do

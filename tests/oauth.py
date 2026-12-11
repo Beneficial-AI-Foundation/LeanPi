@@ -15,6 +15,7 @@ import select
 import stat
 import struct
 import subprocess
+import sys
 import tempfile
 import termios
 import threading
@@ -348,20 +349,23 @@ def refresh_checks(auth, env, server):
     assert not list(auth.parent.glob(".auth.*"))
     print("Malformed auth.json and token responses preserve the original file and redact errors.", flush=True)
 
-    fixture(auth, "old", "fixture-install-failure", 1)
-    auth.chmod(0o640)
-    old = auth.read_bytes()
-    try:
-        result = run("install failure")
-    finally:
-        os.chflags(auth, 0)
-    recovery, = auth.parent.glob(".auth.*/auth.json")
-    assert result.returncode == 1 and not result.stdout
-    assert str(recovery.resolve()).encode() in result.stderr and b"fixture-" not in result.stderr
-    assert auth.read_bytes() == old and not lock.exists()
-    assert stat.S_IMODE(recovery.stat().st_mode) == 0o600
-    assert load_auth(recovery)["openai-codex"]["refresh"] == "fixture-install-failure-rotated"
-    print("Failed atomic install retains the rotated credential in a private recovery file.", flush=True)
+    # The immutable-flag fixture uses Darwin chflags. The Linux suite covers
+    # the other refresh, error and logout cases with disposable credentials.
+    if sys.platform == "darwin":
+        fixture(auth, "old", "fixture-install-failure", 1)
+        auth.chmod(0o640)
+        old = auth.read_bytes()
+        try:
+            result = run("install failure")
+        finally:
+            os.chflags(auth, 0)
+        recovery, = auth.parent.glob(".auth.*/auth.json")
+        assert result.returncode == 1 and not result.stdout
+        assert str(recovery.resolve()).encode() in result.stderr and b"fixture-" not in result.stderr
+        assert auth.read_bytes() == old and not lock.exists()
+        assert stat.S_IMODE(recovery.stat().st_mode) == 0o600
+        assert load_auth(recovery)["openai-codex"]["refresh"] == "fixture-install-failure-rotated"
+        print("Failed atomic install retains the rotated credential in a private recovery file.", flush=True)
 
 
 def logout_permission_check(auth, env):

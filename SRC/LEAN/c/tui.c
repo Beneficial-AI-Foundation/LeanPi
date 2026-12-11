@@ -1,3 +1,7 @@
+#ifdef __linux__
+#define _XOPEN_SOURCE 700
+#endif
+
 #include <lean/lean.h>
 #include <locale.h>
 #include <pthread.h>
