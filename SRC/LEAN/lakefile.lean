@@ -1,8 +1,23 @@
 import Lake
 open Lake DSL
 
+private def releaseRoot : Option String := run_io IO.getEnv "LEANPI_RELEASE_ROOT"
+private def releaseSdk : Option String := run_io IO.getEnv "LEANPI_RELEASE_SDK"
+private def releaseYaml : Option String := run_io IO.getEnv "LEANPI_RELEASE_YAML"
+
+private def releaseCArgs : Array String :=
+  match releaseRoot with
+  | none => #[]
+  | some root => #["-g0", "-ffile-prefix-map=" ++ root ++ "=/build"]
+
+private def yamlLinkArgs : Array String :=
+  match releaseYaml with
+  | some yamlPrefix => #[yamlPrefix ++ "/lib/libyaml.a"]
+  | none => #["-L/opt/homebrew/lib", "-lyaml"]
+
 package LeanPi where
-  moreLinkArgs := #["-L/opt/homebrew/lib", "-lyaml"]
+  moreLeancArgs := releaseCArgs
+  moreLinkArgs := yamlLinkArgs
 
 -- Only the model checks and proofs import Veil.
 require veil from git "https://github.com/verse-lab/veil.git" @ "v4.35.0"
@@ -78,19 +93,25 @@ target shim.o pkg : System.FilePath := do
   let o := pkg.buildDir / "c" / "shim.o"
   let sdk := "/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk"
   let inc := (← getLeanIncludeDir).toString
-  buildO o src #["-I", inc, "-I", sdk ++ "/usr/include", "-fPIC"] #[] "clang"
+  let sdkArgs := match releaseSdk with
+    | some path => #["-isysroot", path]
+    | none => #["-I", sdk ++ "/usr/include"]
+  buildO o src (#["-I", inc, "-fPIC"] ++ sdkArgs ++ releaseCArgs) #[] "clang"
 
 target tui.o pkg : System.FilePath := do
   let src ← inputTextFile <| pkg.dir / "c" / "tui.c"
   let o := pkg.buildDir / "c" / "tui.o"
   let inc := (← getLeanIncludeDir).toString
-  buildO o src #["-I", inc, "-fPIC"] #[] "clang"
+  buildO o src (#["-I", inc, "-fPIC"] ++ releaseCArgs) #[] "clang"
 
 target frontmatter.o pkg : System.FilePath := do
   let src ← inputTextFile <| pkg.dir / "c" / "frontmatter.c"
   let o := pkg.buildDir / "c" / "frontmatter.o"
   let inc := (← getLeanIncludeDir).toString
-  buildO o src #["-I", inc, "-I/opt/homebrew/include", "-I/usr/local/include", "-fPIC"] #[] "clang"
+  let yamlIncludes := match releaseYaml with
+    | some yamlPrefix => #["-I", yamlPrefix ++ "/include"]
+    | none => #["-I/opt/homebrew/include", "-I/usr/local/include"]
+  buildO o src (#["-I", inc, "-fPIC"] ++ yamlIncludes ++ releaseCArgs) #[] "clang"
 
 extern_lib libleanpishim pkg := do
   let o ← shim.o.fetch
@@ -102,8 +123,12 @@ extern_lib libleanpishim pkg := do
 private def sdk26 : String := "/Library/Developer/CommandLineTools/SDKs/MacOSX26.sdk"
 
 private def curlLinkArgs : Array String :=
-  #["-L" ++ sdk26 ++ "/usr/lib", "-lcurl",
-    "-F" ++ sdk26 ++ "/System/Library/Frameworks", "-framework", "CoreFoundation"]
+  let sdk := releaseSdk.getD sdk26
+  let platformArgs := match releaseSdk with
+    | some path => #["-isysroot", path, "-mmacosx-version-min=14.0", "-Wl,-no_uuid"]
+    | none => #[]
+  #["-L" ++ sdk ++ "/usr/lib", "-lcurl",
+    "-F" ++ sdk ++ "/System/Library/Frameworks", "-framework", "CoreFoundation"] ++ platformArgs
 
 @[default_target]
 lean_exe leanpi where
