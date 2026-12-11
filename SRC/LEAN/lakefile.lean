@@ -13,10 +13,14 @@ private def releaseCArgs : Array String :=
     #["-g0", "-ffile-prefix-map=" ++ root ++ "=/build"] ++
       releaseToolchain.toArray.map (fun path => "-ffile-prefix-map=" ++ path ++ "=/lean")
 
+private def linuxLibDir : String :=
+  let arch := if System.Platform.target.startsWith "aarch64" then "aarch64" else "x86_64"
+  "/usr/lib/" ++ arch ++ "-linux-gnu"
+
 private def yamlLinkArgs : Array String :=
   match releaseYaml with
   | some yamlPrefix => #[yamlPrefix ++ "/lib/libyaml.a"]
-  | none => if System.Platform.isOSX then #["-L/opt/homebrew/lib", "-lyaml"] else #["-lyaml"]
+  | none => if System.Platform.isOSX then #["-L/opt/homebrew/lib", "-lyaml"] else #[linuxLibDir ++ "/libyaml.so"]
 
 package LeanPi where
   moreLeancArgs := releaseCArgs
@@ -127,8 +131,7 @@ private def sdk26 : String := "/Library/Developer/CommandLineTools/SDKs/MacOSX26
 
 private def curlLinkArgs : Array String :=
   if !System.Platform.isOSX then
-    let arch := if System.Platform.target.startsWith "aarch64" then "aarch64" else "x86_64"
-    #["-L/usr/lib/" ++ arch ++ "-linux-gnu", "-lcurl", "-lutf8proc"]
+    #[linuxLibDir ++ "/libcurl.so", linuxLibDir ++ "/libutf8proc.so"]
   else
     let sdk := releaseSdk.getD sdk26
     let platformArgs := match releaseSdk with

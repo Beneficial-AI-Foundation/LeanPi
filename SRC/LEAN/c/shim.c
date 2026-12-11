@@ -7,6 +7,7 @@
 #ifdef __APPLE__
 #include <CoreFoundation/CoreFoundation.h>
 #else
+#include <sys/syscall.h>
 #include <utf8proc.h>
 #endif
 #include <errno.h>
@@ -206,7 +207,8 @@ lean_obj_res leanpi_create_session(b_lean_obj_arg name, b_lean_obj_arg records) 
 #ifdef __APPLE__
   if (!err && renamex_np(staged, path, RENAME_EXCL) != 0) err = errno;
 #else
-  if (!err && renameat2(AT_FDCWD, staged, AT_FDCWD, path, RENAME_NOREPLACE) != 0) err = errno;
+  // Lean links against a glibc baseline that predates the renameat2 wrapper.
+  if (!err && syscall(SYS_renameat2, AT_FDCWD, staged, AT_FDCWD, path, RENAME_NOREPLACE) != 0) err = errno;
 #endif
   if (!err) return ok(file_identity(fd));
   unlink(staged);

@@ -429,7 +429,7 @@ package root, and the quoted lines are from those files.
   (`dist/core/settings-manager.js:156–170`) and calls `writeFileSync` on the trust path
   (`dist/core/trust-manager.js:101–110,194–207`). LeanPi calls `FileIO.writeInPlace`
   (`SRC/LEAN/CODE/LeanPi/Settings.lean:123–129,134–143`). Its shim opens or creates the file, calls
-  `ftruncate(fd, 0)`, then loops on `write` (`SRC/LEAN/c/shim.c:276–311`, pinned by checksum).
+  `ftruncate(fd, 0)`, then loops on `write` (`SRC/LEAN/c/shim.c:278–313`, pinned by checksum).
 - **Flip.** Split `Write` into open/create, truncate and byte-write actions and expose the
   intermediate contents to readers and competing writers.
 
