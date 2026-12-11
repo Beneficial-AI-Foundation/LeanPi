@@ -125,7 +125,7 @@ private def sdk26 : String := "/Library/Developer/CommandLineTools/SDKs/MacOSX26
 private def curlLinkArgs : Array String :=
   let sdk := releaseSdk.getD sdk26
   let platformArgs := match releaseSdk with
-    | some path => #["-isysroot", path, "-mmacosx-version-min=14.0", "-Wl,-no_uuid"]
+    | some path => #["-isysroot", path, "-mmacosx-version-min=14.0"]
     | none => #[]
   #["-L" ++ sdk ++ "/usr/lib", "-lcurl",
     "-F" ++ sdk ++ "/System/Library/Frameworks", "-framework", "CoreFoundation"] ++ platformArgs
