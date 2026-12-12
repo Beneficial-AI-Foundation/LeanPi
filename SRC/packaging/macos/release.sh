@@ -24,7 +24,7 @@ export MACOSX_DEPLOYMENT_TARGET=14.0 ZERO_AR_DATE=1
 export LAKE_NO_CACHE=true LAKE_ARTIFACT_CACHE=false
 export LEAN_NUM_THREADS=1
 unset CFLAGS CPPFLAGS LDFLAGS CC CXX LEAN_PATH LEAN_SRC_PATH
-export LEANPI_RELEASE_ROOT="$ROOT"
+export LEANPI_RELEASE_ROOT="$ROOT" LEANPI_RELEASE_TOOLCHAIN="$TOOLCHAIN"
 sdk_version=$(xcrun --sdk macosx --show-sdk-version)
 sdk_major=${sdk_version%%.*}
 case "$sdk_major" in

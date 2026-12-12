@@ -2,13 +2,16 @@ import Lake
 open Lake DSL
 
 private def releaseRoot : Option String := run_io IO.getEnv "LEANPI_RELEASE_ROOT"
+private def releaseToolchain : Option String := run_io IO.getEnv "LEANPI_RELEASE_TOOLCHAIN"
 private def releaseSdk : Option String := run_io IO.getEnv "LEANPI_RELEASE_SDK"
 private def releaseYaml : Option String := run_io IO.getEnv "LEANPI_RELEASE_YAML"
 
 private def releaseCArgs : Array String :=
   match releaseRoot with
   | none => #[]
-  | some root => #["-g0", "-ffile-prefix-map=" ++ root ++ "=/build"]
+  | some root =>
+    #["-g0", "-ffile-prefix-map=" ++ root ++ "=/build"] ++
+      releaseToolchain.toArray.map (fun path => "-ffile-prefix-map=" ++ path ++ "=/lean")
 
 private def yamlLinkArgs : Array String :=
   match releaseYaml with

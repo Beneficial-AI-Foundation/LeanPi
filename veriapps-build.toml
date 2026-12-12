@@ -113,6 +113,7 @@ platforms = ["macos-arm64"]
 platform = "darwin/arm64"
 os = "macOS 15 on Apple silicon"
 minimum_macos = "14.0"
+sdk = "Command Line Tools SDK 26.5 (MacOSX26.sdk)"
 lean_toolchain = "leanprover/lean4:v4.35.0"
 tools = ["/usr/bin/xcrun", "/usr/bin/clang", "/usr/bin/ar", "/usr/bin/ranlib", "/usr/bin/make", "/usr/bin/python3", "/usr/bin/tar", "/usr/bin/git", "/usr/bin/openssl", "/usr/bin/codesign", "/usr/bin/lipo", "/usr/bin/strip", "/usr/bin/otool", "/usr/bin/shasum", "/usr/bin/xattr", "/bin/stty"]
 sources = ["veil", "proofwidgets", "aesop", "batteries", "lentil", "Lasso", "VerifiedHAMT", "Loom", "smt", "Qq", "cvc5", "auto", "libyaml", "cvc5-macos", "zipperposition-macos", "node"]
