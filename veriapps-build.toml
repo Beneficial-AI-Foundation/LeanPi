@@ -1,0 +1,123 @@
+# VeriLib supplies these inputs and builds this recipe offline twice.
+[app]
+slug = "leanpi"
+version = "0.1.0"
+lean_toolchain = "leanprover/lean4:v4.35.0"
+
+[lean]
+src_dir = "SRC/LEAN"
+modules = ["CODE.LeanPi", "SPEC.LeanPiSpec", "PROOF.LeanPiProofs"]
+exe_root = "CODE.App"
+
+[[source]]
+name = "veil"
+version = "00a1f980bd46bf3f039d355db141183d05797e9f"
+file = "veil-00a1f980bd46bf3f039d355db141183d05797e9f.tar.gz"
+sha256 = "bd08435c76d188e3a8c394793a048c8ed9ac6959d122ef504998f7d7a056d8b9"
+
+[[source]]
+name = "proofwidgets"
+version = "df72b022e558978a1c50264cfc4d7fec86fa8e04"
+file = "ProofWidgets4-df72b022e558978a1c50264cfc4d7fec86fa8e04.tar.gz"
+sha256 = "ecebf36cb328900ef5ad80f32b7685837ebaeedcb560a5b5bb01e1824ca50e8d"
+
+[[source]]
+name = "aesop"
+version = "4a174c490d8707121c4a9290800489f105d85e07"
+file = "aesop-4a174c490d8707121c4a9290800489f105d85e07.tar.gz"
+sha256 = "cfe751d074f39c85c1b8f5f17559055fc97ba566e3e5c04f9cec7b3a2ee3d9ee"
+
+[[source]]
+name = "batteries"
+version = "66e469188fe07963e5cf666c7d4433f45b8131c5"
+file = "batteries-66e469188fe07963e5cf666c7d4433f45b8131c5.tar.gz"
+sha256 = "ff42abf6afe22a336c31ebbf9b0caac33dcbcdcc63efa9a9f54d9ff8fb103730"
+
+[[source]]
+name = "lentil"
+version = "1ddf1fc16138371cae6687db2698770533c4058a"
+file = "Lentil-1ddf1fc16138371cae6687db2698770533c4058a.tar.gz"
+sha256 = "e495e75066556cdcb51e1534f3ef81d1901d92357e2453f897e3eeab80e12629"
+
+[[source]]
+name = "Lasso"
+version = "342cf40c1934ada5a6eec3a0163a8a16fe0ac7d6"
+file = "Lasso-342cf40c1934ada5a6eec3a0163a8a16fe0ac7d6.tar.gz"
+sha256 = "49b4cfc30485465b9ec17205807cbe16a21380e745c47f1833478d6e9096d7bd"
+
+[[source]]
+name = "VerifiedHAMT"
+version = "244601f8deb02c0d6d8f855bebc4bbe368ad0c98"
+file = "VerifiedHAMT-244601f8deb02c0d6d8f855bebc4bbe368ad0c98.tar.gz"
+sha256 = "5150e0c88051c5e5b9d2f6e284ec1a5741524abb3c11631c7aaa2fca0b7edac1"
+
+[[source]]
+name = "Loom"
+version = "f0ea9100bec2e48afad7193053d6a89db3d57335"
+file = "loom-f0ea9100bec2e48afad7193053d6a89db3d57335.tar.gz"
+sha256 = "778c91fe1b3c50d3591774c29e5a642f2001a058c6b8ef62da5cd82a08b0d8bf"
+
+[[source]]
+name = "smt"
+version = "293dab6cf91febf02d952a37b8268ea9953bb07c"
+file = "lean-smt-293dab6cf91febf02d952a37b8268ea9953bb07c.tar.gz"
+sha256 = "ba42d8be951e7c21882dcded51dfd50627566a772c95854bfde44ea2b8d28a2d"
+
+[[source]]
+name = "Qq"
+version = "dce0ad79c486cb1fb504af04f953c3466b0c6db8"
+file = "quote4-dce0ad79c486cb1fb504af04f953c3466b0c6db8.tar.gz"
+sha256 = "7e52ecadce6e19bef51f3953f23e7fbad8e7ea6e2e7a7220366ad188c4a84797"
+
+[[source]]
+name = "cvc5"
+version = "d19a134c237ec7f0cb86c2027062eedeb577a9a9"
+file = "lean-cvc5-d19a134c237ec7f0cb86c2027062eedeb577a9a9.tar.gz"
+sha256 = "d5fd0516aef0df5636fe2fe0afdbc0df2b195d896f80f1114c1414c23f8fae93"
+
+[[source]]
+name = "auto"
+version = "30f46ddb9a68d6878f5a1337eb2565ba4e70126b"
+file = "lean-auto-30f46ddb9a68d6878f5a1337eb2565ba4e70126b.tar.gz"
+sha256 = "66ed379cd05676daeeb93b23f2e83acecd60aeff7b5783330962928b11c0244a"
+
+[[source]]
+name = "libyaml"
+version = "0.2.5"
+file = "yaml-0.2.5.tar.gz"
+sha256 = "c642ae9b75fee120b2d96c712538bd2cf283228d2337df2cf2988e3c02678ef4"
+platforms = ["macos-arm64"]
+
+[[source]]
+name = "cvc5-macos"
+version = "1.3.2"
+file = "cvc5-macOS-arm64-static.zip"
+sha256 = "172b6ff70662184725aedf64b0189a870cc7562aca1bad9cd0ec92f682edb3af"
+platforms = ["macos-arm64"]
+
+[[source]]
+name = "zipperposition-macos"
+version = "2.1"
+file = "zipperposition-bin-macos-big-sur.exe.zip"
+sha256 = "c92e2b2dca8c85a1009320a15a2da4e3552ef6e01037a9599ab17facb40c2cb3"
+platforms = ["macos-arm64"]
+
+[[source]]
+name = "node"
+version = "22.24.0"
+file = "node-v22.24.0-darwin-arm64.tar.gz"
+sha256 = "3c50870c74752340f1413be9b5005f1b1d71dbbe8e1a890a9425568614a75b5b"
+platforms = ["macos-arm64"]
+
+[platform.macos-arm64]
+platform = "darwin/arm64"
+os = "macOS 15 on Apple silicon"
+minimum_macos = "14.0"
+sdk = "Command Line Tools SDK 26.5 (MacOSX26.sdk)"
+lean_toolchain = "leanprover/lean4:v4.35.0"
+tools = ["/usr/bin/xcrun", "/usr/bin/clang", "/usr/bin/ar", "/usr/bin/ranlib", "/usr/bin/make", "/usr/bin/python3", "/usr/bin/tar", "/usr/bin/git", "/usr/bin/openssl", "/usr/bin/codesign", "/usr/bin/lipo", "/usr/bin/strip", "/usr/bin/otool", "/usr/bin/shasum", "/usr/bin/xattr", "/bin/stty"]
+sources = ["veil", "proofwidgets", "aesop", "batteries", "lentil", "Lasso", "VerifiedHAMT", "Loom", "smt", "Qq", "cvc5", "auto", "libyaml", "cvc5-macos", "zipperposition-macos", "node"]
+output = "LeanPi-macos-arm64.zip"
+reproducible = true
+signing = "ad hoc (codesign --sign -)"
+steps = ["nice -n 19 env LEAN_NUM_THREADS=1 bash SRC/packaging/macos/release.sh /deps /out"]
