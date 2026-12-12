@@ -1,6 +1,15 @@
+#ifdef __linux__
+#define _GNU_SOURCE
+#endif
+
 #include <lean/lean.h>
 #include <curl/curl.h>
+#ifdef __APPLE__
 #include <CoreFoundation/CoreFoundation.h>
+#else
+#include <sys/syscall.h>
+#include <utf8proc.h>
+#endif
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
@@ -64,6 +73,7 @@ lean_obj_res leanpi_bash_read_pipe(b_lean_obj_arg handle) {
 }
 
 lean_obj_res leanpi_edit_nfkc(b_lean_obj_arg value) {
+#ifdef __APPLE__
   CFStringRef input = CFStringCreateWithBytes(NULL, (const UInt8 *)lean_string_cstr(value),
       (CFIndex)lean_string_size(value) - 1, kCFStringEncodingUTF8, false);
   if (!input) return failure("Could not read Unicode edit text");
@@ -78,6 +88,18 @@ lean_obj_res leanpi_edit_nfkc(b_lean_obj_arg value) {
   CFStringGetBytes(text, range, kCFStringEncodingUTF8, 0, false, lean_sarray_cptr(bytes), size, NULL);
   CFRelease(text);
   return ok(bytes);
+#else
+  size_t length = lean_string_size(value) - 1;
+  if (length > PTRDIFF_MAX) return failure("Unicode edit text is too large");
+  utf8proc_uint8_t *normalized;
+  utf8proc_ssize_t size = utf8proc_map((const utf8proc_uint8_t *)lean_string_cstr(value),
+      (utf8proc_ssize_t)length, &normalized, UTF8PROC_STABLE | UTF8PROC_COMPAT | UTF8PROC_COMPOSE);
+  if (size < 0) return failure(utf8proc_errmsg(size));
+  lean_object *bytes = lean_alloc_sarray(1, (size_t)size, (size_t)size);
+  if (size > 0) memcpy(lean_sarray_cptr(bytes), normalized, (size_t)size);
+  free(normalized);
+  return ok(bytes);
+#endif
 }
 
 // Keep the original inode pinned so its identity cannot be recycled after unlink.
@@ -182,7 +204,12 @@ lean_obj_res leanpi_create_session(b_lean_obj_arg name, b_lean_obj_arg records) 
     offset += length;
   }
   if (!err && sync_file(fd) != 0) err = errno;
+#ifdef __APPLE__
   if (!err && renamex_np(staged, path, RENAME_EXCL) != 0) err = errno;
+#else
+  // Lean links against a glibc baseline that predates the renameat2 wrapper.
+  if (!err && syscall(SYS_renameat2, AT_FDCWD, staged, AT_FDCWD, path, RENAME_NOREPLACE) != 0) err = errno;
+#endif
   if (!err) return ok(file_identity(fd));
   unlink(staged);
   close(fd);
@@ -235,10 +262,17 @@ static int matches_content(int fd, b_lean_obj_arg bytes, const struct stat *befo
   struct stat end;
   return matches_prefix(fd, bytes) && fstat(fd, &end) == 0 &&
       (uintmax_t)end.st_size == lean_sarray_size(bytes) &&
+#ifdef __APPLE__
       end.st_mtimespec.tv_sec == before->st_mtimespec.tv_sec &&
       end.st_mtimespec.tv_nsec == before->st_mtimespec.tv_nsec &&
       end.st_ctimespec.tv_sec == before->st_ctimespec.tv_sec &&
       end.st_ctimespec.tv_nsec == before->st_ctimespec.tv_nsec;
+#else
+      end.st_mtim.tv_sec == before->st_mtim.tv_sec &&
+      end.st_mtim.tv_nsec == before->st_mtim.tv_nsec &&
+      end.st_ctim.tv_sec == before->st_ctim.tv_sec &&
+      end.st_ctim.tv_nsec == before->st_ctim.tv_nsec;
+#endif
 }
 
 lean_obj_res leanpi_write_in_place(b_lean_obj_arg name, b_lean_obj_arg content, b_lean_obj_arg snapshot) {

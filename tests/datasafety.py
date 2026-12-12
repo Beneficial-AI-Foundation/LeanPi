@@ -13,6 +13,7 @@ import signal
 import stat
 import struct
 import subprocess
+import sys
 import tempfile
 import termios
 import threading
@@ -106,13 +107,19 @@ def filesystem(project, env):
     alias.symlink_to(target.name)
     hard_alias = project / "hard-link"
     os.link(target, hard_alias)
-    os.chflags(target, stat.UF_NODUMP)
-    subprocess.run(["/usr/bin/xattr", "-w", "com.leanpi.fixture", "preserved", target], check=True)
+    if sys.platform == "darwin":
+        os.chflags(target, stat.UF_NODUMP)
+        subprocess.run(["/usr/bin/xattr", "-w", "com.leanpi.fixture", "preserved", target], check=True)
+    else:
+        os.setxattr(target, "user.leanpi.fixture", b"preserved")
     assert tool("edit", path=alias.name, oldText="before", newText="after").returncode == 0
-    attribute = subprocess.check_output(["/usr/bin/xattr", "-p", "com.leanpi.fixture", target], text=True).strip()
-    assert attribute == "preserved" and target.stat().st_flags & stat.UF_NODUMP, (
-        "S18 in-place edit preserves xattrs and file flags"
-    )
+    if sys.platform == "darwin":
+        attribute = subprocess.check_output(["/usr/bin/xattr", "-p", "com.leanpi.fixture", target], text=True).strip()
+        assert attribute == "preserved" and target.stat().st_flags & stat.UF_NODUMP, (
+            "S18 in-place edit preserves xattrs and file flags"
+        )
+    else:
+        assert os.getxattr(target, "user.leanpi.fixture") == b"preserved", "S18 in-place edit preserves xattrs"
     assert hard_alias.read_text() == "after", "S19 in-place edit updates hard-linked aliases"
     assert alias.is_symlink() and target.read_text() == "after" and stat.S_IMODE(target.stat().st_mode) == 0o640
 

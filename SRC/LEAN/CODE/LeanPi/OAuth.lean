@@ -274,8 +274,13 @@ def login (provider : String) : IO Unit := do
       stdout.flush
       if mockPort.isNone then
         try
-          let child ← IO.Process.spawn {
-            cmd := "/usr/bin/open", args := #[url], stdin := .null, stdout := .null, stderr := .null }
+          let (cmd, args) :=
+            if System.Platform.isOSX then
+              ("/usr/bin/open", #[url])
+            else
+              -- xdg-open can wait until the browser closes.
+              ("/usr/bin/setsid", #["--fork", "/usr/bin/xdg-open", url])
+          let child ← IO.Process.spawn { cmd, args, stdin := .null, stdout := .null, stderr := .null }
           discard child.wait
         catch _ => pure ()
       let cancelled := do

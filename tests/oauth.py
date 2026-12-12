@@ -15,6 +15,7 @@ import select
 import stat
 import struct
 import subprocess
+import sys
 import tempfile
 import termios
 import threading
@@ -134,6 +135,45 @@ def read_until(fd, needle):
         assert ready, f"Timed out waiting for {needle!r}"
         result += os.read(fd, 4096)
     return result
+
+
+def browser_cancel_check():
+    with tempfile.TemporaryDirectory(prefix="leanpi-browser-", dir="/tmp") as temporary:
+        root = Path(temporary)
+        browser = root / "browser"
+        started, stop, finished = (root / f"browser-{phase}" for phase in ("started", "stop", "finished"))
+        browser.write_text(
+            ': > "$HOME/browser-started"\n'
+            'for interval in $(seq 200); do\n'
+            '    [ -e "$HOME/browser-stop" ] && break\n'
+            '    sleep 0.1\n'
+            'done\n'
+            ': > "$HOME/browser-finished"\n'
+        )
+        env = {
+            "HOME": temporary, "PI_CODING_AGENT_DIR": temporary, "PATH": os.defpath,
+            "DE": "generic", "BROWSER": f"/bin/sh {browser}", "TERM": "xterm",
+        }
+
+        def wait_for(marker):
+            deadline = time.monotonic() + 5
+            while not marker.exists():
+                assert time.monotonic() < deadline, f"Timed out waiting for {marker.name}"
+                time.sleep(0.02)
+
+        try:
+            with tty(["--login", "openai-codex"], env) as (proc, fd):
+                read_until(fd, b"press Enter.")
+                wait_for(started)
+                os.write(fd, b"\x1b")
+                read_until(fd, b"Login cancelled")
+                assert proc.wait(5) == 1 and not finished.exists()
+                assert not (root / "auth.json").exists()
+        finally:
+            stop.touch()
+            if started.exists():
+                wait_for(finished)
+    print("Linux login cancels while xdg-open is waiting for its browser.", flush=True)
 
 
 def authorization(fd, server, code):
@@ -348,20 +388,23 @@ def refresh_checks(auth, env, server):
     assert not list(auth.parent.glob(".auth.*"))
     print("Malformed auth.json and token responses preserve the original file and redact errors.", flush=True)
 
-    fixture(auth, "old", "fixture-install-failure", 1)
-    auth.chmod(0o640)
-    old = auth.read_bytes()
-    try:
-        result = run("install failure")
-    finally:
-        os.chflags(auth, 0)
-    recovery, = auth.parent.glob(".auth.*/auth.json")
-    assert result.returncode == 1 and not result.stdout
-    assert str(recovery.resolve()).encode() in result.stderr and b"fixture-" not in result.stderr
-    assert auth.read_bytes() == old and not lock.exists()
-    assert stat.S_IMODE(recovery.stat().st_mode) == 0o600
-    assert load_auth(recovery)["openai-codex"]["refresh"] == "fixture-install-failure-rotated"
-    print("Failed atomic install retains the rotated credential in a private recovery file.", flush=True)
+    # The immutable-flag fixture uses Darwin chflags. The Linux suite covers
+    # the other refresh, error and logout cases with disposable credentials.
+    if sys.platform == "darwin":
+        fixture(auth, "old", "fixture-install-failure", 1)
+        auth.chmod(0o640)
+        old = auth.read_bytes()
+        try:
+            result = run("install failure")
+        finally:
+            os.chflags(auth, 0)
+        recovery, = auth.parent.glob(".auth.*/auth.json")
+        assert result.returncode == 1 and not result.stdout
+        assert str(recovery.resolve()).encode() in result.stderr and b"fixture-" not in result.stderr
+        assert auth.read_bytes() == old and not lock.exists()
+        assert stat.S_IMODE(recovery.stat().st_mode) == 0o600
+        assert load_auth(recovery)["openai-codex"]["refresh"] == "fixture-install-failure-rotated"
+        print("Failed atomic install retains the rotated credential in a private recovery file.", flush=True)
 
 
 def logout_permission_check(auth, env):
@@ -474,6 +517,8 @@ def extra_account_checks(auth, env, server):
 
 
 def main():
+    if sys.platform == "linux" and os.access("/usr/bin/xdg-open", os.X_OK):
+        browser_cancel_check()
     with tempfile.TemporaryDirectory(prefix="leanpi-oauth-", dir="/tmp") as temporary:
         with http.server.ThreadingHTTPServer(("127.0.0.1", 0), Mock) as server:
             server.directory = Path(temporary)

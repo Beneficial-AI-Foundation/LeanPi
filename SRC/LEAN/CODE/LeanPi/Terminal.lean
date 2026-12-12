@@ -28,7 +28,7 @@ def withSignals (action : IO α) : IO α := do
 
 private def stty (args : Array String) : IO String := do
   let child ← IO.Process.spawn {
-    cmd := "/bin/stty", args, stdin := .inherit, stdout := .piped, stderr := .null
+    cmd := (if System.Platform.isOSX then "/bin/stty" else "/usr/bin/stty"), args, stdin := .inherit, stdout := .piped, stderr := .null
     inheritEnv := false
   }
   let output ← child.stdout.readToEnd
